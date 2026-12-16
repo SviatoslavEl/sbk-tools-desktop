@@ -9,7 +9,7 @@ describe("one procurement workflow", () => {
   it("keeps every old feature reachable once with seven meaningful top-level stages", () => {
     expect(procurementWorkflow.map((stage) => stage.label)).toEqual(["Требования", "Решение об участии", "Цена", "Опыт и команда", "Документы", "Проверка и подача", "Результат"]);
     const all = procurementWorkflow.flatMap((stage) => stage.sections.map(([section]) => section));
-    const expected: ProcurementSection[] = ["main", "compliance", "links", "calculations", "partners", "checklist", "rebid", "exports", ...(["overview", "documents", "requirements", "decision", "questions", "risks", "finance", "resources", "application", "result"] as Stage2Section[]).map((section) => `s2:${section}` as const)];
+    const expected: ProcurementSection[] = ["main", "compliance", "links", "calculations", "partners", "checklist", "rebid", "exports", ...(["overview", "documents", "requirements", "decision", "questions", "risks", "finance", "resources", "application", "revision-comparison", "contract-comparison", "participation-coverage", "result"] as Stage2Section[]).map((section) => `s2:${section}` as const)];
     expect([...all].sort()).toEqual(expected.sort());
     expect(new Set(all).size).toBe(all.length);
     for (const section of all) expect(workflowStage(section).sections.some(([value]) => value === section)).toBe(true);

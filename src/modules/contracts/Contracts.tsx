@@ -1,3 +1,4 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openDocumentPath as openPath } from "../../lib/networkDiagnostics";
 import { ConfirmDialog, Dialog } from "../../components/Dialog";
@@ -15,7 +16,6 @@ import { VersionHistory } from "../../components/VersionHistory";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import {
   copyAttachment,
-  createBackup,
   createRegistryArchive,
   discardStagedAttachments,
   getWorkspaceInfo,
@@ -57,7 +57,9 @@ import { matchContract, type ContractSelectionCriteria } from "./selection";
 import { CompanyNameField, useCompanyDirectory } from "./CompanyDirectory";
 import { contractCompanySelectionErrors, normalizeCompanyName, resolveCompanyReference, type CompanyCard } from "./companies";
 import { ContractReadCard } from "./RegistryReadCard";
+import { contractAmountText } from "./contractAmount";
 import { RegistryTableView, useRegistryColumns, type RegistryColumn } from "./RegistryTableView";
+import { RegistryExportMenu } from "./RegistryExportMenu";
 import { RegistryCellText, RegistryScrollHint } from "./RegistryOverviewCells";
 import { ContractSelectionDocuments } from "./ContractSelectionDocuments";
 import { contractSelectionArchivePlan, contractSelectionDocumentGroups, pruneContractDocumentSelection } from "./selectionDocuments";
@@ -703,7 +705,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
     if (
       restricted &&
       !window.confirm(
-        `В архив попадут документы по ${restricted} договорам без разрешения на раскрытие. Продолжить экспорт?`,
+        `В архив попадут документы без разрешения на раскрытие. Таких договоров — ${restricted}. Продолжить экспорт?`,
       )
     )
       return;
@@ -1136,14 +1138,11 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
           <div className="toolbar-action-group"><span>Обмен</span>
             {!readOnly && <button className="secondary" type="button" onClick={() => void openImport("add")}>Добавить из файла</button>}
             {!readOnly && <button className="secondary" type="button" onClick={() => void openImport("update")}>Обновить из файла</button>}
-            <details className="registry-export-menu"><summary>Экспорт ({selectedRegistryContracts.size})</summary><div>
-              <p>В экспорт попадут только отмеченные договоры: {selectedRegistryContracts.size}. Ограничения раскрытия — справочные, проверьте их перед передачей файлов.</p>
-              {selectedRegistryContracts.size > 0 && <details className="registry-export-contents"><summary>Состав выгрузки: записи и вложения</summary><ul>{selectedExportRecords([...selectedRegistryContracts]).map(({ id, payload }) => <li key={id}><strong>{payload.number} · {payload.customer}{!payload.disclosureAllowed ? " · запрещено раскрытие" : ""}</strong><span>{payload.documents?.filter((document) => document.relativePath).map((document) => document.fileName || document.name || document.type).join("; ") || "Файлы не приложены"}</span></li>)}</ul></details>}
+            <RegistryExportMenu module="contract-experience" records={selectedRegistryContracts.size ? selectedExportRecords([...selectedRegistryContracts]) : []} readOnly={readOnly}>
               <button className="secondary" type="button" disabled={selectedRegistryContracts.size === 0} title="В экспорт попадут только отмеченные договоры" onClick={() => void exportArchive([...selectedRegistryContracts]).catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Документы и сведения (ZIP)</button>
               <button className="secondary" type="button" disabled={selectedRegistryContracts.size === 0} onClick={() => void exportSelection([...selectedRegistryContracts]).catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Таблица CSV</button>
               <button className="secondary" type="button" disabled={selectedRegistryContracts.size === 0} onClick={() => void exportXlsx([...selectedRegistryContracts]).catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Таблица XLSX</button>
-              {!readOnly && <details><summary>Перенос всего раздела</summary><p>Все договоры, включая архив, историю и вложения. Выбор строк не ограничивает полный перенос.</p><button className="secondary small" type="button" onClick={() => void createBackup("contract-experience").then((result) => window.alert(`Пакет переноса создан: ${result.fileName}`)).catch((reason) => window.alert(`Не удалось создать пакет: ${String(reason)}`))}>Создать пакет переноса раздела</button></details>}
-            </div></details>
+            </RegistryExportMenu>
           </div>
           <button
             className="secondary"
@@ -1234,10 +1233,10 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                       )}
                     </td>}
                     {tableColumns.visible("amount") && <td>
-                      <span className="registry-money">{money(item.amount)}</span>
+                      <span className="registry-money">{contractAmountText(item.amount, "column")}</span>
                       {contractBalance(item).overpayment > 0 && (
                         <small className="field-error">
-                          Переплата <span className="registry-money">{money(contractBalance(item).overpayment)}</span>
+                          Переплата <span className="registry-money">{contractAmountText(contractBalance(item).overpayment, "column")}</span>
                         </small>
                       )}
                     </td>}
@@ -1493,28 +1492,26 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
               </label>
               <label>
                 Стоимость от
-                <input
-                  type="number"
+                <GroupedNumberInput
                   min="0"
                   value={selectionCriteria.minAmount}
-                  onChange={(event) =>
+                  onValueChange={(numberText) =>
                     setSelectionCriteria({
                       ...selectionCriteria,
-                      minAmount: Number(event.target.value),
+                      minAmount: Number(numberText),
                     })
                   }
                 />
               </label>
               <label>
                 Стоимость до
-                <input
-                  type="number"
+                <GroupedNumberInput
                   min="0"
-                  value={selectionCriteria.maxAmount}
-                  onChange={(event) =>
+                  value={selectionCriteria.maxAmount ?? ""}
+                  onValueChange={(numberText) =>
                     setSelectionCriteria({
                       ...selectionCriteria,
-                      maxAmount: Number(event.target.value),
+                      maxAmount: Number(numberText),
                     })
                   }
                 />
@@ -2215,21 +2212,19 @@ export function ContractEditor({
           </label>
           <label>
             Сумма
-            <input
-              type="number"
+            <GroupedNumberInput
               min="0"
               value={item.amount}
-              onChange={(event) => update("amount", Number(event.target.value))}
+              onValueChange={(numberText) => update("amount", Number(numberText))}
             />
           </label>
           <label>
             Стоимость нашей части
-            <input
-              type="number"
+            <GroupedNumberInput
               min="0"
               value={item.ourShareAmount}
-              onChange={(event) =>
-                update("ourShareAmount", Number(event.target.value))
+              onValueChange={(numberText) =>
+                update("ourShareAmount", Number(numberText))
               }
             />
           </label>
@@ -2319,22 +2314,21 @@ export function ContractEditor({
           </label>
           <label>
             Оплачено
-            <input
-              type="number"
+            <GroupedNumberInput
               min="0"
               value={item.paidAmount}
-              onChange={(event) =>
-                update("paidAmount", Number(event.target.value))
+              onValueChange={(numberText) =>
+                update("paidAmount", Number(numberText))
               }
             />
           </label>
           <label>
             Остаток
-            <input readOnly value={balance.outstanding} />
+            <GroupedNumberInput readOnly value={balance.outstanding} />
           </label>
           <label>
             Переплата
-            <input readOnly value={balance.overpayment} />
+            <GroupedNumberInput readOnly value={balance.overpayment} />
           </label>
           <label>
             Плановая дата оплаты

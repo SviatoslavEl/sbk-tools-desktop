@@ -1,7 +1,7 @@
 import { calculate } from "../calculator/engine";
 import { migrateCalculatorData, type CalculatorData } from "../calculator/types";
 import type { ProcurementData } from "../procurement/types";
-import { scenarioFinancials } from "../procurement/domain";
+import { scenarioFinancials, scenarioIssue } from "../procurement/domain";
 import { createProposal } from "./defaults";
 import type { ProposalData, Tax } from "./types";
 
@@ -26,7 +26,7 @@ export function proposalFromCalculator(data: CalculatorData, recordId?: string, 
 }
 export interface ProcurementPriceSource { id: string; label: string; price: string; tax: Tax; loss: boolean; }
 export function procurementProposalPrices(data: ProcurementData): ProcurementPriceSource[] {
-  const scenarios = data.participationScenarios.filter((scenario) => Number.isFinite(scenario.customerPriceGross) && scenario.customerPriceGross >= 0 && scenario.customerPriceGross <= 1e12 && [0,5,7,10,11,20,22].includes(scenario.vatRate)).map((scenario): ProcurementPriceSource => ({id:`scenario:${scenario.id}`,label:`Сценарий «${scenario.name}»${scenario.selected ? " · выбранный" : ""}`,price:sourcePrice(scenario.customerPriceGross),loss:scenarioFinancials(scenario).profit < 0,tax:scenario.vatRate === 0 ? {kind:"none"} : {kind:"vat",rate:scenario.vatRate as 5|7|10|11|20|22}}));
+  const scenarios = data.participationScenarios.filter((scenario) => !scenarioIssue(scenario) && scenario.customerPriceGross <= 1e12 && [0,5,7,10,11,20,22].includes(scenario.vatRate)).map((scenario): ProcurementPriceSource => ({id:`scenario:${scenario.id}`,label:`Сценарий «${scenario.name}»${scenario.selected ? " · выбранный" : ""}`,price:sourcePrice(scenario.customerPriceGross),loss:scenarioFinancials(scenario).profit < 0,tax:scenario.vatRate === 0 ? {kind:"none"} : {kind:"vat",rate:scenario.vatRate as 5|7|10|11|20|22}}));
   const calculations = data.calculations.flatMap((snapshot): ProcurementPriceSource[] => {
     try { const source = migrateCalculatorData(snapshot.snapshot); const result = calculate(source); return result.valid && Number.isFinite(result.priceGross) && result.priceGross >= 0 ? [{id:`calculation:${snapshot.id}`,label:`Снимок расчёта «${snapshot.title}»`,price:sourcePrice(result.priceGross),loss:result.profit < 0,tax:source.priceVatRate === 0 ? {kind:"none"} : {kind:"vat",rate:source.priceVatRate}}] : []; }
     catch { return []; }

@@ -1,6 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { isScheduledWorkspaceRefresh } from "./lib/workspaceRefresh";
 import { Dialog } from "./components/Dialog";
 import { Proposals } from "./modules/proposals/Proposals";
 import { Settings } from "./modules/settings/Settings";
@@ -99,6 +100,27 @@ beforeEach(async () => {
 afterEach(() => { for (const slot of runtime.slots) slot.cleanup?.(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 describe("App task document routing", () => {
+  it("uses scheduled ticks for lists without duplicating the running access monitor", async () => {
+    const ticks: Array<() => void> = [];
+    const timer = vi.spyOn(window, "setInterval").mockImplementation((callback, ms) => {
+      if (ms === 15_000 && typeof callback === "function") ticks.push(() => callback());
+      return 1;
+    });
+    const events: boolean[] = [];
+    window.addEventListener("sbk-workspace-refresh", event => events.push(isScheduledWorkspaceRefresh(event)));
+    window.dispatchEvent(new CustomEvent("test-timers", { detail: { refreshSeconds: 15 } })); await flush();
+    expect(ticks).toHaveLength(1);
+    runtime.workspace.mockClear();
+    ticks[0](); await flush();
+    expect(events).toEqual([true]);
+    expect(runtime.workspace).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("focus")); await flush();
+    window.dispatchEvent(new Event("sbk-workspace-refresh")); await flush();
+    expect(events).toEqual([true, false]);
+    expect(runtime.workspace).toHaveBeenCalledTimes(2);
+    timer.mockRestore();
+  });
+
   it("opens an origin-bound proposal inside AI, with one stable receiver and no invented acceptance", async () => {
     expect(pageTitles()).toEqual(["Рабочее окно ИИ"]);
     const initialWorkbench = workbench(); const request = handoff(); initialWorkbench.props.onTransfer(request); await flush();

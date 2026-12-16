@@ -52,7 +52,7 @@ function documentMatches(document: StaffDocument, query = ""): boolean {
   return words(query).every((word) => searchable.includes(word));
 }
 
-function documentIsValid(document: StaffDocument, today: string): boolean {
+export function documentIsValid(document: StaffDocument, today: string): boolean {
   return document.unlimited || Boolean(document.expiresDate && document.expiresDate >= today);
 }
 

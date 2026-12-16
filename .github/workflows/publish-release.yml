@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   publish:
-    if: github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v')
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v')
     runs-on: ubuntu-latest
     steps:
       - name: Download verified macOS and Windows installer
@@ -35,16 +35,18 @@ jobs:
           test -f "$mac.sha256"
           test -f "$installer"
           test -f "$installer.sha256"
-          if gh api "repos/$repo/contents/docs/releases/${RELEASE_TAG}.md?ref=${RELEASE_TAG}" --jq .content > version-notes.base64; then
-            base64 --decode version-notes.base64 > release-notes.md
-          else
-            printf 'СБК Инструменты %s для Windows x64 и macOS Apple Silicon.\n' "$version" > release-notes.md
-          fi
-          sed -i '/^Состав:/c\Состав: установщик Windows и архив приложения macOS. Portable-версия больше не выпускается.' release-notes.md
+          for artifact in "$mac" "$installer"; do
+            read -r hash _ < "$artifact.sha256"
+            printf '%s  %s\n' "$hash" "$artifact" | sha256sum --strict --check
+            printf '%s  %s\n' "$hash" "$(basename "$artifact")" > "$artifact.sha256"
+          done
+          gh api "repos/$repo/contents/docs/releases/${RELEASE_TAG}.md?ref=${RELEASE_TAG}" --jq .content > version-notes.base64
+          base64 --decode version-notes.base64 > release-notes.md
+          test -s release-notes.md
           if [[ "$mac" == *-unsigned.app.zip ]]; then
-            printf '\nmacOS: подпись ad-hoc, без Apple Developer ID и нотариальной проверки Apple. Gatekeeper может ограничить первый запуск.\n' >> release-notes.md
+            printf '\nДля macOS применена локальная подпись ad-hoc без Apple Developer ID и нотариальной проверки Apple. Gatekeeper может ограничить первый запуск.\n' >> release-notes.md
           else
-            printf '\nmacOS: подпись Apple Developer ID и нотариальная проверка Apple.\n' >> release-notes.md
+            printf '\nПриложение для macOS подписано Apple Developer ID и прошло нотариальную проверку Apple.\n' >> release-notes.md
           fi
           gh release view "$RELEASE_TAG" --repo "$repo" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --repo "$repo" --draft --title "СБК Инструменты $RELEASE_TAG" --notes-file release-notes.md
           names="$(gh release view "$RELEASE_TAG" --repo "$repo" --json assets --jq '.assets[].name')"

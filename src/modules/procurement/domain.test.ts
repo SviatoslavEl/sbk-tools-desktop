@@ -1,13 +1,52 @@
 import { describe, expect, it } from "vitest";
 import { applicationCompleteness, buildRebidSteps, calculateGoNoGo, cashFlowSummary, complianceSummary, confirmGoNoGo, detectContractRisks, markSignificantChange, procurementWarnings, replaceDocumentVersion, resourceConflicts, scenarioFinancials, suggestedExperience, suggestedTeam } from "./domain";
 import { emptyContract } from "../contracts/types";
-import { emptyStaff } from "../staff/types";
-import { emptyProcurement, emptyRequirement, emptyScenario } from "./types";
+import { emptyStaff, emptyStaffDocument } from "../staff/types";
+import { emptyChecklist, emptyProcurement, emptyRequirement, emptyScenario } from "./types";
+
+import { calculate } from "../calculator/engine";
+import { initialCalculatorData } from "../calculator/types";
 
 describe("procurement domain", () => {
-  it("builds a bounded rebid ladder and marks losses", () => {
-    expect(buildRebidSteps(100, 80, 3, 10, "comfort").map((step) => step.price)).toEqual([100, 92, 92]);
-    expect(buildRebidSteps(100, 120, 2, 10, "any-price")[0].loss).toBe(true);
+  it.each([500, 101, -1, NaN, Infinity])("excludes invalid weight %s before scoring, confirming or submitting", (weight) => {
+    const item = emptyProcurement();
+    item.goNoGoCriteria = [
+      { ...item.goNoGoCriteria[0], blocking: false, status: "Соответствует", weight: 100 },
+      { ...item.goNoGoCriteria[1], blocking: false, status: "Не соответствует", weight: 90 },
+    ];
+    expect(calculateGoNoGo(item.goNoGoCriteria).score).toBeCloseTo(52.63);
+    item.goNoGoCriteria[0].weight = weight;
+    const invalid = calculateGoNoGo(item.goNoGoCriteria);
+    expect(invalid.decision).toBe("Решение не принято");
+    expect(invalid.issue).toContain("от 0 до 100");
+    expect(() => confirmGoNoGo(item, "Участвовать", "Автор", "")).toThrow("вес критерия");
+    expect(procurementWarnings(item)).toContain(invalid.issue);
+    expect(applicationCompleteness(item).blockers).toContain(invalid.issue);
+  });
+
+  it.each([{ partnerShare: 101 }, { customerPriceGross: -1 }, { directCosts: -1 }, { vatRate: NaN }])("blocks invalid scenario inputs %j", (change) => {
+    const scenario = { ...emptyScenario(), ...change };
+    expect(() => scenarioFinancials(scenario)).toThrow();
+    const item = { ...emptyProcurement(), participationScenarios: [scenario] };
+    expect(procurementWarnings(item).some((message) => message.includes(scenario.name))).toBe(true);
+    expect(applicationCompleteness(item).blockers.some((message) => message.includes(scenario.name))).toBe(true);
+  });
+
+  it("calculates rebid loss on net revenue, consistently with the calculator", () => {
+    const step = buildRebidSteps(1_220_000, 1_100_000, 1, 1, "any-price", 22)[0];
+    const result = calculate({ ...initialCalculatorData, mode: "price-to-margin", proposedPrice: 1_220_000, expenses: [], cost: 1_100_000, priceVatRate: 22 });
+    expect(result.profit).toBeCloseTo(-100_000);
+    expect(step).toMatchObject({ price: 1_220_000, profit: -100_000, margin: -10, loss: true });
+    expect(step.profit).toBeCloseTo(result.profit);
+  });
+
+  it("keeps unique decreasing monetary steps under the ceiling and stops at the applicable floor", () => {
+    expect(() => buildRebidSteps(1_000_000, 950_000, 3, 1, "comfort", 0)).toThrow("выше НМЦ");
+    expect(() => buildRebidSteps(1_000_000, 900_000, 3, 1, "working-minimum", 22)).toThrow("выше НМЦ");
+    expect(buildRebidSteps(100, 80, 3, 10, "comfort", 0).map((step) => step.price)).toEqual([100, 92]);
+    expect(buildRebidSteps(1_000, 0, 6, 40, "any-price", 22).map((step) => step.price)).toEqual([1000, 600, 200]);
+    expect(buildRebidSteps(0.03, 0, 6, 0.1, "any-price", 0).map((step) => step.price)).toEqual([0.03]);
+    expect(buildRebidSteps(150, 100, 6, 10, "comfort", 22).map((step) => step.price)).toEqual([150, 140.3]);
   });
 
   it("suggests only relevant records that may be disclosed while leaving final choice to UI", () => {
@@ -22,6 +61,35 @@ describe("procurement domain", () => {
     ];
     expect(suggestedExperience(item, contracts)).toEqual(["allowed"]);
     expect(suggestedTeam(item, staff)).toEqual(["engineer"]);
+  });
+
+  it("finds CISA in valid staff documents, excluding unrelated, expired and private credentials", () => {
+    const item = { ...emptyProcurement(), subject: "Проверка", submissionDeadline: "2026-12-01",
+      requirements: [{ ...emptyRequirement(), text: "Действующий сертификат CISA" }] };
+    const certificate = { ...emptyStaffDocument("certificate"), name: "Сертификат CISA", issuedDate: "2026-01-01", expiresDate: "2026-12-01" };
+    const person = { ...emptyStaff(), disclosureAllowed: true };
+    expect(suggestedTeam(item, [
+      { id: "valid", payload: { ...person, documents: [certificate] } },
+      { id: "unrelated", payload: { ...person, documents: [{ ...certificate, name: "Сертификат CISSP" }] } },
+      { id: "expired-at-submission", payload: { ...person, documents: [{ ...certificate, expiresDate: "2026-11-30" }] } },
+      { id: "not-yet-issued", payload: { ...person, documents: [{ ...certificate, issuedDate: "2026-11-30" }] } },
+      { id: "private", payload: { ...person, disclosureAllowed: false, documents: [certificate] } },
+    ], "2026-11-22")).toEqual(["valid"]);
+  });
+
+  it("lets a complete commercial request without a set price through readiness only after explicit selection", () => {
+    const base = emptyProcurement();
+    const item = { ...base, name: "Запрос цены", customer: "Заказчик", subject: "Работы", submissionDeadline: "2026-12-01",
+      requirements: [{ ...emptyRequirement(), text: "Согласие", status: "Подтверждено" as const }],
+      checklist: [{ ...emptyChecklist(), text: "Дополнительный документ", mandatory: false }],
+      goNoGoCriteria: base.goNoGoCriteria.map((row) => ({ ...row, status: "Соответствует" as const })),
+      goNoGoDecision: { ...base.goNoGoDecision, confirmed: "Участвовать" as const, author: "Автор", decidedAt: "2026-11-22", inputRevision: base.revision },
+    };
+    expect(applicationCompleteness(item)).toMatchObject({ ready: false, blockers: [expect.stringContaining("НМЦ")] });
+    expect(applicationCompleteness({ ...item, nmcNotRequired: true })).toMatchObject({ ready: true, blockers: [] });
+    for (const nmc of [-1, Number.NaN, 100]) {
+      expect(applicationCompleteness({ ...item, nmcNotRequired: true, nmc }).ready).toBe(false);
+    }
   });
 
   it("collects compliance gaps and questions", () => {

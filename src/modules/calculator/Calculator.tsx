@@ -1,8 +1,9 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useRecords } from "../../hooks/useRecords";
 import { ConfirmDialog, Dialog } from "../../components/Dialog";
 import { exportText, importText } from "../../lib/files";
-import { clearDraft, readDraft, saveDraft } from "../../lib/storage";
+import { clearDraft, listRecords, readDraft, saveDraft } from "../../lib/storage";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import type { ProposalData } from "../proposals/types";
 import { proposalFromCalculator } from "../proposals/sources";
@@ -13,6 +14,7 @@ import {
   migrateCalculatorData,
   newExpense,
   type CalculatorData,
+  type CalculationResult,
   type Competitor,
   type Expense,
   type Subcontractor,
@@ -46,7 +48,7 @@ function NumberField({ value, onChange, min, max, suffix }: {
   const id = useId();
   const reportValidity = useContext(NumberValidityContext);
   const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
+  useEffect(() => setText((current) => current && Number(current) === value ? current : String(value)), [value]);
   const parsed = Number(text.replace(/ /g, "").replace(",", "."));
   const invalid = text.trim() === "" || !Number.isFinite(parsed) || (min != null && parsed < min) || (max != null && parsed > max);
   useEffect(() => {
@@ -54,15 +56,14 @@ function NumberField({ value, onChange, min, max, suffix }: {
     return () => reportValidity(id, false);
   }, [id, invalid, reportValidity]);
   return <div className="number-field">
-    <input
-      type="text"
-      inputMode="decimal"
+    <GroupedNumberInput
+      min={min}
+      max={max}
       value={text}
       aria-invalid={invalid}
-      onChange={(event) => {
-        const next = event.target.value;
+      onValueChange={(next) => {
         setText(next);
-        const numeric = Number(next.replace(/ /g, "").replace(",", "."));
+        const numeric = Number(next);
         if (next.trim() !== "" && Number.isFinite(numeric)) onChange(numeric);
       }}
     />
@@ -71,13 +72,22 @@ function NumberField({ value, onChange, min, max, suffix }: {
   </div>;
 }
 
-export function Calculator({ openRecordId, onRecordOpened, active = true, onCreateProposal }: { openRecordId?: string; onRecordOpened?: () => void; active?: boolean; onCreateProposal?: (proposal: ProposalData) => void } = {}) {
+export function Calculator({ openRecordId, onRecordOpened, active = true, onCreateProposal, chatSession }: {
+  openRecordId?: string;
+  onRecordOpened?: () => void;
+  active?: boolean;
+  onCreateProposal?: (proposal: ProposalData) => void;
+  chatSession?: {
+    input: CalculatorData;
+    onReturn: (result: CalculationResult, vat: VatRate) => Promise<void>;
+  };
+} = {}) {
   const workspaceAccess = useWorkspaceAccess();
   const [experienceMode, setExperienceMode] = useState<"guided" | "expert">("guided");
   const [step, setStep] = useState(0);
   const guideRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (active && experienceMode === "guided") guideRef.current?.scrollIntoView({ block: "start" });
+    if (active && !chatSession && experienceMode === "guided") guideRef.current?.scrollIntoView({ block: "start" });
   }, [step, experienceMode, active]);
   const steps = ["Основа и цель", "Дополнительные расходы", "Условия сделки", "Конкуренты и риски", "Итоговая цена"];
   const guidance = [
@@ -89,8 +99,18 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   ];
   const visibleStep = (index: number) => experienceMode === "expert" || step === index;
   const saved = useRecords<CalculatorData>("calculator");
-  const [data, setData] = useState<CalculatorData>(() => restoredCalculatorData(null));
-  const [draftReady, setDraftReady] = useState(false);
+  // A chat calculation is a separate, in-memory form. It must not restore,
+  // overwrite or discard the regular calculator's draft or saved record.
+  const [data, setData] = useState<CalculatorData>(() => restoredCalculatorData(chatSession?.input ?? null));
+  // An editor who comes back after viewing can be looking at a calculation
+  // someone else already changed, even while the calculator is hidden.
+  const editorSession = useMemo(() => ({ editor: workspaceAccess.editor }), [workspaceAccess.editor]);
+  const currentAccess = useRef(editorSession);
+  currentAccess.current = editorSession;
+  const [loadedAccess, setLoadedAccess] = useState(editorSession);
+  const detached = editorSession.editor && loadedAccess !== editorSession;
+  const syncedData = useRef(data);
+  const [draftReady, setDraftReady] = useState(Boolean(chatSession));
   const [recordId, setRecordId] = useState<string | undefined>();
   const [savedStatus, setSavedStatus] = useState("Загружаем черновик…");
   const [formError, setFormError] = useState("");
@@ -106,14 +126,22 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const draftQueue = useRef<Promise<void>>(Promise.resolve());
   const [archiving, setArchiving] = useState(false);
+  useEffect(() => { if (!workspaceAccess.editor) setArchiving(false); }, [workspaceAccess.editor]);
   const [lossProposal, setLossProposal] = useState<ProposalData | null>(null);
   const [savedPayload, setSavedPayload] = useState("");
   const hasRecordChanges = !recordId || JSON.stringify(data) !== savedPayload;
   const queueDraft = useCallback((payload: CalculatorData, id: string) => {
-    const next = draftQueue.current.catch(() => undefined).then(() => saveDraft("calculator", payload, id));
+    const next = draftQueue.current.catch(() => undefined).then(async () => {
+      if (!editorSession.editor || currentAccess.current !== editorSession || detached) {
+        throw new Error("Сеанс редактора изменился. Расчёт остался в окне.");
+      }
+      if (syncedData.current === payload) return;
+      await saveDraft("calculator", payload, id);
+      if (currentAccess.current === editorSession) syncedData.current = payload;
+    });
     draftQueue.current = next;
     return next;
-  }, []);
+  }, [editorSession, detached]);
   const [invalidNumberFields, setInvalidNumberFields] = useState<Set<string>>(new Set());
   const [activeChart, setActiveChart] = useState<"structure" | "scenario" | "competitors">("structure");
   const result = useMemo(() => calculate(data), [data]);
@@ -134,19 +162,28 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
 
   useEffect(() => {
     let active = true;
-    if (initialRecordRequest.current) return;
+    if (chatSession || initialRecordRequest.current) return;
     const readGeneration = ++initialReadGeneration.current;
     setInitialLoadError("");
     void readDraft<unknown>("calculator", "new")
-      .then((draft) => { if (active && readGeneration === initialReadGeneration.current) { if (draft) setData(restoredCalculatorData(draft)); setSavedStatus(draft ? "Черновик восстановлен" : "Новый черновик"); setDraftReady(true); } })
+      .then((draft) => {
+        if (!active || readGeneration !== initialReadGeneration.current) return;
+        const restored = restoredCalculatorData(draft);
+        syncedData.current = restored;
+        setData(restored);
+        setLoadedAccess(editorSession);
+        setSavedStatus(draft ? "Черновик восстановлен" : "Новый черновик");
+        setDraftReady(true);
+      })
       .catch(() => { if (active && readGeneration === initialReadGeneration.current) setInitialLoadError("Черновик не удалось прочитать. Запись поверх него остановлена. Проверьте рабочую папку и повторите загрузку."); });
     return () => { active = false; };
   }, [initialRetry]);
 
   useEffect(() => {
-    if (!draftReady || !workspaceAccess.editor || busy) return;
+    if (!draftReady || !workspaceAccess.editor || busy || chatSession || detached) return;
     let active = true;
     if (recordId && !hasRecordChanges) { setSavedStatus("Все изменения сохранены в общей базе"); return; }
+    if (syncedData.current === data) return;
     if (!calculationValid) {
       setSavedStatus("Исправьте поля — черновик не сохранён");
       return;
@@ -160,7 +197,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
     }, 450);
     draftTimer.current = timer;
     return () => { active = false; clearTimeout(timer); if (draftTimer.current === timer) draftTimer.current = undefined; };
-  }, [data, draftReady, recordId, workspaceAccess.editor, calculationValid, busy, queueDraft, hasRecordChanges]);
+  }, [data, draftReady, recordId, workspaceAccess.editor, calculationValid, busy, queueDraft, hasRecordChanges, detached]);
 
   const update = <K extends keyof CalculatorData>(key: K, value: CalculatorData[K]) =>
     setData((current) => ({ ...current, [key]: value }));
@@ -176,11 +213,16 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   };
   const preserveCurrent = async (replacesNew = false) => {
     if (!draftReady) return;
+    if (detached) {
+      if (syncedData.current !== data && !window.confirm("Локальные правки не записаны. Продолжить без их сохранения?")) throw new Error("Переход отменён.");
+      return;
+    }
     if (replacesNew && !recordId && hasRecordChanges) {
       if (!window.confirm("Новый расчёт ещё не сохранён в базу. Его черновик будет заменён. Продолжить?")) throw new Error("Замена черновика отменена.");
       return;
     }
     if (workspaceAccess.editor && calculationValid) {
+      if (syncedData.current === data) return;
       await queueDraft(data, recordId || "new");
     } else if (hasRecordChanges && !window.confirm("Текущий расчёт не сохранён. Продолжить без сохранения?")) {
       throw new Error("Переход отменён.");
@@ -188,20 +230,24 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   };
   const loadCalculation = async (id: string, preserve = true, fromDashboard = false) => {
     initialReadGeneration.current += 1;
-    const record = saved.records.find((item) => item.id === id);
-    if (!record) { setFormError("Расчёт не найден: он мог быть перенесён в архив."); return; }
     return runOperation(async () => {
+      const records = detached ? await listRecords<CalculatorData>("calculator") : saved.records;
+      const record = records.find((item) => item.id === id);
+      if (!record) throw new Error("Расчёт не найден. Возможно, его перенесли в архив.");
       if (preserve) await preserveCurrent();
       const draft = await readDraft<unknown>("calculator", record.id);
       if (fromDashboard && latestRecordRequest.current !== id) return;
       const payload = restoredCalculatorData(record.payload);
-      setData(draft ? restoredCalculatorData(draft) : payload);
+      const restored = draft ? restoredCalculatorData(draft) : payload;
+      syncedData.current = restored;
+      setLoadedAccess(editorSession);
+      setData(restored);
       setRecordId(record.id); setSavedPayload(JSON.stringify(payload));
       setSavedStatus(draft ? "Восстановлен черновик · нажмите «Сохранить в базу», чтобы обновить запись" : "Открыта сохранённая запись");
     });
   };
   useEffect(() => {
-    if (!openRecordId) { lastRecordAttempt.current = null; return; }
+    if (chatSession || !openRecordId) { lastRecordAttempt.current = null; return; }
     if (saved.loading || saved.error || busy || operation.current) return;
     if (lastRecordAttempt.current?.id === openRecordId && lastRecordAttempt.current.retry === initialRetry) return;
     lastRecordAttempt.current = { id: openRecordId, retry: initialRetry };
@@ -213,6 +259,19 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
     });
   }, [openRecordId, saved.loading, saved.error, initialRetry, busy]);
 
+  const reopenShared = () => {
+    if (recordId) return loadCalculation(recordId);
+    return runOperation(async () => {
+      await preserveCurrent();
+      const draft = await readDraft<unknown>("calculator", "new");
+      const restored = restoredCalculatorData(draft);
+      syncedData.current = restored;
+      setData(restored);
+      setLoadedAccess(editorSession);
+      setSavedStatus(draft ? "Черновик восстановлен" : "Новый черновик");
+    });
+  };
+
   const saveCalculation = async (duplicate = false) => {
     if (!workspaceAccess.editor) { setFormError("Расчёт доступен локально. Для сохранения в общую базу необходим режим редактора."); return; }
     if (!calculationValid) {
@@ -221,17 +280,22 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
     }
     await runOperation(async () => {
       await draftQueue.current.catch(() => undefined);
+      if (currentAccess.current !== editorSession) throw new Error("Сеанс редактора изменился. Откройте расчёт повторно.");
       const title = data.name.trim() || "Расчёт без названия";
-      const record = await saved.save(title, data, duplicate ? undefined : recordId);
+      const record = await saved.save(title, data, duplicate || detached ? undefined : recordId);
+      syncedData.current = data;
+      setLoadedAccess(editorSession);
       setRecordId(record.id); setSavedPayload(JSON.stringify(data));
-      try { await clearDraft("calculator", recordId || "new"); }
+      try { if (!detached && !duplicate && currentAccess.current === editorSession) await clearDraft("calculator", recordId || "new"); }
       catch { setFormError("Запись сохранена в базе, но старый черновик не удалось удалить."); }
-      setSavedStatus(duplicate ? "Копия сохранена в общей базе" : "Расчёт сохранён в общей базе");
+      setSavedStatus(duplicate || detached ? "Копия сохранена в общей базе" : "Расчёт сохранён в общей базе");
     });
   };
 
   const resetCalculation = () => {
-    setData({ ...clone(initialCalculatorData), name: `Расчёт ${new Date().toLocaleDateString("ru-RU")}` });
+    const next = { ...clone(initialCalculatorData), name: `Расчёт ${new Date().toLocaleDateString("ru-RU")}` };
+    syncedData.current = next;
+    setData(next);
     setRecordId(undefined);
     setSavedPayload("");
     setSavedStatus("Новый черновик");
@@ -264,7 +328,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
 
   return <NumberValidityContext.Provider value={reportNumberValidity}><div className="module-stack">{initialLoadError && <div className="notice error" role="alert"><span>{initialLoadError}</span><button type="button" onClick={() => setInitialRetry((value) => value + 1)}>Повторить загрузку черновика</button></div>}{!draftReady && saved.error && <div className="notice error" role="alert"><span>{saved.error}</span><button type="button" onClick={() => void saved.reload()}>Повторить загрузку расчётов</button></div>}<fieldset disabled={busy || !draftReady} aria-busy={busy || !draftReady} className={`module-stack calculator-module calculator-session calculator-${experienceMode}`}>
     <div className="calculator-mode-switch" role="group" aria-label="Уровень калькулятора"><button type="button" aria-pressed={experienceMode === "guided"} onClick={() => setExperienceMode("guided")}>Пошаговый расчёт</button><button type="button" aria-pressed={experienceMode === "expert"} onClick={() => setExperienceMode("expert")}>Экспертный режим</button></div>
-    <div className="module-toolbar calculator-toolbar">
+    {!chatSession && <div className="module-toolbar calculator-toolbar">
       <div className="record-switcher">
         <label>Текущий расчёт
           <select disabled={saved.loading} value={recordId || ""} onChange={(event) => { if (event.target.value) void loadCalculation(event.target.value); }}>
@@ -272,25 +336,26 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
             {saved.records.map((record) => <option key={record.id} value={record.id}>{record.title}</option>)}
           </select>
         </label>
-        <span className="autosave-status" role="status">{busy ? "Выполняем…" : workspaceAccess.editor ? savedStatus : "Локальная копия · без записи в базу"}</span>
+        <span className="autosave-status" role="status">{busy ? "Выполняем…" : detached ? "Сеанс редактора изменился. Ваша копия остаётся в окне без автосохранения." : workspaceAccess.editor ? savedStatus : "Локальная копия · без записи в базу"}</span>
         <details className="calculator-save-details"><summary>Состояние записи</summary><strong className="calculator-record-status">{recordId ? hasRecordChanges ? "Есть изменения, не сохранённые в базу" : "Совпадает с сохранённой записью" : "Новый расчёт · в общей базе ещё нет"}</strong></details>
       </div>
       <div className="toolbar-actions">
         <button className="secondary" type="button" onClick={newCalculation}>Новый</button>
-        <button data-workspace-mutation data-workspace-managed-disabled="true" className="primary" disabled={!calculationValid || !workspaceAccess.editor || (Boolean(recordId) && !hasRecordChanges)} type="button" onClick={() => void saveCalculation(false)}>Сохранить в базу</button>
+        {detached && <button className="secondary" type="button" onClick={() => void reopenShared()}>Открыть из базы</button>}
+        <button data-workspace-mutation data-workspace-managed-disabled="true" className="primary" disabled={!calculationValid || !workspaceAccess.editor || (!detached && Boolean(recordId) && !hasRecordChanges)} type="button" onClick={() => void saveCalculation(false)}>{detached ? "Сохранить как копию" : "Сохранить в базу"}</button>
         <details className="calculator-record-actions"><summary>Действия с расчётом</summary><div>
         <button className="secondary" type="button" onClick={() => void importCalculation()}>Импорт</button>
         <button className="secondary" disabled={!calculationValid} type="button" onClick={() => void exportCalculation()}>Экспорт</button>
-        {recordId && <><button data-workspace-mutation data-workspace-managed-disabled="true" className="secondary" disabled={!calculationValid || !workspaceAccess.editor} type="button" onClick={() => void saveCalculation(true)}>Сохранить как копию</button><button data-workspace-mutation data-workspace-managed-disabled="true" className="secondary danger" disabled={!workspaceAccess.editor} type="button" onClick={() => setArchiving(true)}>В архив</button></>}
+        {recordId && !detached && <><button data-workspace-mutation data-workspace-managed-disabled="true" className="secondary" disabled={!calculationValid || !workspaceAccess.editor} type="button" onClick={() => void saveCalculation(true)}>Сохранить как копию</button><button data-workspace-mutation data-workspace-managed-disabled="true" className="secondary danger" disabled={!workspaceAccess.editor} type="button" onClick={() => setArchiving(true)}>В архив</button></>}
         {onCreateProposal && <button className="secondary" type="button" disabled={!calculationValid || busy} onClick={() => { try { const proposal = proposalFromCalculator(data, recordId, hasRecordChanges); if (result.profit < 0) setLossProposal(proposal); else onCreateProposal(proposal); } catch (reason) { setFormError(String(reason)); } }}>Создать КП</button>}
         </div></details>
       </div>
-    </div>
+    </div>}
     {experienceMode === "guided" && <section ref={guideRef} className="surface calculator-guide" aria-label="Шаги расчёта"><nav aria-label="Этапы калькулятора">{steps.map((label, index) => <button type="button" key={label} aria-current={step === index ? "step" : undefined} onClick={() => setStep(index)}>{index + 1}. {label}</button>)}</nav><details className="calculator-step-help"><summary>Подсказка к шагу {step + 1}</summary><p>{guidance[step]}</p></details></section>}
     {!workspaceAccess.editor && <details className="calculator-viewer-note"><summary>Локальный расчёт в режиме просмотра</summary><p>Все параметры и экспорт доступны. Сохранение в общую базу и автоматическая запись черновика отключены.</p></details>}
 
-    {saved.loading && <p role="status">Загружаем сохранённые расчёты…</p>}
-    {saved.error && <div className="notice error"><strong>База недоступна.</strong><span>{saved.error}</span><button type="button" onClick={() => void saved.reload()}>Повторить загрузку</button></div>}
+    {!chatSession && saved.loading && <p role="status">Загружаем сохранённые расчёты…</p>}
+    {!chatSession && saved.error && <div className="notice error"><strong>База недоступна.</strong><span>{saved.error}</span><button type="button" onClick={() => void saved.reload()}>Повторить загрузку</button></div>}
     {formError && <div className="notice error" role="alert"><strong>Проверьте результат действия.</strong><span>{formError}</span></div>}
     <div className="calculator-layout">
       {(experienceMode === "expert" || step < 4) && <aside className={`surface calculator-live-summary ${resultStatus}`} aria-label="Текущий итог расчёта"><div><span>Цена с НДС</span><strong>{calculationValid ? money(result.priceGross) : "Проверьте поля"}</strong></div><div><span>Прибыль</span><strong>{calculationValid ? money(result.profit) : "—"}</strong></div><div><span>Маржа</span><strong>{calculationValid ? percent(result.margin) : "—"}</strong></div><small>{!calculationValid ? result.issues.find((issue) => issue.blocking)?.message || "Исправьте неверно заполненные числовые поля." : resultStatus === "danger" ? "Убыток или маржа ниже порога" : resultStatus === "warning" ? "Маржа ниже желаемой" : "По текущим данным"}{experienceMode === "guided" && " · подробный итог на шаге 5"}</small></aside>}
@@ -404,7 +469,14 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
       </section>
     </div>
     {experienceMode === "guided" && <div className="calculator-step-actions"><button type="button" className="secondary" disabled={step === 0} onClick={() => setStep((value) => value - 1)}>Назад</button><span>{step + 1} из {steps.length}</span>{step < 4 ? <button type="button" className="primary" disabled={invalidNumberFields.size > 0} onClick={() => setStep((value) => value + 1)}>{step === 3 ? "Получить итог" : "Далее"}</button> : <button type="button" className="primary" disabled={!calculationValid} onClick={() => void exportCalculation()}>Экспортировать результат</button>}</div>}
-    {archiving && <ConfirmDialog title="Переместить расчёт в архив?" message={`В архив будет перенесена сохранённая запись «${data.name}». ${hasRecordChanges ? "Изменения текущего черновика в неё не войдут. " : ""}Запись можно восстановить в разделе «Архив».`} confirmLabel="В архив" onClose={() => setArchiving(false)} onConfirm={async () => { if (!workspaceAccess.editor || !recordId) throw new Error("Требуется режим редактора"); await saved.archive(recordId); setArchiving(false); resetCalculation(); }} />}
+    {chatSession && <div className="dialog-actions chat-calculation-actions">
+      <span className="help-text">{calculationValid ? "Результат появится в поле сообщения. Отправьте его после проверки." : "Исправьте ошибки в расчёте перед возвратом в чат."}</span>
+      <button className="primary" type="button" disabled={!calculationValid || busy}
+        onClick={() => void runOperation(() => chatSession.onReturn(result, data.priceVatRate))}>
+        Вставить результат в чат
+      </button>
+    </div>}
+    {archiving && !detached && workspaceAccess.editor && <ConfirmDialog title="Переместить расчёт в архив?" message={`В архив будет перенесена сохранённая запись «${data.name}». ${hasRecordChanges ? "Изменения текущего черновика в неё не войдут. " : ""}Запись можно восстановить в разделе «Архив».`} confirmLabel="В архив" onClose={() => setArchiving(false)} onConfirm={async () => { if (!workspaceAccess.editor || !recordId || currentAccess.current !== editorSession) throw new Error("Требуется режим редактора"); await saved.archive(recordId); setArchiving(false); resetCalculation(); }} />}
     {active && lossProposal && <Dialog title="Цена ниже рассчитанных затрат" onClose={() => setLossProposal(null)} width="520px"><div className="dialog-body"><p>Расчёт показывает убыток. Перенести эту цену в черновик КП? Ничего не отправляется заказчику; состав и цену ещё можно изменить.</p></div><footer className="dialog-actions"><button className="secondary" type="button" onClick={() => setLossProposal(null)}>Вернуться к расчёту</button><button className="primary" type="button" onClick={() => { const proposal = lossProposal; setLossProposal(null); onCreateProposal?.(proposal); }}>Создать черновик с этой ценой</button></footer></Dialog>}
   </fieldset></div></NumberValidityContext.Provider>;
 }
@@ -466,13 +538,38 @@ export function CalculatorCharts({ data, result, valid = result.valid, scenarios
   if (!valid || !result.valid) {
     return <div className="surface chart-panel"><div className="surface-title"><h2>Графики расчёта</h2></div><div className="surface-body" role="status"><strong>Исправьте исходные данные</strong><p>{result.issues.find((issue) => issue.blocking)?.message || "Проверьте неверно заполненные числовые поля."}</p><p>Графики и пояснения появятся после корректного расчёта цены.</p></div></div>;
   }
-  const structure = [{ label: "Себестоимость", value: result.internalCostNet + result.subcontractorsNet, className: "cost" }, { label: "Доп. расходы", value: result.expensesTotal + result.agentCommission, className: "expense" }, { label: "Прибыль", value: Math.max(0, result.profit), className: "profit" }];
+  const loss = result.profit < 0;
+  const cost = result.directCosts + result.currencyCost;
+  const other = result.additionalCosts + result.agentCommission + result.financingCost;
+  // A loss is the uncovered part of costs. Adding it to costs again would
+  // double-count the shortfall and overstate the width of the stacked bar.
+  const structure = loss ? [
+    { label: "Цена без НДС", value: result.priceNet, className: "cost" },
+    { label: "Убыток", value: -result.profit, className: "loss" },
+  ] : [
+    { label: "Себестоимость", value: cost, className: "cost" },
+    { label: "Прочие расходы", value: other, className: "expense" },
+    { label: "Прибыль", value: result.profit, className: "profit" },
+  ];
+  const basis = loss ? result.fullCosts : result.priceNet;
+  const chartMoney = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 2 }) + " ₽";
+  const perHundred = (value: number) => chartMoney(value / result.priceNet * 100);
   const maxProfit = Math.max(...scenarios.map((item) => item.profit), 1);
   const minProfit = Math.min(...scenarios.map((item) => item.profit), 0);
   const y = (value: number) => 150 - ((value - minProfit) / Math.max(1, maxProfit - minProfit)) * 120;
   const points = scenarios.map((item, index) => `${45 + index * (450 / (scenarios.length - 1))},${y(item.profit)}`).join(" ");
   return <div className="surface chart-panel"><div className="chart-tabs"><button className={active === "structure" ? "active" : ""} type="button" onClick={() => onActive("structure")}>Структура</button><button className={active === "scenario" ? "active" : ""} type="button" onClick={() => onActive("scenario")}>Цена и прибыль</button><button className={active === "competitors" ? "active" : ""} type="button" disabled={data.competitors.length === 0} onClick={() => onActive("competitors")}>Конкуренты</button></div><div className="surface-body">
-    {active === "structure" && <><div className="stacked-bar">{structure.map((item) => <span key={item.label} className={item.className} title={`${item.label}: ${money(item.value)}`} style={{ width: `${Math.max(0, item.value) / Math.max(result.priceNet, 1) * 100}%` }} />)}</div><div className="chart-legend">{structure.map((item) => <span key={item.label}><i className={`${item.className}-dot`} />{item.label}: {money(item.value)}</span>)}</div><p className="chart-summary">Из каждых 100 ₽ цены {Math.round((result.internalCostNet + result.subcontractorsNet) / Math.max(1, result.priceNet) * 100)} ₽ покрывают себестоимость, {Math.round(result.expensesTotal / Math.max(1, result.priceNet) * 100)} ₽ — дополнительные расходы, {Math.round(result.profit / Math.max(1, result.priceNet) * 100)} ₽ остаются прибылью.</p></>}
+    {active === "structure" && <>
+      <div className="stacked-bar">{structure.map((item) => <span key={item.label} className={item.className} title={`${item.label}: ${chartMoney(item.value)}`} style={{ width: `${basis > 0 ? item.value / basis * 100 : 0}%` }} />)}</div>
+      <div className="chart-legend">{structure.map((item) => <span key={item.label}><i className={`${item.className}-dot`} />{item.label}: {chartMoney(item.value)}</span>)}</div>
+      <p className="chart-summary">{!result.priceNet
+        ? `Цена равна нулю. Полные затраты — ${chartMoney(result.fullCosts)}.`
+        : loss
+          ? `На каждые 100 ₽ цены без НДС приходится ${perHundred(result.fullCosts)} затрат. Убыток — ${perHundred(-result.profit)} на каждые 100 ₽.`
+          : `Из каждых 100 ₽ цены без НДС ${perHundred(cost)} покрывают себестоимость, ${perHundred(other)} — прочие расходы, ${perHundred(result.profit)} остаются прибылью.`}
+        {result.agentCommission > 0 && ` В затраты включена агентская комиссия ${chartMoney(result.agentCommission)}.`}
+      </p>
+    </>}
     {active === "scenario" && <><svg className="line-chart" viewBox="0 0 540 190" role="img" aria-label="Зависимость прибыли от предлагаемой цены"><line x1="45" y1="150" x2="505" y2="150" /><line x1="45" y1="20" x2="45" y2="150" /><polyline points={points} />{scenarios.map((item, index) => <circle key={item.price} cx={45 + index * (450 / (scenarios.length - 1))} cy={y(item.profit)} r={index === Math.floor(scenarios.length / 2) ? 6 : 3}><title>{`${money(item.price)} · прибыль ${money(item.profit)} · маржа ${percent(item.margin)}`}</title></circle>)}</svg><p className="chart-summary">При текущей цене прибыль составляет {money(result.profit)}, маржа — {percent(result.margin)}. Наведите на точки для сравнения сценариев ±20%.</p></>}
     {active === "competitors" && <div className="competitor-chart">{[...data.competitors.map((item) => ({ name: item.name, value: competitorComparablePrice(item, data.comparisonBasis) })), { name: "Наше предложение", value: data.comparisonBasis === "net" ? result.priceNet : result.priceGross }].sort((a, b) => b.value - a.value).map((item, _index, rows) => <div className="competitor-bar" key={item.name}><span>{item.name}</span><div><i style={{ width: `${item.value / Math.max(...rows.map((row) => row.value), 1) * 100}%` }} /></div><strong>{money(item.value)}</strong></div>)}</div>}
   </div></div>;

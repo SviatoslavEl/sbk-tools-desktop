@@ -53,7 +53,7 @@ type PersonBinding = { name: string; unit: SourceUnit };
 type StaffProfileBinding = { names: string[]; unit: SourceUnit; sharedContacts?: true };
 type StaffEducationBinding = { cells: string[]; header?: SourceUnit };
 type UnitIndex = { tokens: Map<string, SourceUnit[]>; numbers: Map<string, SourceUnit[]>; phones: Map<string, SourceUnit[]>; contractNumbers: Map<string, SourceUnit[]>; proposalNumbers?: ProposalIdentifierFact[]; staffOwners: Map<number, PersonBinding>; staffProfileOwners: Map<number, StaffProfileBinding>; staffEducationCells: Map<number, StaffEducationBinding>; sourceNames: Set<string>; literalFragments: Array<{ key: number; unit: SourceUnit; text: string }>; ambiguousLotSources: Map<string, EvidenceExcerpt[]>; limited: boolean };
-type SourceFact = { category: CoverageCheck["category"]; label: string; unit: SourceUnit; anchors: string[]; numbers: string[]; token?: string; extra?: string[]; qualifiers?: string[]; uncertain?: boolean };
+type SourceFact = { category: CoverageCheck["category"]; label: string; unit: SourceUnit; anchors: string[]; numbers: string[]; token?: string; extra?: string[]; qualifiers?: string[]; uncertain?: boolean; wholeClause?: boolean };
 type DateOccurrence = { iso: string; event: string; time?: string; timezone?: string; timezoneEvidence?: EvidenceExcerpt[]; eventEvidence?: EvidenceExcerpt[]; timezoneAmbiguous?: boolean; lowerBound?: boolean; unit: SourceUnit; quote: string };
 const maxUnits = 5000;
 const maxAuditCharacters = 2 * 1024 * 1024;
@@ -172,8 +172,39 @@ function canonicalQuoteDates(text: string): string[] {
     return standaloneCalendarDate(text, match) && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso ? [iso] : [];
   });
 }
+// A generated title such as “Закупка № 862” may differ in grammatical case
+// from a direct request. Keep the entire identifier, including leading zeroes
+// and any suffix, and never apply fuzzy word matching to arbitrary titles.
+function purchaseTitleNumber(value: string): string | undefined {
+  return /^закупка\s*№\s*(\d{1,32})$/iu.exec(value.trim())?.[1];
+}
+function purchaseReferences(text: string): string[] {
+  return Array.from(text.matchAll(/(?:^|[.!?;]\s+)(?:закупка|(?:(?:подготовь(?:те)?|создай(?:те)?|оформи(?:те)?)\s+)?карточк[ау]\s+закупки)\s*№\s*(\d[\p{L}\d]*(?:[./_‐‑–—-][\p{L}\d]+)*)(?=$|[.,;:!?](?:\s|$)|\s+(?![\s\d/_‐‑–—-]))/giu), (match) => match[1]);
+}
+function directCustomer(item: IntelligenceItem, value: string, units: SourceUnit[]): FieldEvidenceStatus | undefined {
+  const name = normalize(value);
+  if (!/^(?:ооо|ао|пао|зао|оао)\s+"[^"]{1,300}"$/u.test(name)) return;
+  let buyer: SourceUnit | undefined, conflict: SourceUnit | undefined;
+  for (const unit of units) {
+    // Restrict the no-colon form to a complete, explicitly named company in
+    // its own sentence. Do not assign subsequent contacts or other values.
+    for (const match of unit.normalizedText.matchAll(/(?:^|[.;!?]\s+)(заказчик|исполнитель|поставщик)(\s*[:-]\s*|\s+)((?:ооо|ао|пао|зао|оао)\s+"[^"]{1,300}")(?=$|[.;!](?:\s|$))/gu)) {
+      if (match[1] === "заказчик" && match[3] === name) {
+        if (!match[2].trim()) buyer = unit;
+      } else if (match[1] === "заказчик" || match[3] === name) conflict = unit;
+    }
+  }
+  if (!buyer) return;
+  return { itemId: item.id, field: "customer", status: conflict ? "conflict" : "confirmed",
+    message: conflict ? "В материалах указаны разные заказчики или роли компании. Сверьте стороны закупки." : "Полное название компании указано непосредственно после слова «Заказчик».",
+    evidence: [...new Set(conflict ? [buyer, conflict] : [buyer])].map((unit) => excerpt(unit)) };
+}
 function quoteSupportsValue(item: IntelligenceItem, field: string, quote: string): boolean {
   const value = item.fields[field];
+  if (item.destination === "procurement" && field === "name" && typeof value === "string") {
+    const number = purchaseTitleNumber(value);
+    if (number) return purchaseReferences(quote).includes(number);
+  }
   if (item.destination === "proposals" && field === "number" && typeof value === "string" && proposalIdentifiers(quote, true).some((identifier) => normalize(identifier) === normalize(value).replace(/^№\s*/u, ""))) return true;
   if (typeof value === "number") return hasNumber(quote, value) || field === "nmc" && splitRubleAmounts(quote, nmcLabel).some((amount) => Number(amount) === value);
   return strings(value).some((entry) => includesPhrase(quote, entry)
@@ -342,7 +373,8 @@ function structuredNmc(fragment: IntelligenceFragment, source: IntelligenceSourc
     const primary = cell.text.split(/[,;:]/u)[0].replace(/[()]/gu, " ");
     const key = `${fragment.sheetId}:${cell.column}`;
     if (cell.number === undefined && (nmcLabel.test(primary) || moneyContext.test(primary) || unitPriceContext.test(primary) || foreignCurrency.test(cell.text))) headers.delete(key);
-    if (primaryNmcContext(primary) && currency.test(cell.text) && !unitPriceContext.test(primary) && !foreignCurrency.test(cell.text) && !/не\s+(?:указан[аоы]?|определ[её]н[аоы]?|извест[а-я]*)/iu.test(cell.text)) headers.set(key, { row: cell.row, excerpt: { sourceId: source.id, sourceName: source.name, fragmentId: fragment.id, locator: fragment.locator, quote: cell.text } });
+    const monetaryLabel = cell.text.replace(/,\s*с\s+округлением\s+цены\s+за\s+единицу/iu, "");
+    if (primaryNmcContext(primary) && currency.test(cell.text) && !unitPriceContext.test(primary) && !unsupportedMonetaryUnit(monetaryLabel, "") && !/не\s+(?:указан[аоы]?|определ[её]н[аоы]?|извест[а-я]*)/iu.test(cell.text)) headers.set(key, { row: cell.row, excerpt: { sourceId: source.id, sourceName: source.name, fragmentId: fragment.id, locator: fragment.locator, quote: cell.text } });
   }
   if (!cells.some((cell) => /^(?:итого|всего)(?:\s|[,:‐‑–—-]|$)/iu.test(cell.text.trim()) && !/(?:подытог|subtotal|промежуточн|по\s+раздел)/iu.test(cell.text) && !/^(?:итого|всего)\s*[:,‐‑–—-]?\s*(?:сумма\s+)?ндс(?:[^\p{L}]|$)/iu.test(cell.text.trim()) && !unitPriceContext.test(cell.text) && !foreignCurrency.test(cell.text))) return result;
   for (const cell of cells) {
@@ -787,6 +819,10 @@ function splitRubleAmounts(text: string, label: RegExp): string[] {
   const results: string[] = [];
   for (const match of text.matchAll(/\b(\d+(?:[ \u00a0\u202f]\d{3})*)(?:\s*\([^()\n]{1,500}\))?\s*руб(?:\.|лей|ля)?\s*,?\s*(\d{1,2})\s*коп(?:\.|еек|ейки|ейка)?/giu)) {
     const rawPrefix = text.slice(0, match.index).split(/[;\t]/u).pop() || "", prefix = label === nmcLabel ? financialSentences(rawPrefix).pop() || "" : rawPrefix;
+    // The parsed amount itself can contain spelled-out thousands in parentheses
+    // and a legitimate kopeck suffix. Check only its surrounding unit labels.
+    const suffix = text.slice(match.index! + match[0].length).split(/[;\t\n]/u, 1)[0];
+    if (label === nmcLabel && unsupportedMonetaryUnit(prefix + " " + suffix, "")) continue;
     const marker = label.exec(prefix.replace(/[()]/gu, " "));
     if (!marker || label === nmcLabel && !primaryNmcContext(prefix) || /\d/u.test(prefix.replace(/[()]/gu, " ").slice(marker.index + marker[0].length))) continue;
     const amount = `${match[1].replace(/\s/gu, "")}.${match[2].padStart(2, "0")}`;
@@ -800,6 +836,7 @@ function labeledAmounts(unit: SourceUnit, label: RegExp, allowScalarContext = fa
   if (foreignCurrency.test(text) || unitPriceContext.test(text) || label.test(text) && missing.test(text)) return [];
   const split = splitRubleAmounts(unit.text, label);
   if (split.length) return split;
+  if (label === nmcLabel && label.test(text) && unsupportedMonetaryUnit(financialSentences(text).filter(primaryNmcContext).join(" "), "")) return [];
   if (/руб(?:\.|лей|ля)?[^;\t\n]{0,50}\d+\s*коп/iu.test(text)) return [];
   const matches = [...text.matchAll(/\d+(?:[ \u00a0\u202f]\d{3})*(?:[.,]\d+)?\s*(?:руб(?:\.|лей|ля)?|₽|\bRUB\b)/giu)];
   const amounts = matches.flatMap((match, index) => {
@@ -818,7 +855,7 @@ function labeledAmounts(unit: SourceUnit, label: RegExp, allowScalarContext = fa
   if (!matches.length && unit.numbers.length === 1 && label !== nmcLabel && label.test(text)) return unit.numbers;
   const preceding = unit.precedingContext.replace(/[()]/gu, " ");
   return allowScalarContext && unit.numbers.length === 1 && /^[\d\s.,₽]+(?:руб(?:\.|лей|ля)?|RUB)?\s*$/iu.test(text)
-    && label.test(preceding) && (label !== nmcLabel || primaryNmcContext(preceding)) && !unitPriceContext.test(preceding) && !missing.test(preceding) && !foreignCurrency.test(preceding)
+    && label.test(preceding) && (label !== nmcLabel || primaryNmcContext(preceding) && !unsupportedMonetaryUnit(preceding, "")) && !unitPriceContext.test(preceding) && !missing.test(preceding) && !foreignCurrency.test(preceding)
     && !/(?:инн|кпп|огрн|ндс|кол-во|количество|телефон)/iu.test(preceding) ? unit.numbers : [];
 }
 function explicitLegalNames(units: SourceUnit[]): Array<{ kind: "full" | "short"; value: string; unit: SourceUnit }> {
@@ -1151,6 +1188,20 @@ function fieldStatus(item: IntelligenceItem, field: string, value: IntelligenceF
   const values = strings(value), normalizedValues = values.map(normalize); const selectedRole = expectedRole(item.destination, field);
   if (values.some((entry) => placeholders.test(normalize(entry)) || genericPlaceholders.test(normalize(entry)))) return { itemId: item.id, field, status: "placeholder", message: "Это заглушка отсутствующих сведений, а не подтверждённый факт. Укажите фактическое значение или исключите поле.", evidence: [] };
   if ((field === "name" || field === "title") && normalizedValues.some((entry) => index.sourceNames.has(entry))) return { itemId: item.id, field, status: "placeholder", message: "Имя файла не подтверждает название закупки или карточки. Укажите название по содержанию.", evidence: [] };
+  if (item.destination === "procurement" && field === "name" && typeof value === "string") {
+    const number = purchaseTitleNumber(value);
+    if (number) {
+      const references = units.flatMap((unit) => purchaseReferences(unit.text).map((id) => ({ id, unit })));
+      const own = references.find((entry) => entry.id === number), other = references.find((entry) => entry.id !== number);
+      return { itemId: item.id, field, status: other ? "conflict" : own ? "confirmed" : "unverified",
+        message: other ? "В материалах указан другой номер закупки. Сверьте номер и название карточки." : own ? "Номер закупки точно совпадает с запросом." : "Не найдено точное обозначение номера закупки.",
+        evidence: [own, other].flatMap((entry) => entry ? [excerpt(entry.unit)] : []) };
+    }
+  }
+  if (item.destination === "procurement" && field === "customer" && typeof value === "string") {
+    const direct = directCustomer(item, value, units);
+    if (direct) return direct;
+  }
   if (item.destination === "proposals" && field === "lineDescriptions") {
     const descriptions = values.filter((entry) => entry.trim());
     const proofs = descriptions.map((description) => {
@@ -1247,6 +1298,12 @@ function fieldStatus(item: IntelligenceItem, field: string, value: IntelligenceF
     const sameDates = dates.filter((entry) => entry.iso === value);
     const correct = sameDates.filter((entry) => expectedDateEvents[field].includes(entry.event));
     if (item.destination === "procurement" && field === "submissionDeadline" && ambiguousLotDeadline(value, dates, index)) return { itemId: item.id, field, status: "unverified", message: "В источнике несколько лотов с разными сроками подачи. Наличие даты в файле не подтверждает её связь с этим лотом: сверьте лот, дату и время, затем явно подтвердите решение. Автоматическая смысловая привязка не выполнена.", evidence: [...correct.slice(0, 2).map((entry) => excerpt(entry.unit, entry.quote)), ...correct.flatMap((entry) => index.ambiguousLotSources.get(entry.unit.sourceId) || [])].slice(0, 5) };
+    if (item.destination === "procurement" && field === "submissionDeadline" && correct.length) {
+      // A model can supply a date even when automatic completion declined to
+      // choose between revisions. The time check alone misses date-only notices.
+      const other = dates.find((entry) => entry.event === "submission-end" && entry.iso !== value);
+      if (other) return { itemId: item.id, field, status: "conflict", message: "В материалах указаны разные даты окончания подачи заявок. Сверьте редакцию извещения и выберите действующую дату.", evidence: [correct[0], other].map((entry) => excerpt(entry.unit, entry.quote)) };
+    }
     return { itemId: item.id, field, status: correct.length ? "confirmed" : sameDates.length ? "conflict" : "unverified", message: correct.length ? correct.every((entry) => entry.lowerBound) ? "Указана нижняя допустимая граница поставки / работ (не ранее), а не обещание фактического начала в этот день." : "Дата найдена рядом с обозначением соответствующего события." : sameDates.length ? "Такая дата есть в источнике, но относится к другому событию или событие не подтверждено. Не подменяйте подачу поставкой, публикацию редакцией или работы подведением итогов." : "В выбранных источниках нет явной даты этого события. Относительная длительность не является календарной датой.", evidence: (correct.length ? correct : sameDates).slice(0, 3).map((entry) => excerpt(entry.unit, entry.quote)) };
   }
   if (selectedRole !== "unknown") {
@@ -1288,18 +1345,19 @@ function certificateSegment(text: string, matches: RegExpMatchArray[], index: nu
   const clauseEnd = rightDelimiters.length ? Math.min(...rightDelimiters) : text.length;
   return { text: own, count, uncertain: !count && /\d+\s*(?:специалист|сотрудник|человек|шт\.?)/iu.test(text.slice(leftDelimiter + 1, clauseEnd)) };
 }
-function requirementFacts(units: SourceUnit[]): { facts: SourceFact[]; limited: boolean } {
-  const facts: SourceFact[] = []; let limited = false, quantityTableSource = "";
+function requirementFacts(units: SourceUnit[], quantities: Map<string, string>): { facts: SourceFact[]; limited: boolean } {
+  const facts: SourceFact[] = []; let limited = false;
+  const seenRows = new Set<number>();
   for (const unit of units) {
     if (facts.length >= maxFacts) { limited = true; break; }
-    // DOCX tables can express mandatory quantities without repeating "required"
-    // in every row. Preserve the last numeric quantity only after an explicit
-    // equipment/quantity header; never infer it from arbitrary prose or prices.
-    const tableRow = /^table-row-\d+$/u.test(unit.fragmentId || "");
-    if (!tableRow || quantityTableSource !== unit.sourceId) quantityTableSource = "";
-    if (tableRow && /наименовани/iu.test(unit.text) && /кол(?:ичество|-во)/iu.test(unit.text)) quantityTableSource = unit.sourceId;
-    const columns = unit.text.split("\t").map((column) => column.trim());
-    const tableQuantity = quantityTableSource === unit.sourceId && columns.length >= 3 && /^\d+(?:[.,]\d+)?$/u.test(columns[columns.length - 1]) && /[\p{L}]/u.test(columns.slice(1, -1).join(" "));
+    // Use the same visible, contiguous table rows as automatic completion.
+    // The ordinal or a specification can equal a missing quantity. Only the
+    // complete row body (with its final cell) can prove this requirement.
+    const row = quantities.size && quantities.get(JSON.stringify([unit.sourceId, unit.fragmentId, unit.locator]));
+    if (row && !seenRows.has(unit.fragmentKey) && row === unit.source.fragments?.[unit.sourceFragmentIndex].text && /\t\s*\d+(?:[.,]\d+)?\s*$/u.test(row)) {
+      seenRows.add(unit.fragmentKey);
+      facts.push({ category: "quantity", label: row, unit: { ...unit, text: row }, anchors: [], numbers: [], wholeClause: true });
+    }
     certificatePattern.lastIndex = 0;
     const certificates: RegExpMatchArray[] = [];
     for (const match of unit.text.matchAll(certificatePattern)) { if (certificates.length >= maxFacts) { limited = true; break; } certificates.push(match); }
@@ -1309,12 +1367,13 @@ function requirementFacts(units: SourceUnit[]): { facts: SourceFact[]; limited: 
       facts.push({ category: "certificate", label: segment.text, unit, anchors: [normalize(certificate)], numbers: segment.count ? [segment.count] : [], token: certificate, qualifiers: requirementQualifiers(segment.text), uncertain: segment.uncertain });
     }
     const required = obligationPattern.test(unit.text) || /(?:документы\s+заявки|состав\s+заявки|перечень\s+документов)/iu.test(unit.context) || withoutListIndex(unit.text) !== unit.text && documentPattern.test(unit.text);
-    if (required && documentPattern.test(unit.text) && !certificates.length && !placeholders.test(normalize(unit.text))) {
+    const mixedDocument = certificates.length > 0 && documentPattern.test(unit.text.replace(/сертификат[а-я]*/giu, ""));
+    if (required && documentPattern.test(unit.text) && (!certificates.length || mixedDocument) && !placeholders.test(normalize(unit.text))) {
       const activity = /(?:(?:подпункт|пункт)(?:ами|ам|ы|ов|ах|у|ом|е|а)?(?!\p{L})|пп\.?|вид(?:ы|ов)\s+работ)\s*[:—-]?\s*([^.;\n]{1,100})/iu.exec(unit.text);
       const letters = activity ? [...activity[1].matchAll(/(?:^|[\s,\/«"'(])([а-я])(?=[\s,\/»"')]|$)/giu)].map((match) => match[1]).filter((letter) => !/^и$/iu.test(letter)) : [];
-      facts.push({ category: "document", label: unit.text, unit, anchors: words(unit.text).slice(0, 14), numbers: businessNumbers(unit.text), extra: /фстэк|тзки/iu.test(unit.text) ? [...new Set(letters)] : [], qualifiers: requirementQualifiers(unit.text) });
+      facts.push({ category: "document", label: unit.text, unit, wholeClause: mixedDocument, anchors: words(unit.text).slice(0, 14), numbers: businessNumbers(unit.text), extra: /фстэк|тзки/iu.test(unit.text) ? [...new Set(letters)] : [], qualifiers: requirementQualifiers(unit.text) });
     }
-    if ((obligationPattern.test(unit.text) || tableQuantity) && /\d/u.test(unit.text) && !ignoredNumericContext.test(unit.text) && !certificates.length && !documentPattern.test(unit.text) && !moneyContext.test(unit.text) && !/\b\d{2}[./]\d{2}[./]\d{4}|\b\d{4}-\d{2}-\d{2}/u.test(unit.text)) facts.push({ category: "quantity", label: unit.text, unit, anchors: words(unit.text).slice(0, 14), numbers: tableQuantity ? [columns[columns.length - 1].replace(",", ".")] : businessNumbers(unit.text), qualifiers: requirementQualifiers(unit.text) });
+    if (!row && obligationPattern.test(unit.text) && /\d/u.test(unit.text) && !ignoredNumericContext.test(unit.text) && !certificates.length && !documentPattern.test(unit.text) && !moneyContext.test(unit.text) && !/\b\d{2}[./]\d{2}[./]\d{4}|\b\d{4}-\d{2}-\d{2}/u.test(unit.text)) facts.push({ category: "quantity", label: unit.text, unit, anchors: words(unit.text).slice(0, 14), numbers: businessNumbers(unit.text), qualifiers: requirementQualifiers(unit.text) });
     // An arbitrary supplier's "total" must not become a mandatory tender NMC.
     for (const amount of [...new Set([...unit.nmcAmounts, ...labeledAmounts(unit, nmcLabel, true)])].filter((entry) => Number(entry) > 0)) { if (facts.length >= maxFacts) { limited = true; break; } facts.push({ category: "price", label: `Явная общая цена: ${Number(amount)}`, unit, anchors: [], numbers: [amount] }); }
   }
@@ -1333,7 +1392,7 @@ function notesCoverOperationalCondition(item: IntelligenceItem, fact: SourceFact
   return Boolean(quote) && outputEntries(item, ["notes"]).some((note) => literalQuote(note).includes(quote));
 }
 function coversFact(text: string, fact: SourceFact): boolean {
-  if (fact.uncertain) return false;
+  if (fact.uncertain || fact.wholeClause) return false;
   if (fact.category === "certificate") {
     certificatePattern.lastIndex = 0; const certificates = [...text.matchAll(certificatePattern)];
     return certificates.some((match, index) => {
@@ -1465,22 +1524,54 @@ export function auditIntelligenceResult(items: readonly IntelligenceItem[], sour
     }
   }
 
-  const requirement = requirementFacts(units); limited ||= requirement.limited;
+  const procurement = items.some((item) => item.destination === "procurement");
+  const groupedConditions = procurement && units.some((unit) => groupedConditionHeading(unit.text));
+  const tableRows = procurement && units.some((unit) => /кол(?:ичество|-во)/iu.test(unit.text) && /^(?:table(?:-\d+)?|sheet-\d+)-row-\d+$/u.test(unit.fragmentId || ""));
+  const conditions = groupedConditions || tableRows ? extractIntelligenceConditionFacts(sources) : undefined;
+  limited ||= Boolean(conditions?.limited);
+  const quantities = new Map<string, string>();
+  for (const fact of conditions?.facts || []) if (fact.explicitTableRole === "quantity" && !fact.automaticTransferRestriction) quantities.set(JSON.stringify([fact.sourceId, fact.fragmentId, fact.locator]), fact.quote);
+  const requirement = requirementFacts(units, quantities); limited ||= requirement.limited;
   const conditionPresentation = new Map([...new Set(units.map((unit) => unit.sourceId))].map((sourceId) => [sourceId, createRequirementComparator([
     ...units.filter((unit) => unit.sourceId === sourceId).map((unit) => unit.text),
     ...items.flatMap((item) => outputEntries(item, ["requirements", "licenses"])),
   ])]));
+  const selectedPrices = new Map(report.fields.filter((field) => field.field === "nmc").map((field) => [field.itemId, field]));
+  const priceMismatches = new Set<string>();
   for (const fact of requirement.facts) {
     if (report.coverage.length >= maxCoverage || report.findings.length >= maxFindings) { limited = true; break; }
     const candidates = targetItems(items, "procurement", fact.unit.sourceId); if (!candidates.length) continue;
-    const matched = candidates.filter((item) => fact.category === "price" ? item.selectedFields.includes("nmc") && typeof item.fields.nmc === "number" && Number(item.fields.nmc) === Number(fact.numbers[0]) : outputEntries(item, ["requirements", "licenses"]).some((entry) => coversFact(entry, fact) || !fact.uncertain && conditionPresentation.get(fact.unit.sourceId)?.(entry, fact.unit.text)) || notesCoverOperationalCondition(item, fact));
+    const matched = candidates.filter((item) => fact.category === "price" ? item.selectedFields.includes("nmc") && typeof item.fields.nmc === "number" && Number(item.fields.nmc) === Number(fact.numbers[0]) : outputEntries(item, ["requirements", "licenses"]).some((entry) => coversFact(entry, fact) || !fact.uncertain && conditionPresentation.get(fact.unit.sourceId)?.(entry, fact.unit.text)) || !fact.wholeClause && notesCoverOperationalCondition(item, fact));
     const check: CoverageCheck = { id: `coverage-${fingerprint({ source: fact.unit.sourceId, quote: fact.label, category: fact.category, token: fact.token })}`, category: fact.category, status: fact.uncertain ? "uncertain" : matched.length ? "covered" : "missing", label: fact.label, evidence: excerpt(fact.unit), itemIds: candidates.map((item) => item.id), matchedItemIds: matched.map((item) => item.id), ...(fact.category === "price" && fact.unit.nmcHeaders.length ? { supportingEvidence: fact.unit.nmcHeaders } : {}) };
     report.coverage.push(check);
-    if (!matched.length) for (const item of candidates) { if (report.findings.length >= maxFindings) { limited = true; break; } report.findings.push(finding(item, `missing-${fact.category}`, "blocking", fact.category === "price" ? "В выбранном источнике есть явная общая цена, но она не отражена в выбранной НМЦ. Проверьте итог и валюту." : "Обязательное условие из выбранного текста не найдено с его числами и оговорками в переносимых требованиях. Добавьте точное условие или подтвердите его неприменимость.", [check.evidence], fact.category === "price" && meaningful(item.fields.nmc) ? "nmc" : undefined)); }
+    for (const item of candidates) {
+      // A matching price in one revision does not settle a different total
+      // explicitly stated in another. Keep both excerpts in ONE review task.
+      const selectedPrice = fact.category === "price" && item.sourceIds.includes(fact.unit.sourceId) ? selectedPrices.get(item.id) : undefined;
+      const conflict = selectedPrice?.status === "confirmed" && !matched.includes(item);
+      if (matched.length && !conflict) continue;
+      if (report.findings.length >= maxFindings) { limited = true; break; }
+      const evidence = [check.evidence, ...(check.supportingEvidence || [])];
+      let message = fact.category === "price"
+        ? "В выбранном источнике есть явная общая цена, но она не отражена в выбранной НМЦ. Проверьте итог и валюту."
+        : "Обязательное условие из выбранного текста не найдено с его числами и оговорками в переносимых требованиях. Добавьте точное условие или подтвердите его неприменимость.";
+      if (conflict && selectedPrice) {
+        message = "В материалах указаны разные начальные цены. Сверьте редакцию закупки, сумму и валюту.";
+        evidence.push(...selectedPrice.evidence);
+        selectedPrice.status = "conflict";
+        selectedPrice.message = message;
+        selectedPrice.evidence = evidence;
+      } else if (selectedPrice?.status === "unverified" && !selectedPrice.evidence.length) {
+        priceMismatches.add(item.id);
+      }
+      report.findings.push(finding(item, `missing-${fact.category}`, "blocking", message, evidence, fact.category === "price" && meaningful(item.fields.nmc) ? "nmc" : undefined));
+    }
   }
-  if (items.some((item) => item.destination === "procurement") && units.some((unit) => groupedConditionHeading(unit.text))) {
-    const grouped = extractIntelligenceConditionFacts(sources); limited ||= grouped.limited;
-    for (const fact of grouped.facts.filter((entry) => groupedConditionQuote(entry.quote))) {
+  // The concrete price mismatch already blocks transfer and cites the actual
+  // amount. Retain independent issues such as a fabricated quote or a bad unit.
+  if (priceMismatches.size) report.findings = report.findings.filter((entry) => !(entry.field === "nmc" && entry.code === "unverified-value" && priceMismatches.has(entry.itemId)));
+  if (groupedConditions && conditions) {
+    for (const fact of conditions.facts.filter((entry) => groupedConditionQuote(entry.quote))) {
       for (const item of targetItems(items, "procurement", fact.sourceId)) {
         if (report.findings.length >= maxFindings) { limited = true; break; }
         // Separate literal children never establish the heading's OR/scope.
@@ -1491,7 +1582,20 @@ export function auditIntelligenceResult(items: readonly IntelligenceItem[], sour
     }
   }
   const noteTimes = new Map<string, NoteTimeOccurrence[]>();
-  for (const date of dates.filter((entry) => entry.event === "submission-end" && entry.time)) {
+  // Repeated page headers often repeat the exact same deadline. Group only
+  // literal repeats within the same source and scope, preserving all locators.
+  const scopedSources = new Set(units.filter((unit) => /^лоты?\s*(?:№|#|:|\d|\s)/iu.test(unit.text) || groupedConditionHeading(unit.text)).map((unit) => unit.sourceId));
+  const deadlines = new Map<string, { date: DateOccurrence; repeats: Map<string, EvidenceExcerpt> }>();
+  for (const date of dates) {
+    if (date.event !== "submission-end" || !date.time) continue;
+    const { unit } = date;
+    const key = JSON.stringify([unit.sourceId, unit.source.fragments?.[unit.sourceFragmentIndex].sheetId, unit.sheetState,
+      scopedSources.has(unit.sourceId) ? unit.fragmentKey : undefined, unit.precedingContext, unit.text, date.iso, date.time, date.timezone, date.timezoneAmbiguous]);
+    const entry = deadlines.get(key), proof = excerpt(unit, date.quote);
+    if (!entry) deadlines.set(key, { date, repeats: new Map() });
+    else if (unit.fragmentKey !== entry.date.unit.fragmentKey) entry.repeats.set(JSON.stringify([proof.fragmentId, proof.locator]), proof);
+  }
+  for (const [key, { date, repeats }] of deadlines) {
     if (report.coverage.length >= maxCoverage || report.findings.length >= maxFindings) { limited = true; break; }
     const candidates = targetItems(items, "procurement", date.unit.sourceId); if (!candidates.length) continue;
     const lotAmbiguous = candidates.some((item) => getFieldScope(item).index.ambiguousLotSources.has(date.unit.sourceId));
@@ -1499,7 +1603,8 @@ export function auditIntelligenceResult(items: readonly IntelligenceItem[], sour
       let records = noteTimes.get(note); if (!records) { records = submissionNoteTimes(note); noteTimes.set(note, records); }
       return records.some((record) => record.event === "submission-end" && (!record.iso || record.iso === date.iso) && sameTime(record.time, date.time!) && record.zones.length <= 1 && (!date.timezone || record.zones.includes(canonicalTimezone(date.timezone))));
     }));
-    const check: CoverageCheck = { id: `coverage-${fingerprint({ source: date.unit.sourceId, date: date.iso, time: date.time, timezone: date.timezone, timezoneAmbiguous: date.timezoneAmbiguous, lotAmbiguous })}`, category: "deadline-time", status: date.timezoneAmbiguous || lotAmbiguous ? "uncertain" : matched.length ? "covered" : "missing", label: `Подача: ${date.iso} ${date.time}${date.timezone ? ` ${date.timezone}` : ""}${date.timezoneAmbiguous ? " — часовой пояс требует уточнения" : ""}${lotAmbiguous ? " — связь с лотом требует проверки" : ""}`, evidence: excerpt(date.unit, date.quote), itemIds: candidates.map((item) => item.id), matchedItemIds: lotAmbiguous ? [] : matched.map((item) => item.id), ...(date.timezoneEvidence?.length ? { supportingEvidence: date.timezoneEvidence } : {}) };
+    const supportingEvidence = [...(date.timezoneEvidence || []), ...repeats.values()];
+    const check: CoverageCheck = { id: `coverage-${fingerprint({ key, lotAmbiguous })}`, category: "deadline-time", status: date.timezoneAmbiguous || lotAmbiguous ? "uncertain" : matched.length ? "covered" : "missing", label: `Подача: ${date.iso} ${date.time}${date.timezone ? ` ${date.timezone}` : ""}${date.timezoneAmbiguous ? " — часовой пояс требует уточнения" : ""}${lotAmbiguous ? " — связь с лотом требует проверки" : ""}`, evidence: excerpt(date.unit, date.quote), itemIds: candidates.map((item) => item.id), matchedItemIds: lotAmbiguous ? [] : matched.map((item) => item.id), ...(supportingEvidence.length ? { supportingEvidence } : {}) };
     report.coverage.push(check);
     if (!matched.length) for (const item of candidates) { if (report.findings.length >= maxFindings) { limited = true; break; } report.findings.push(finding(item, "missing-deadline-time", "blocking", date.timezoneAmbiguous ? "Источник содержит противоречивые указания часового пояса. Уточните пояс срока подачи по документу; автоматический выбор не выполнен." : "Источник указывает время подачи и, возможно, часовой пояс. Одна дата не сохраняет это условие: добавьте время и указанный пояс в переносимые примечания.", [check.evidence, ...(check.supportingEvidence || [])])); }
   }

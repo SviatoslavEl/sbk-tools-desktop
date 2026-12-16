@@ -565,7 +565,7 @@ impl Logger {
             archive.write_all(&serde_json::to_vec_pretty(&snapshot)?)?;
             archive.start_file("operations.jsonl", options)?;
             archive.write_all(&events)?;
-            archive.finish()?.sync_all()?;
+            crate::file_sync::sync_file(&archive.finish()?)?;
             Ok(())
         })();
         if result.is_err() {

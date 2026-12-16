@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { scheduledWorkspaceRefresh } from "./workspaceRefresh";
 import {
   beginUiListMutation,
   ensureUiListSnapshot,
@@ -61,6 +62,46 @@ afterEach(() => {
 });
 
 describe("independent delayed shared-folder UI cache regressions", () => {
+  it("publishes a slow first read even if scheduled refreshes arrive faster than storage replies", async () => {
+    let revision = 0;
+    const loader = vi.fn(() => new Promise<Data>((resolve) => setTimeout(() => resolve(data(String(++revision))), 61_000)));
+    const dispose = subscribeUiListSnapshot(module, loader, vi.fn());
+    const timer = setInterval(() => window.dispatchEvent(scheduledWorkspaceRefresh()), 15_000);
+    try {
+      await vi.advanceTimersByTimeAsync(61_001);
+      expect(ids()).toEqual(["1"]);
+      expect(loader).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(getUiListSnapshot(module)).toMatchObject({ loading: true, stale: true, data: data("1") });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ids()).toEqual(["2"]);
+      expect(loader).toHaveBeenCalledTimes(2);
+    } finally { clearInterval(timer); dispose(); }
+  });
+
+  it("polls quick registries independently and still discards a slow pre-write response", async () => {
+    const pending = deferred<Data>();
+    const quick = vi.fn(async () => data("other"));
+    const slow = vi.fn<() => Promise<Data>>().mockReturnValueOnce(pending.promise).mockResolvedValue(data("after-write"));
+    const observed: string[] = [];
+    const stopSlow = subscribeUiListSnapshot(module, slow, () => { observed.push(...(ids() || [])); });
+    const stopQuick = subscribeUiListSnapshot("staff", quick, vi.fn());
+    await flush();
+    window.dispatchEvent(scheduledWorkspaceRefresh());
+    await flush();
+    expect(quick).toHaveBeenCalledTimes(2);
+    expect(slow).toHaveBeenCalledOnce();
+    const end = beginUiListMutation(module);
+    window.dispatchEvent(scheduledWorkspaceRefresh());
+    end();
+    pending.resolve(data("before-write"));
+    await flush();
+    expect(observed).not.toContain("before-write");
+    expect(ids()).toEqual(["after-write"]);
+    expect(slow).toHaveBeenCalledTimes(2);
+    stopSlow(); stopQuick();
+  });
+
   it("joins three 2500ms consumers and reuses one confirmed snapshot on remount", async () => {
     const loader = vi.fn(() => new Promise<Data>((resolve) => setTimeout(() => resolve(data("first")), 2500)));
     const listeners = [vi.fn(), vi.fn(), vi.fn()];

@@ -16,6 +16,8 @@ from docx import Document
 from PIL import Image
 
 from scandocument.proposals import PROPOSAL_FONT_FILES, render, render_docx, validate_document
+from scandocument.resources import find_soffice
+from scandocument.submission_check import check_submission
 
 
 def unicode_document_fixture():
@@ -124,6 +126,21 @@ def commercial_document_fixture(mode="final"):
         "unresolved": [{"section": "s2", "message": "Уточнить основание начала срока"}] if mode == "review-draft" else [],
     }
     return document
+
+
+@pytest.mark.parametrize("extension", ["docx", "pdf"])
+def test_submission_verifies_the_exported_proposal_without_mistaking_quantity_for_vat(tmp_path, extension):
+    if extension == "pdf" and find_soffice() is None:
+        pytest.skip("Офисный движок не установлен для теста")
+    document = document_fixture()
+    result = render({"document": document, "format": extension, "assets": [], "workdir": str(tmp_path)})
+    folder = tmp_path / "Пакет"
+    folder.mkdir()
+    Path(result["outputPath"]).rename(folder / f"КП.{extension}")
+    options = {"priceMinor": 1200000, "vatRate": 20, "customer": document["recipient"]["name"], "required": []}
+    report = check_submission(folder, options, lambda *_: None)
+    assert report["findings"] == []
+    assert report["checks"]["price"] == 2 and report["checks"]["vat"] == 1
 
 
 def test_custom_template_layout_controls_export(tmp_path):

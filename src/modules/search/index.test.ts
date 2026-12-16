@@ -25,3 +25,15 @@ describe("local global search", () => {
     expect(hit.snippet).toContain("требование заказчика"); expect(hit.snippet.length).toBeLessThan(240);
   });
 });
+
+describe("global search in chat", () => {
+  it("searches restricted records locally but disallows insertion into a message", () => {
+    const base = { id:"r", title:"Секрет", archived:false, createdAt:"", updatedAt:"" };
+    const allowed = { disclosureAllowed: true, discloseCustomer: true, discloseAmount: true, discloseNumber: true, discloseSubject: true };
+    expect(recordEntry({ ...base, payload: allowed }, "contracts").restricted).toBe(false);
+    expect(recordEntry({ ...base, payload: { disclosureAllowed: true } }, "staff").restricted).toBe(false);
+    const hidden = recordEntry({ ...base, payload: { ...allowed, discloseNumber: false } }, "contracts");
+    expect(searchEntries([hidden], "Секрет")[0]).toMatchObject({ title: "Секрет", restricted: true });
+    expect(recordEntry({ ...base, payload: {} }, "staff").restricted).toBe(true);
+  });
+});

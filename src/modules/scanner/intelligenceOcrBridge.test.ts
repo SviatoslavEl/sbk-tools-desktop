@@ -107,3 +107,17 @@ describe("workspace-scoped OCR routing", () => {
     expect(router.result).toBeUndefined(); expect(router.request?.id).toBe(request.id);
   });
 });
+
+describe("chat scanner routing", () => {
+  it("allows explicit image selection only for chat and keeps the analysis router separate", () => {
+    const bridge = new IntelligenceOcrBridge();
+    const image = { ...request, fromChat: true, inputPath: "/synthetic/image.JPG" };
+    const file = { ...source, inputPath: image.inputPath };
+    expect(bridge.bind(image, file)).toBe(true);
+    expect(bridge.bind({ ...image, fromChat: false }, file)).toBe(false);
+    expect(bridge.bind({ ...image, expectedSha256: "wrong" }, file)).toBe(false);
+    const router = new IntelligenceOcrRouter();
+    router.updateContext("workspace-a", false);
+    expect(() => router.begin(image)).toThrow();
+  });
+});

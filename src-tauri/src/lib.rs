@@ -39,6 +39,7 @@ mod backup_restore;
 mod database;
 mod diagnostics;
 mod diagnostics_commands;
+mod file_sync;
 mod intelligence;
 mod intelligence_transport;
 mod network_diagnostics;
@@ -2134,13 +2135,16 @@ fn upsert_record(
     let record_id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let now = Utc::now().to_rfc3339();
     let mut attachment_moves = Vec::new();
-    finalize_staged_attachments(
+    if let Err(error) = finalize_staged_attachments(
         &mut payload,
         &state.workspace.root,
         &module,
         &record_id,
         &mut attachment_moves,
-    )?;
+    ) {
+        rollback_attachment_moves(&attachment_moves);
+        return Err(error);
+    }
     let result = (|| {
         let payload_text = serde_json::to_string(&payload).map_err(|error| error.to_string())?;
         let transaction = connection
@@ -3250,55 +3254,96 @@ fn copy_attachment(
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     state.workspace.require_editor()?;
     validated_module(&module)?;
-    let source = PathBuf::from(source_path);
+    stage_attachment(
+        &state.workspace.root,
+        Path::new(&source_path),
+        &module,
+        &record_id,
+        None,
+    )
+}
+
+fn stage_attachment(
+    root: &Path,
+    source: &Path,
+    module: &str,
+    record_id: &str,
+    expected: Option<(&str, &str)>,
+) -> Result<AttachmentInfo, String> {
     if !source.is_file() {
         return Err("Выбранный файл не найден".to_string());
     }
     const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
-    let source_size = fs::metadata(&source)
+    let source_size = fs::metadata(source)
         .map_err(|error| error.to_string())?
         .len();
     if source_size == 0 || source_size > MAX_ATTACHMENT_BYTES {
         return Err("Размер вложения должен быть больше нуля и не превышать 100 МБ".to_string());
     }
-    let original_name = source
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(safe_file_name)
-        .unwrap_or_else(|| "file".to_string());
-    if !valid_attachment_session_id(&record_id) {
+    let original_name = if let Some((name, _)) = expected {
+        // Reserve bytes for the UUID prefix and suffix on filesystems with
+        // a byte-based file-name limit. The original display name is retained.
+        let path = Path::new(name);
+        let mut stem = safe_file_name(
+            path.file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("file"),
+        );
+        while stem.len() > 160 {
+            stem.pop();
+        }
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        format!("{stem}.{extension}")
+    } else {
+        source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(safe_file_name)
+            .unwrap_or_else(|| "file".to_string())
+    };
+    if !valid_attachment_session_id(record_id) {
         return Err("Некорректный идентификатор сессии вложений".to_string());
     }
     let relative = PathBuf::from("attachment-staging")
-        .join(&module)
-        .join(safe_file_name(&record_id))
+        .join(module)
+        .join(safe_file_name(record_id))
         .join(format!("{}-{}", Uuid::new_v4(), original_name));
-    let destination = state.workspace.root.join(&relative);
+    let destination = root.join(&relative);
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let temporary = destination.with_extension("uploading");
-    fs::copy(&source, &temporary)
-        .map_err(|error| format!("Не удалось скопировать вложение: {error}"))?;
-    let copied_size = fs::metadata(&temporary)
-        .map_err(|error| error.to_string())?
-        .len();
-    if copied_size != source_size {
+    let copied = (|| {
+        fs::copy(source, &temporary)
+            .map_err(|error| format!("Не удалось скопировать вложение: {error}"))?;
+        let copied_size = fs::metadata(&temporary)
+            .map_err(|error| error.to_string())?
+            .len();
+        if copied_size != source_size {
+            return Err("Вложение скопировано не полностью".to_string());
+        }
+        let sha256 = sha256_file(&temporary)?;
+        if expected.is_some_and(|(_, digest)| sha256 != digest) {
+            return Err(
+                "Копия файла не совпадает с проверенной версией. Проверьте комплект заново."
+                    .to_string(),
+            );
+        }
+        fs::rename(&temporary, &destination)
+            .map_err(|error| format!("Не удалось завершить сохранение вложения: {error}"))?;
+        Ok(sha256)
+    })();
+    if copied.is_err() {
         let _ = fs::remove_file(&temporary);
-        return Err("Вложение скопировано не полностью".to_string());
     }
-    let sha256 = sha256_file(&temporary)?;
-    fs::rename(&temporary, &destination).map_err(|error| {
-        let _ = fs::remove_file(&temporary);
-        format!("Не удалось завершить сохранение вложения: {error}")
-    })?;
-    let size_bytes = fs::metadata(&destination)
-        .map_err(|error| error.to_string())?
-        .len();
+    let sha256 = copied?;
     Ok(AttachmentInfo {
         relative_path: relative.to_string_lossy().replace('\\', "/"),
         file_name: original_name,
-        size_bytes,
+        size_bytes: source_size,
         sha256,
         mime_type: match destination
             .extension()
@@ -3403,7 +3448,7 @@ fn atomic_write(destination: &Path, bytes: &[u8]) -> Result<(), String> {
     let result = (|| {
         let mut file = File::create(&temporary).map_err(|error| error.to_string())?;
         file.write_all(bytes).map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
+        file_sync::sync_file(&file).map_err(|error| error.to_string())?;
         fs::rename(&temporary, destination).map_err(|error| error.to_string())
     })();
     let _ = fs::remove_file(&temporary);
@@ -3660,7 +3705,7 @@ fn create_backup_with_limits(
         std::io::copy(&mut input, &mut archive).map_err(|error| error.to_string())?;
     }
     let completed = archive.finish().map_err(|error| error.to_string())?;
-    completed.sync_all().map_err(|error| error.to_string())?;
+    file_sync::sync_file(&completed).map_err(|error| error.to_string())?;
     drop(completed);
     validate_backup_container_with_limits(&temporary, limits)?;
     fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
@@ -3679,7 +3724,7 @@ fn create_backup_with_limits(
             label
         );
         let _ = log.write_all(message.as_bytes());
-        let _ = log.sync_all();
+        let _ = file_sync::sync_file(&log);
     }
     Ok(BackupInfo {
         path: destination.to_string_lossy().into_owned(),
@@ -3825,7 +3870,7 @@ fn create_registry_archive_impl(
             }
         }
         let completed = archive.finish().map_err(|error| error.to_string())?;
-        completed.sync_all().map_err(|error| error.to_string())?;
+        file_sync::sync_file(&completed).map_err(|error| error.to_string())?;
         drop(completed);
         // Atomic publication, including a file created after the save dialog.
         // Do not delete an existing archive to make room for a new one.
@@ -4283,7 +4328,7 @@ fn verify_backup(state: State<'_, AppState>, path: String) -> Result<BackupVerif
         }
         let mut output = File::create(&destination).map_err(|error| error.to_string())?;
         std::io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
-        output.sync_all().map_err(|error| error.to_string())?;
+        file_sync::sync_file(&output).map_err(|error| error.to_string())?;
         if sha256_file(&destination)? != expected.sha256 {
             return Err(format!("Контрольная сумма файла {name} не совпадает"));
         }
@@ -4466,7 +4511,7 @@ fn restore_backup_impl(workspace: &Workspace, path: &Path) -> Result<(), String>
         }
         let mut output = File::create(&destination).map_err(|error| error.to_string())?;
         std::io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
-        output.sync_all().map_err(|error| error.to_string())?;
+        file_sync::sync_file(&output).map_err(|error| error.to_string())?;
         extracted.insert(
             name.clone(),
             BackupFileMeta {
@@ -4488,6 +4533,9 @@ fn restore_backup_impl(workspace: &Workspace, path: &Path) -> Result<(), String>
     }
     validate_sqlite_files(&stage_path, &manifest.modules)?;
 
+    // Reading and unpacking a large network archive may outlive our lease.
+    // Reconfirm ownership before snapshotting and before the first live swap.
+    workspace.require_editor()?;
     let safety_backup = create_backup_impl(workspace, None)?;
     let rollback_root = stage_path.join("rollback");
     fs::create_dir(&rollback_root).map_err(|error| error.to_string())?;
@@ -4507,6 +4555,7 @@ fn restore_backup_impl(workspace: &Workspace, path: &Path) -> Result<(), String>
             replacements.push((staged, target, rollback));
         }
     }
+    workspace.require_editor()?;
     stage.install(replacements, &safety_backup.path)?;
     let message = format!(
         "{} restore completed; safety backup: {}\n",
@@ -4519,7 +4568,7 @@ fn restore_backup_impl(workspace: &Workspace, path: &Path) -> Result<(), String>
         .open(workspace.root.join("logs").join("backup-restore.log"))
     {
         let _ = log.write_all(message.as_bytes());
-        let _ = log.sync_all();
+        let _ = file_sync::sync_file(&log);
     }
     drop(stage);
     Ok(())
@@ -4749,6 +4798,23 @@ fn validate_scanner_result(operation: &str, event: &Value) -> Result<(), String>
     if event.get("protocolVersion").and_then(Value::as_i64) != Some(2) {
         return Err("Worker вернул несовместимую версию протокола".to_string());
     }
+    if matches!(
+        operation,
+        "inspectRebidWorkbook" | "generateRebidWorkbooks" | "checkSubmission" | "captureSubmission"
+    ) {
+        let (field, limit) = match operation {
+            "inspectRebidWorkbook" => ("sheets", 1_000),
+            "generateRebidWorkbooks" => ("outputPaths", 20),
+            "captureSubmission" => ("documents", 2),
+            _ => ("findings", 501),
+        };
+        return event
+            .get(field)
+            .and_then(Value::as_array)
+            .filter(|entries| entries.len() <= limit)
+            .map(|_| ())
+            .ok_or_else(|| "Не удалось прочитать результат обработки заявки".to_string());
+    }
     if operation == "convert" {
         return event
             .get("outputPaths")
@@ -4888,13 +4954,20 @@ fn run_scanner_worker(
     if cancellation.load(Ordering::Relaxed) {
         return Err("Обработка отменена. Исходный документ не изменён.".to_string());
     }
-    if operation != "preview"
-        && operation != "preparePreview"
-        && operation != "process"
-        && operation != "merge"
-        && operation != "convert"
-        && operation != "extract"
-    {
+    if !matches!(
+        operation.as_str(),
+        "preview"
+            | "preparePreview"
+            | "process"
+            | "merge"
+            | "convert"
+            | "extract"
+            | "inspectRebidWorkbook"
+            | "generateRebidWorkbooks"
+            | "checkSubmission"
+            | "captureSubmission"
+            | "anonymizePdf"
+    ) {
         return Err("Неизвестная операция сканера".to_string());
     }
     if config.get("protocolVersion").and_then(Value::as_i64) != Some(2) {
@@ -4906,8 +4979,12 @@ fn run_scanner_worker(
         .and_then(Value::as_str)
         .ok_or_else(|| "Не выбран исходный документ".to_string())?
         .to_owned();
-    if !Path::new(&input).is_file() {
-        return Err("Исходный документ не найден".to_string());
+    let source_path = Path::new(&input);
+    if !(source_path.is_file()
+        || matches!(operation.as_str(), "checkSubmission" | "captureSubmission")
+            && source_path.is_dir())
+    {
+        return Err("Исходный файл или папка не найдены".to_string());
     }
     let merge_inputs = if operation == "merge" {
         let values = config
@@ -5014,7 +5091,7 @@ fn run_scanner_worker(
             )));
             preview_outputs.push(output);
         }
-    } else if operation == "process" || operation == "merge" {
+    } else if operation == "process" || operation == "merge" || operation == "anonymizePdf" {
         let output = config
             .get("outputPath")
             .and_then(Value::as_str)
@@ -5189,7 +5266,7 @@ fn run_scanner_worker(
             if operation == "preview" || operation == "preparePreview" {
                 validate_preview_output_paths(&event, &guard.preview_outputs)?;
             }
-            if (operation == "process" || operation == "merge")
+            if (operation == "process" || operation == "merge" || operation == "anonymizePdf")
                 && let Some(output) = event.get("outputPath").and_then(Value::as_str)
             {
                 let digest = sha256_file(Path::new(output))?;
@@ -5308,7 +5385,7 @@ async fn scanner_run(
     state: State<'_, AppState>,
     job_id: String,
     operation: String,
-    config: Value,
+    mut config: Value,
 ) -> Result<Value, String> {
     let permit = network_diagnostics::enter_operation()?;
     let workspace = state.active_workspace()?;
@@ -5335,8 +5412,36 @@ async fn scanner_run(
     } else {
         None
     };
+    let capture = if operation == "captureSubmission" {
+        workspace.require_editor()?;
+        let record_id = config["recordId"]
+            .as_str()
+            .filter(|value| valid_attachment_session_id(value))
+            .ok_or("Сначала сохраните карточку закупки.")?
+            .to_owned();
+        let selection = config["selected"]
+            .as_array()
+            .filter(|entries| (1..=2).contains(&entries.len()))
+            .ok_or("Выберите файлы отправленного комплекта.")?
+            .clone();
+        Some((record_id, selection))
+    } else {
+        None
+    };
+    let maintenance = state.maintenance.clone();
     let jobs = state.scanner_jobs.clone();
     Uuid::parse_str(&job_id).map_err(|_| "Некорректный идентификатор задачи".to_string())?;
+    let capture_directory = if capture.is_some() {
+        let directory = workspace
+            .runtime_root()
+            .join(format!("submission-{}", Uuid::new_v4()));
+        fs::create_dir(&directory)
+            .map_err(|error| format!("Не удалось подготовить файлы комплекта: {error}"))?;
+        config["captureDirectory"] = serde_json::json!(directory);
+        Some(TemporaryDirectory(directory))
+    } else {
+        None
+    };
     let cancellation = Arc::new(AtomicBool::new(false));
     {
         let mut registered = jobs
@@ -5352,7 +5457,7 @@ async fn scanner_run(
             cancellation.store(true, Ordering::SeqCst);
         }
     }
-    let requested_output = if operation == "process" || operation == "merge" {
+    let requested_output = if matches!(operation.as_str(), "process" | "merge" | "anonymizePdf") {
         config
             .get("outputPath")
             .and_then(Value::as_str)
@@ -5366,7 +5471,7 @@ async fn scanner_run(
         let diagnostic = diagnostics::begin(diagnostics::Operation::Scanner);
         let result = run_scanner_worker(
             app,
-            workspace,
+            workspace.clone(),
             jobs.clone(),
             job_id.clone(),
             cancellation,
@@ -5379,7 +5484,20 @@ async fn scanner_run(
             registered.remove(&job_id);
         }
         diagnostic.result(&result);
-        let result = result?;
+        let mut result = result?;
+        if let (Some((record_id, selection)), Some(directory)) = (capture, capture_directory) {
+            let _maintenance = maintenance
+                .lock()
+                .map_err(|_| "Хранилище временно недоступно")?;
+            workspace.require_editor()?;
+            finish_submission_capture(
+                &workspace.root,
+                &record_id,
+                &directory.0,
+                &selection,
+                &mut result,
+            )?;
+        }
         if let Some(requested) = requested_output {
             let produced = result
                 .get("outputPath")
@@ -5402,6 +5520,60 @@ async fn scanner_run(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+fn finish_submission_capture(
+    root: &Path,
+    record_id: &str,
+    directory: &Path,
+    selection: &[Value],
+    result: &mut Value,
+) -> Result<(), String> {
+    let documents = result["documents"]
+        .as_array_mut()
+        .filter(|documents| documents.len() == selection.len())
+        .ok_or("Состав сохранённых документов не совпал с выбором.")?;
+    let mut staged = Vec::new();
+    let outcome = (|| {
+        for (index, (document, selected)) in documents.iter_mut().zip(selection).enumerate() {
+            let name = selected["name"]
+                .as_str()
+                .ok_or("Не задан путь файла в комплекте.")?;
+            let digest = selected["sha256"]
+                .as_str()
+                .ok_or("Не задана контрольная сумма файла.")?;
+            let file_name = name.rsplit('/').next().ok_or("Имя документа не задано.")?;
+            let suffix = Path::new(file_name)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !matches!(suffix.as_str(), "pdf" | "docx" | "xlsx")
+                || document["fileName"].as_str() != Some(file_name)
+                || document["packagePath"].as_str() != Some(name)
+                || document["sha256"].as_str() != Some(digest)
+            {
+                return Err("Копия не совпала с проверенным файлом.".to_string());
+            }
+            let path = directory.join(format!("document-{index}.{suffix}"));
+            let attachment = stage_attachment(
+                root,
+                &path,
+                "procurement",
+                record_id,
+                Some((file_name, digest)),
+            )?;
+            document["relativePath"] = Value::String(attachment.relative_path.clone());
+            staged.push(root.join(attachment.relative_path));
+        }
+        Ok(())
+    })();
+    if outcome.is_err() {
+        for path in staged {
+            let _ = fs::remove_file(path);
+        }
+    }
+    outcome
 }
 
 #[tauri::command]
@@ -5597,6 +5769,7 @@ pub fn run() {
                     validate_intelligence_configuration,
                     intelligence_transport::test_intelligence_connection,
                     intelligence_transport::run_intelligence_analysis,
+                    intelligence_transport::run_intelligence_chat,
                     intelligence_transport::run_contract_fact_analysis,
                     intelligence_transport::cancel_intelligence_request,
                     analysis_job_list,
@@ -6271,6 +6444,40 @@ mod tests {
             "demo-procurement-../../secret"
         ));
         assert!(!valid_attachment_session_id("ordinary-record-id"));
+    }
+
+    #[test]
+    fn submission_capture_rolls_back_its_own_copies_when_second_digest_differs() {
+        let root = TemporaryDirectory(
+            std::env::temp_dir().join(format!("sbk-capture-test-{}", Uuid::new_v4())),
+        );
+        let input = root.0.join("captured");
+        fs::create_dir_all(&input).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let previous = root
+            .0
+            .join("attachment-staging")
+            .join("procurement")
+            .join(&id)
+            .join("existing.pdf");
+        fs::create_dir_all(previous.parent().unwrap()).unwrap();
+        fs::write(&previous, b"already staged").unwrap();
+        let first = input.join("document-0.pdf");
+        fs::write(&first, b"approved proposal").unwrap();
+        fs::write(input.join("document-1.docx"), b"later edit").unwrap();
+        let digest = sha256_file(&first).unwrap();
+        let wrong_digest = "0".repeat(64);
+        let selection = vec![
+            serde_json::json!({"name": "КП.pdf", "sha256": digest}),
+            serde_json::json!({"name": "ТП.docx", "sha256": wrong_digest}),
+        ];
+        let mut result = serde_json::json!({"documents": [
+            {"fileName": "КП.pdf", "packagePath": "КП.pdf", "sha256": digest},
+            {"fileName": "ТП.docx", "packagePath": "ТП.docx", "sha256": wrong_digest}
+        ]});
+        assert!(finish_submission_capture(&root.0, &id, &input, &selection, &mut result).is_err());
+        assert_eq!(fs::read_dir(previous.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(fs::read(&previous).unwrap(), b"already staged");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useMemo, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
 import { DrawerBackdrop } from "../../components/DrawerBackdrop";
@@ -784,12 +785,11 @@ export function ScheduleEditor({
           </label>
           <label>
             Оценка трудоёмкости, ч.
-            <input
-              type="number"
+            <GroupedNumberInput
               min="1"
               value={item.estimatedHours}
-              onChange={(event) =>
-                update("estimatedHours", Number(event.target.value))
+              onValueChange={(numberText) =>
+                update("estimatedHours", Number(numberText))
               }
             />
           </label>
@@ -895,18 +895,17 @@ export function ScheduleEditor({
                 </label>
                 <label>
                   Часы
-                  <input
-                    type="number"
+                  <GroupedNumberInput
                     min="1"
                     value={assignment.plannedHours}
-                    onChange={(event) =>
+                    onValueChange={(numberText) =>
                       update(
                         "assignments",
                         item.assignments.map((entry) =>
                           entry.id === assignment.id
                             ? {
                                 ...entry,
-                                plannedHours: Number(event.target.value),
+                                plannedHours: Number(numberText),
                               }
                             : entry,
                         ),

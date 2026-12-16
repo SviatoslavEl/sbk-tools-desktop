@@ -1,3 +1,4 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useViewState } from "../../hooks/useViewState";
 import type { IntelligenceHandoff } from "../intelligence/workbenchTypes";
@@ -24,7 +25,6 @@ import { staffBasisTone } from "../../lib/statusTone";
 import { VersionHistory } from "../../components/VersionHistory";
 import {
   copyAttachment,
-  createBackup,
   createRegistryArchive,
   discardStagedAttachments,
   getWorkspaceInfo,
@@ -72,6 +72,7 @@ import { staffEmailHint, validateStaffEmail } from "./emailValidation";
 import { StaffReadCard } from "./StaffReadCard";
 import { StaffOptionalDateField } from "./StaffOptionalDateField";
 import { RegistryTableView, useRegistryColumns, type RegistryColumn } from "../contracts/RegistryTableView";
+import { RegistryExportMenu } from "../contracts/RegistryExportMenu";
 import { RegistryCellText, RegistryScrollHint } from "../contracts/RegistryOverviewCells";
 import "../contracts/registry.css";
 import {
@@ -498,7 +499,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     if (
       restricted &&
       !window.confirm(
-        `В архив попадут документы ${restricted} сотрудников без разрешения на включение в заявку. Продолжить экспорт?`,
+        `В архив попадут документы сотрудников без разрешения на включение в заявку. Таких сотрудников — ${restricted}. Продолжить экспорт?`,
       )
     )
       return;
@@ -866,14 +867,11 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
           <div className="toolbar-action-group"><span>Обмен</span>
             {!readOnly && <button className="secondary" type="button" onClick={() => void openImport("add")}>Добавить из файла</button>}
             {!readOnly && <button className="secondary" type="button" onClick={() => void openImport("update")}>Обновить из файла</button>}
-            <details className="registry-export-menu"><summary>Экспорт ({selectedRegistryRecords.length})</summary><div>
-              <p>Только отмеченные кадровые карточки: {selectedRegistryRecords.length}. Проверьте разрешения на раскрытие перед передачей.</p>
-              {selectedRegistryRecords.length > 0 && <details className="registry-export-contents"><summary>Состав выгрузки: записи и вложения</summary><ul>{selectedRegistryRecords.map(({ id, payload }) => <li key={id}><strong>{payload.fullName}{!payload.disclosureAllowed ? " · раскрытие не разрешено" : ""}</strong><span>{payload.documents.filter((document) => document.relativePath).map((document) => document.fileName || document.name || document.type).join("; ") || "Файлы не приложены"}</span></li>)}</ul></details>}
+            <RegistryExportMenu module="staff" records={selectedRegistryRecords} readOnly={readOnly}>
               <button className="secondary" type="button" disabled={!selectedRegistryRecords.length} onClick={() => void exportArchive().catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Документы и сведения (ZIP)</button>
               <button className="secondary" type="button" disabled={!selectedRegistryRecords.length} onClick={() => void exportSelection().catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Таблица CSV</button>
               <button className="secondary" type="button" disabled={!selectedRegistryRecords.length} onClick={() => void exportXlsx().catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Таблица XLSX</button>
-              {!readOnly && <details><summary>Перенос всего раздела</summary><p>Все кадровые карточки, включая архив, историю и вложения. Выбор строк не ограничивает полный перенос.</p><button className="secondary small" type="button" onClick={() => void createBackup("staff").then((result) => window.alert(`Пакет переноса создан: ${result.fileName}`)).catch((reason) => window.alert(`Не удалось создать пакет: ${String(reason)}`))}>Создать пакет переноса раздела</button></details>}
-            </div></details>
+            </RegistryExportMenu>
           </div>
           <button
             className="secondary"
@@ -1198,28 +1196,26 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
               </label>
               <label>
                 Минимальный стаж, лет
-                <input
-                  type="number"
+                <GroupedNumberInput
                   min="0"
                   value={selectionCriteria.minExperienceYears}
-                  onChange={(event) =>
+                  onValueChange={(numberText) =>
                     setSelectionCriteria({
                       ...selectionCriteria,
-                      minExperienceYears: Number(event.target.value),
+                      minExperienceYears: Number(numberText),
                     })
                   }
                 />
               </label>
               <label>
                 Ставка не выше, ₽/ч
-                <input
-                  type="number"
+                <GroupedNumberInput
                   min="0"
                   value={selectionCriteria.maxHourlyRate}
-                  onChange={(event) =>
+                  onValueChange={(numberText) =>
                     setSelectionCriteria({
                       ...selectionCriteria,
-                      maxHourlyRate: Number(event.target.value),
+                      maxHourlyRate: Number(numberText),
                     })
                   }
                 />
@@ -2212,24 +2208,22 @@ export function StaffEditor({
             <div className="form-grid">
               <label>
                 Стаж, лет
-                <input
-                  type="number"
+                <GroupedNumberInput
                   min="0"
                   step="0.5"
                   value={item.experienceYears}
-                  onChange={(event) =>
-                    update("experienceYears", Number(event.target.value))
+                  onValueChange={(numberText) =>
+                    update("experienceYears", Number(numberText))
                   }
                 />
               </label>
               <label>
                 Ставка, ₽/час
-                <input
-                  type="number"
+                <GroupedNumberInput
                   min="0"
                   value={item.hourlyRate}
-                  onChange={(event) =>
-                    update("hourlyRate", Number(event.target.value))
+                  onValueChange={(numberText) =>
+                    update("hourlyRate", Number(numberText))
                   }
                 />
               </label>

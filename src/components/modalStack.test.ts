@@ -148,10 +148,38 @@ describe("shared modal stack", () => {
     expect([...document.listeners.values()].every((listeners) => listeners.size === 0)).toBe(true);
   });
 
-  // Unlike sequential StrictMode replay above, register(same nodes) inside the
-  // outgoing cleanup's synchronous return-focus callback would need explicit
-  // ownership transfer of the original attributes. No current UI path is proven.
-  it.todo("preserves original attributes when the exact outgoing DOM nodes re-register reentrantly during cleanup");
+  it("preserves original attributes when the exact outgoing DOM nodes re-register reentrantly during cleanup", async () => {
+    const { document, stack, launch } = fixture();
+    const backdrop = new ElementStub(document, "reused-backdrop", false);
+    backdrop.style.zIndex = "79";
+    const content = backdrop.add(new ElementStub(document, "reused-dialog", false));
+    const close = content.add(new ElementStub(document, "close"));
+    const first = stack.register(backdrop.asElement(), content.asElement(), vi.fn());
+    const onClose = vi.fn();
+    let reopened: ReturnType<typeof stack.register> | undefined;
+    document.addEventListener("focusin", (event) => {
+      if ((event as { target: ElementStub }).target === launch && !reopened) {
+        reopened = stack.register(backdrop.asElement(), content.asElement(), onClose);
+      }
+    });
+
+    first.dispose();
+    await Promise.resolve();
+    expect(reopened).toBeDefined();
+    expect(document.activeElement).toBe(content);
+    expect(content.getAttribute("aria-modal")).toBe("true");
+    expect(content.getAttribute("tabindex")).toBe("-1");
+    expect(backdrop.style.zIndex).toBe("1000");
+    document.key("Tab"); expect(document.activeElement).toBe(close);
+    document.key("Escape"); expect(onClose).toHaveBeenCalledOnce();
+
+    reopened!.dispose();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(launch);
+    expect(content.getAttribute("aria-modal")).toBeNull();
+    expect(content.getAttribute("tabindex")).toBeNull();
+    expect(backdrop.style.zIndex).toBe("79");
+  });
 
   it("moves focus to a nested confirmation before deactivating or hiding the focused parent", () => {
     const { document, layer } = fixture();

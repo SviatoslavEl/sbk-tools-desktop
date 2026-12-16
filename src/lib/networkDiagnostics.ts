@@ -123,7 +123,7 @@ export const setDiagnosticLogging = (enabled: boolean) => nativeInvoke<Diagnosti
 export const exportDiagnosticBundle = (path: string) => nativeInvoke<void>("export_diagnostic_bundle", { path });
 
 const localCommands = new Set(["startup_status", "report_startup_ui_visible", "quit_application",
-  "test_intelligence_connection", "run_intelligence_analysis", "cancel_intelligence_request"]);
+  "test_intelligence_connection", "run_intelligence_analysis", "run_intelligence_chat", "cancel_intelligence_request"]);
 /** UI guard supplements the native gate; it is not an authorization boundary. */
 export function assertNetworkAccess() {
   if (networkAccessIsPaused()) throw new Error(networkPausedMessage);

@@ -90,6 +90,8 @@ struct EditorLease {
     guard: Option<File>,
     presence_path: Option<PathBuf>,
     owner: Option<EditorOwner>,
+    // A successful rollback must not erase the reason acquisition failed.
+    acquisition_error: Option<String>,
     cleanup_error: Option<String>,
     release_reason: Option<String>,
     failure_audited: bool,
@@ -104,6 +106,7 @@ impl EditorLease {
             guard: None,
             presence_path: None,
             owner: None,
+            acquisition_error: None,
             cleanup_error: None,
             release_reason: None,
             failure_audited: false,
@@ -113,6 +116,35 @@ impl EditorLease {
     fn cleanup_pending(&self) -> bool {
         !self.active
             && (self.presence_path.is_some() || self.edit.is_some() || self.guard.is_some())
+    }
+
+    fn acquisition_message(&self, root: &Path) -> String {
+        let reason = self
+            .acquisition_error
+            .as_deref()
+            .unwrap_or("Не удалось получить сессию редактора");
+        // A claim we are still cleaning up must never be presented as a
+        // competing editor. Keep both the original and the cleanup error.
+        if self.cleanup_pending() {
+            let cleanup = self
+                .cleanup_error
+                .as_deref()
+                .unwrap_or("Не завершено освобождение собственного сеанса");
+            return format!("{reason}. {cleanup}");
+        }
+        let state = read_editor_state(root);
+        if let Some(presence) = state.presence {
+            return format!(
+                "Сессия редактора закреплена за {}. Пароль не позволяет забрать его права. Попросите редактора перейти в режим просмотра или закрыть программу и повторите вход. {reason}",
+                presence.owner.display_name
+            );
+        }
+        match state.message {
+            Some(message) => format!("{reason}. {message}"),
+            None => format!(
+                "{reason}. Проверьте подключение к общей папке и права на запись. Повторите вход."
+            ),
+        }
     }
 
     fn release_handles(&mut self) -> Result<(), String> {
@@ -425,7 +457,7 @@ fn recover_confirmed_claim(
                 .open(&archive)
                 .map_err(|e| format!("Не удалось сохранить исходную запись сеанса: {e}"))?;
             copy.write_all(&original)
-                .and_then(|_| copy.sync_all())
+                .and_then(|_| crate::file_sync::sync_file(&copy))
                 .map_err(|e| format!("Не удалось подтвердить сохранение архива: {e}"))?;
         }
         if read_regular_claim(&archive).map_err(|e| e.to_string())? != original {
@@ -521,7 +553,8 @@ fn publish_editor_presence(
     owner: &EditorOwner,
 ) -> Result<(PathBuf, Option<String>), String> {
     publish_editor_presence_with(root, token, owner, |file, encoded| {
-        file.write_all(encoded).and_then(|_| file.sync_all())
+        file.write_all(encoded)
+            .and_then(|_| crate::file_sync::sync_file(file))
     })
 }
 
@@ -615,10 +648,10 @@ fn read_editor_state_with(
         let path = root.join(name);
         match open_lock(&path) {
             Ok(lock) => {
-                if FileExt::try_lock_shared(&lock).is_err() {
-                    return EditorState::unknown(
-                        "Общая папка занята редактором, сведения о пользователе пока недоступны. Дождитесь освобождения сессии.",
-                    );
+                if let Err(error) = FileExt::try_lock_shared(&lock) {
+                    return EditorState::unknown(format!(
+                        "Не удалось подтвердить, что блокировка общей папки свободна ({error}). Сведения о редакторе недоступны. Вход заблокирован."
+                    ));
                 }
                 let _ = FileExt::unlock(&lock);
             }
@@ -862,7 +895,8 @@ fn initialize_locked_token(file: &mut File, token: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     file.write_all(token.as_bytes())
         .map_err(|error| error.to_string())?;
-    file.sync_all().map_err(|error| error.to_string())
+    crate::file_sync::sync_file(file)
+        .map_err(|error| format!("ошибка синхронизации файла ({error})"))
 }
 
 fn verify_locked_token(file: &mut File, token: &str) -> Result<(), String> {
@@ -901,53 +935,58 @@ fn acquire_editor_lease_with(
     writable: bool,
     publish: impl FnOnce(&Path, &str, &EditorOwner) -> Result<(PathBuf, Option<String>), String>,
 ) -> EditorLease {
-    acquire_editor_lease_with_locker(root, writable, publish, lock_editor_file)
+    acquire_editor_lease_with_io(
+        root,
+        writable,
+        publish,
+        lock_editor_file,
+        initialize_locked_token,
+    )
 }
 
-fn acquire_editor_lease_with_locker(
+fn acquire_editor_lease_with_io(
     root: &Path,
     writable: bool,
     publish: impl FnOnce(&Path, &str, &EditorOwner) -> Result<(PathBuf, Option<String>), String>,
     mut lock: impl FnMut(&Path) -> Result<File, String>,
+    mut initialize: impl FnMut(&mut File, &str) -> Result<(), String>,
 ) -> EditorLease {
     let mut lease = EditorLease::inactive();
     if !writable {
         return lease;
     }
-    // Obtain both handles first, without changing either ownership marker.
-    // A failed contender must never corrupt the incumbent's first token just
-    // because the second lock could not be obtained.
-    let Ok(edit) = lock(&root.join(".workspace.edit.lock")) else {
-        return lease;
-    };
-    // Take ownership immediately. Early failures must explicitly unlock our
-    // handles, not merely close a descriptor that a spawned child may inherit.
-    // No presence path is owned yet, so cleanup cannot remove another claim.
-    lease.edit = Some(edit);
-    let Ok(guard) = lock(&root.join(".workspace.edit.guard")) else {
-        let _ = lease.release_checked();
-        return lease;
-    };
-    lease.guard = Some(guard);
-    let owner = current_editor_owner();
-    let Ok((presence_path, publication_error)) = publish(root, &lease.token, &owner) else {
-        let _ = lease.release_checked();
-        return lease;
-    };
-    lease.presence_path = Some(presence_path);
-    lease.owner = Some(owner);
-    lease.cleanup_error = publication_error;
-    lease.active = lease.cleanup_error.is_none()
-        && initialize_locked_token(lease.edit.as_mut().unwrap(), &lease.token)
-            .and_then(|_| initialize_locked_token(lease.guard.as_mut().unwrap(), &lease.token))
-            .and_then(|_| verify_presence_token(root, &lease.token))
-            .is_ok();
-    if !lease.active {
-        // Only this newly created claim is removed, while both handles remain
-        // held. Drop checks the exact session token before removing it.
-        let _ = lease.release_checked();
-        // A failed cleanup keeps the token and handles in a disabled lease.
-        return lease;
+    let attempt = (|| {
+        // Take ownership immediately so every early exit releases only our
+        // handles. Neither marker may change until both locks and the
+        // independent create_new claim belong to this session.
+        lease.edit = Some(lock(&root.join(".workspace.edit.lock")).map_err(|error| {
+            format!("Не удалось получить основную блокировку общей папки ({error})")
+        })?);
+        lease.guard = Some(lock(&root.join(".workspace.edit.guard")).map_err(|error| {
+            format!("Не удалось получить страхующую блокировку общей папки ({error})")
+        })?);
+        let owner = current_editor_owner();
+        let (presence_path, publication_error) = publish(root, &lease.token, &owner)?;
+        lease.presence_path = Some(presence_path);
+        lease.owner = Some(owner);
+        if let Some(error) = publication_error {
+            return Err(error);
+        }
+        initialize(lease.edit.as_mut().unwrap(), &lease.token)
+            .map_err(|error| format!("Не удалось записать основной маркер блокировки ({error})"))?;
+        initialize(lease.guard.as_mut().unwrap(), &lease.token).map_err(|error| {
+            format!("Не удалось записать страхующий маркер блокировки ({error})")
+        })?;
+        verify_presence_token(root, &lease.token)
+    })();
+    match attempt {
+        Ok(()) => lease.active = true,
+        Err(error) => {
+            lease.acquisition_error = Some(error);
+            // A failed cleanup retains the exact token and remaining handles
+            // in a disabled lease for a checked retry.
+            let _ = lease.release_checked();
+        }
     }
     lease
 }
@@ -1019,7 +1058,7 @@ fn write_access_control(root: &Path, password: &str) -> Result<(), String> {
             .map_err(|error| format!("Не удалось сменить пароль: {error}"))?;
         file.write_all(&encoded)
             .map_err(|error| format!("Не удалось сменить пароль: {error}"))?;
-        file.sync_all()
+        crate::file_sync::sync_file(&file)
             .map_err(|error| format!("Не удалось сменить пароль: {error}"))?;
         return Ok(());
     }
@@ -1067,10 +1106,7 @@ pub(crate) fn prepare_workspace_location(
         .map_err(|error| format!("Не удалось создать рабочую папку: {error}"))?;
     let lease = acquire_editor_lease(root, true);
     if !lease.active {
-        return Err(
-            "Новая рабочая папка занята другим редактором или не поддерживает блокировки"
-                .to_string(),
-        );
+        return Err(lease.acquisition_message(root));
     }
     ensure_workspace(root)?;
     Ok(Some(ProvisionalEditorLease { _lease: lease }))
@@ -1200,6 +1236,15 @@ impl Workspace {
             })
         } else if self.access_controlled() {
             "Только просмотр. Для редактирования введите пароль рабочей папки.".to_string()
+        } else if let Some(reason) = self.editor_lease.lock().ok().and_then(|lease| {
+            // A claim was created but publication or durable marker writes failed.
+            // A competing editor who has since left is not a storage failure.
+            lease.owner.as_ref()?;
+            lease.acquisition_error.clone()
+        }) {
+            format!(
+                "Только просмотр. Последняя попытка включить редактирование не удалась. {reason}. Проверьте доступ к общей папке и повторите вход."
+            )
         } else {
             "Только просмотр и экспорт. Редактирование в этом экземпляре не включено.".to_string()
         }
@@ -1225,22 +1270,11 @@ impl Workspace {
         }
         let next = acquire_editor_lease(&self.root, true);
         if !next.active {
-            if next.cleanup_pending() {
-                let message = next.cleanup_error.clone().unwrap_or_else(|| {
-                    "Не завершено освобождение частично опубликованного сеанса".into()
-                });
-                *lease = next;
-                return Err(message);
-            }
-            let state = read_editor_state(&self.root);
-            let owner = state
-                .presence
-                .map(|presence| presence.owner.display_name)
-                .unwrap_or_else(|| "другой пользователь".to_string());
-            return Err(format!(
-                "Не удалось получить сессию редактора: {owner}. Пароль не позволяет забрать его права. Попросите редактора перейти в режим просмотра или закрыть программу и повторите вход. После аварийного завершения сессия не освобождается автоматически. {}",
-                state.message.unwrap_or_default()
-            ));
+            let message = next.acquisition_message(&self.root);
+            // Keep the latest diagnostic, even if rollback succeeded.
+            // A failed rollback also retains the handles needed for retry.
+            *lease = next;
+            return Err(message);
         }
         *lease = next;
         if let Ok(mut notice) = self.admin_notice.lock() {
@@ -1620,6 +1654,122 @@ mod tests {
         }
     }
 
+    fn assert_acquisition_failure(root: &Path, lease: &EditorLease, stage: &str, detail: &str) {
+        assert!(!lease.active);
+        assert!(!lease.cleanup_pending());
+        assert!(lease.cleanup_error.is_none());
+        assert!(!root.join(EDITOR_PRESENCE_FILE).exists());
+        let message = lease.acquisition_message(root);
+        assert!(message.contains(stage), "{message}");
+        assert!(message.contains(detail), "{message}");
+        assert!(!message.contains("другой пользователь"), "{message}");
+        assert!(!message.contains("забрать его права"), "{message}");
+        let retry = acquire_editor_lease(root, true);
+        assert!(retry.active);
+        drop(retry);
+    }
+
+    #[test]
+    fn failure_to_take_either_lock_preserves_the_original_error() {
+        for (marker, stage) in [
+            (".workspace.edit.lock", "основную блокировку"),
+            (".workspace.edit.guard", "страхующую блокировку"),
+        ] {
+            let root = std::env::temp_dir().join(format!("sbk-lock-error-{}", Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();
+            let lease = acquire_editor_lease_with_io(
+                &root,
+                true,
+                |_, _, _| panic!("both locks must be held before publication"),
+                |path| {
+                    if path.ends_with(marker) {
+                        Err("synthetic lock refusal".into())
+                    } else {
+                        lock_editor_file(path)
+                    }
+                },
+                initialize_locked_token,
+            );
+            assert_acquisition_failure(&root, &lease, stage, "synthetic lock refusal");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn publication_sync_error_survives_successful_own_claim_cleanup() {
+        let root = std::env::temp_dir().join(format!("sbk-publication-sync-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let lease = acquire_editor_lease_with(&root, true, |root, token, owner| {
+            publish_editor_presence_with(root, token, owner, |file, encoded| {
+                file.write_all(encoded)?;
+                Err(std::io::Error::other("synthetic SMB sync failure"))
+            })
+        });
+        assert_acquisition_failure(
+            &root,
+            &lease,
+            "опубликовать сведения о редакторе",
+            "synthetic SMB sync failure",
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_reports_failed_publication_until_editor_retry_succeeds() {
+        let root = std::env::temp_dir().join(format!("sbk-startup-sync-{}", Uuid::new_v4()));
+        let viewer = Workspace::for_test(root.clone(), true);
+        viewer.release_editor_on_exit().unwrap();
+        let lease = acquire_editor_lease_with(&root, true, |root, token, owner| {
+            publish_editor_presence_with(root, token, owner, |file, encoded| {
+                file.write_all(encoded)?;
+                Err(std::io::Error::other("synthetic SMB sync failure"))
+            })
+        });
+        *viewer.editor_lease.lock().unwrap() = lease;
+        assert!(
+            viewer
+                .access_message()
+                .contains("synthetic SMB sync failure")
+        );
+        assert!(!viewer.is_editor());
+        viewer.acquire_editor_with_password("").unwrap();
+        assert!(viewer.is_editor());
+        assert!(
+            !viewer
+                .access_message()
+                .contains("synthetic SMB sync failure")
+        );
+        drop(viewer);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn token_initialization_error_survives_cleanup_of_either_marker() {
+        for (fail_at, stage) in [(1, "основной маркер"), (2, "страхующий маркер")]
+        {
+            let root = std::env::temp_dir().join(format!("sbk-marker-init-{}", Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();
+            let mut count = 0;
+            let lease = acquire_editor_lease_with_io(
+                &root,
+                true,
+                publish_editor_presence,
+                lock_editor_file,
+                |file, token| {
+                    count += 1;
+                    if count == fail_at {
+                        Err("synthetic marker I/O error".into())
+                    } else {
+                        initialize_locked_token(file, token)
+                    }
+                },
+            );
+            assert_eq!(count, fail_at);
+            assert_acquisition_failure(&root, &lease, stage, "synthetic marker I/O error");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn partial_presence_publication_keeps_disabled_cleanup_responsibility() {
         let root = std::env::temp_dir().join(format!("sbk-publish-failure-{}", Uuid::new_v4()));
@@ -1633,6 +1783,10 @@ mod tests {
         assert!(!lease.active);
         assert!(lease.cleanup_pending());
         assert!(lease.edit.is_some() && lease.guard.is_some());
+        let message = lease.acquisition_message(&root);
+        assert!(message.contains("опубликовать сведения о редакторе"));
+        assert!(message.contains("освобождение сессии не подтверждено"));
+        assert!(!message.contains("другой пользователь"));
         assert!(
             lease.release_checked().is_err(),
             "unknown partial claim cannot be removed blindly"
@@ -1708,7 +1862,7 @@ mod tests {
         initialize_locked_token(&mut occupied_guard, "synthetic incumbent").unwrap();
         let before = fs::read(root.join(".workspace.edit.guard")).unwrap();
         let mut duplicate_edit = None;
-        let failed = acquire_editor_lease_with_locker(
+        let failed = acquire_editor_lease_with_io(
             &root,
             true,
             |_, _, _| panic!("publication is forbidden when the second lock is busy"),
@@ -1717,6 +1871,7 @@ mod tests {
                 duplicate_edit = Some(file.try_clone().unwrap());
                 Ok(file)
             },
+            initialize_locked_token,
         );
         assert!(!failed.active);
         assert_eq!(
@@ -1747,7 +1902,7 @@ mod tests {
         fs::write(&presence, b"synthetic foreign claim, never ours").unwrap();
         let before = fs::read(&presence).unwrap();
         let mut duplicates = Vec::new();
-        let failed = acquire_editor_lease_with_locker(
+        let failed = acquire_editor_lease_with_io(
             &root,
             true,
             |_, _, _| Err("synthetic publication refused".into()),
@@ -1756,8 +1911,14 @@ mod tests {
                 duplicates.push(file.try_clone().unwrap());
                 Ok(file)
             },
+            initialize_locked_token,
         );
         assert!(!failed.active);
+        assert!(
+            failed
+                .acquisition_message(&root)
+                .contains("synthetic publication refused")
+        );
         assert_eq!(fs::read(&presence).unwrap(), before);
         assert_eq!(duplicates.len(), 2);
         let edit = lock_editor_file(&root.join(".workspace.edit.lock"));
@@ -2298,11 +2459,11 @@ mod tests {
         let presence = state.presence.unwrap();
         assert_eq!(presence.owner.device_name, "REMOTE-PC");
         assert_eq!(presence.token, remote_token);
-        assert!(
-            viewer
-                .acquire_editor_with_password("shared-editor-password")
-                .is_err()
-        );
+        let message = viewer
+            .acquire_editor_with_password("shared-editor-password")
+            .unwrap_err();
+        assert!(message.contains("Коллега · REMOTE-PC"));
+        assert!(message.contains("Пароль не позволяет забрать его права"));
         for name in [".workspace.edit.lock", ".workspace.edit.guard"] {
             assert_eq!(fs::read_to_string(root.join(name)).unwrap(), remote_token);
         }

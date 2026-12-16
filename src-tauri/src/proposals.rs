@@ -800,7 +800,7 @@ fn publish_guarded(
                 .write_all(&buffer[..read])
                 .map_err(|e| e.to_string())?;
         }
-        target.sync_all().map_err(|e| e.to_string())?;
+        crate::file_sync::sync_file(&target).map_err(|e| e.to_string())?;
         drop(target);
         if crate::sha256_file(source)? != crate::sha256_file(&stage)? {
             return Err("Не удалось проверить сохранённый файл КП".into());

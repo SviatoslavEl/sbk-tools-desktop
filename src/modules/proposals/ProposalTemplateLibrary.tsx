@@ -1,3 +1,4 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ConfirmDialog, Dialog } from '../../components/Dialog';
 import { chooseOpenPath } from '../../lib/files';
@@ -207,7 +208,7 @@ export function ProposalTemplateLibrary({ versions, companies, loading, canWrite
                     <button type="button" className="link-button" aria-label={`Убрать столбец ${columnIndex + 1}`} disabled={field.columns.length === 1} onClick={() => replaceField(index, { ...field, columns: field.columns.filter((_, position) => position !== columnIndex) })}>×</button>
                   </div>)}</div>
                   <div className="proposal-template-field-options"><button type="button" className="secondary small" disabled={field.columns.length >= TEMPLATE_COLUMN_LIMIT} onClick={() => replaceField(index, { ...field, columns: [...field.columns, `Столбец ${field.columns.length + 1}`] })}>Добавить столбец</button>
-                    <label>Максимум строк<input type="number" min={1} max={TEMPLATE_ROW_LIMIT} value={field.maxRows ?? 24} onChange={(event) => replaceField(index, { ...field, maxRows: Number(event.target.value) })} /></label></div>
+                    <label>Максимум строк<GroupedNumberInput min={1} max={TEMPLATE_ROW_LIMIT} value={field.maxRows ?? 24} onValueChange={(numberText) => replaceField(index, { ...field, maxRows: Number(numberText) })} /></label></div>
                 </> : <>
                   {field.input !== 'fixed' && field.input !== 'date' && <label>Подсказка<input maxLength={240} value={field.hint ?? ''} onChange={(event) => replaceField(index, { ...field, hint: event.target.value })} /></label>}
                   <label>{field.input === 'fixed' ? 'Текст для всех предложений' : 'Значение по умолчанию'}

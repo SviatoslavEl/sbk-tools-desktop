@@ -2,6 +2,7 @@ import { isValidElement, type ComponentProps, type ReactElement, type ReactNode 
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProposalWholeWorkingRoute, ProposalWorkingHost, ProposalWorkingLibrary } from './ProposalWorkingRoute';
+import { scheduledWorkspaceRefresh } from '../../lib/workspaceRefresh';
 import { ProposalWorkingWorkspace, type ProposalWorkingBinding } from './ProposalWorkingWorkspace';
 import { createWorkingProposal, fingerprintWorkingProposal, type WorkingProposalDocument } from './workingDocument';
 import type { WorkingStorageContext, WorkingStorageRead, WorkingStorageSummary } from './workingStorage';
@@ -93,6 +94,37 @@ async function choose(value: Frame) { click(value, 'Открыть список 
 function editWorkspace(value: Frame, label: string, content: string) { const control = nodes(value.tree).find(node => node.props['aria-label'] === label); if (!control) throw new Error(`Missing ${label}`); control.props.onChange!({ target: { value: content, checked: false } }); value.render!(); }
 
 describe('working route source-only lifecycle/callback/SSR integration', () => {
+  it('keeps the working proposal and version chooser visible during scheduled list refresh', async () => {
+    const value = library();
+    await choose(value);
+    window.dispatchEvent(scheduledWorkspaceRefresh());
+    value.render!();
+    expect(text(value.tree)).toContain('Выберите версию');
+    expect(text(value.tree)).toContain('SUMMARY');
+    expect(state.list).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event('sbk-workspace-refresh'));
+    value.render!();
+    expect(text(value.tree)).not.toContain('Выберите версию');
+  });
+
+  it('finishes a slow working context check, rechecks on the next tick and blocks writes on failure', async () => {
+    const slow = deferred<WorkingStorageContext>();
+    state.context.mockReturnValueOnce(slow.promise);
+    const value = frame(ProposalWorkingHost, hostProps());
+    window.dispatchEvent(scheduledWorkspaceRefresh()); value.render!();
+    expect(state.context).toHaveBeenCalledOnce();
+    expect(child(value, ProposalWorkingWorkspace)!.props.context.stale).toBe(true);
+    slow.resolve(owner());
+    await settle(value, () => child(value, ProposalWorkingWorkspace)!.props.context.access === 'editor');
+    state.context.mockRejectedValueOnce(new Error('SHARE_UNREACHABLE'));
+    window.dispatchEvent(scheduledWorkspaceRefresh());
+    await settle(value, () => text(value.tree).includes('SHARE_UNREACHABLE'));
+    expect(child(value, ProposalWorkingWorkspace)!.props.context).toMatchObject({ stale: true, access: 'viewer' });
+    window.dispatchEvent(scheduledWorkspaceRefresh());
+    await settle(value, () => child(value, ProposalWorkingWorkspace)!.props.context.access === 'editor');
+    expect(text(value.tree)).not.toContain('SHARE_UNREACHABLE');
+  });
+
   it('does not convert, poll storage or invoke native on mount; collapse hides but retains the issued editor element', () => {
     const value = frame(ProposalWholeWorkingRoute, wholeProps()), element = nodes(value.tree).find(node => typeof node.type === 'function');
     expect(renderToStaticMarkup(<>{value.tree}</>)).toContain('Продолжить в редакторе с сохранением'); expect(state.convert).not.toHaveBeenCalled(); expect(state.context).not.toHaveBeenCalled(); expect(state.list).not.toHaveBeenCalled();

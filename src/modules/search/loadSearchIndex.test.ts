@@ -40,3 +40,26 @@ describe("loading the global search index", () => {
     expect(index.errors).toEqual(["Контрагенты: Error: Directory unavailable"]);
   });
 });
+
+describe("loading only the selected chat registry", () => {
+  it("reads just the staff module for certificate queries", async () => {
+    vi.mocked(listRecords).mockResolvedValue([record("Иванов", { documents: [{ category: "certificate", name: "CISA" }] })]);
+    const index = await loadSearchIndex("staff");
+    expect(listRecords).toHaveBeenCalledExactlyOnceWith("staff", true);
+    expect(readDraft).not.toHaveBeenCalled();
+    expect(searchEntries(index.entries, "CISA", "staff", false, "certificate")).toHaveLength(1);
+  });
+
+  it("does not copy restricted contract contacts through the company directory", async () => {
+    vi.mocked(listRecords).mockResolvedValue([record("Договор А", { customer: "ООО Север", contact: "Иванова", disclosureAllowed: false })]);
+    vi.mocked(readDraft).mockResolvedValue({ ...emptyCompanyDirectory(), companies: [
+      { ...emptyCompany("2026-09-18", "company"), name: "ООО Восток", source: "manual", inn: "7701234567" },
+    ] });
+    const index = await loadSearchIndex("counterparties");
+    expect(index.errors).toEqual([]);
+    expect(listRecords).toHaveBeenCalledExactlyOnceWith("contract-experience", true);
+    expect(index.entries.every((item) => item.tool === "counterparties")).toBe(true);
+    expect(searchEntries(index.entries, "Иванова")[0]).toMatchObject({ title: "ООО Север", restricted: true });
+    expect(searchEntries(index.entries, "7701234567", "counterparties", false, "inn")[0]).toMatchObject({ title: "ООО Восток", restricted: false });
+  });
+});

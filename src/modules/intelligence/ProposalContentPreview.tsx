@@ -1,3 +1,4 @@
+import { unitPriceWithoutPaymentTerms } from "./workbenchModel";
 import type { IntelligenceItem } from "./workbenchTypes";
 
 /** A readable draft, not a rendered export or an approval of its conditions. */
@@ -15,6 +16,8 @@ export function ProposalContentPreview({ item }: { item: IntelligenceItem }) {
     {text("conclusion") && <section><h4>Дополнительный состав и результаты</h4><p>{text("conclusion")}</p></section>}
     {text("deliveryTerms") && <section><h4>Сроки и условия выполнения</h4><p>{text("deliveryTerms")}</p></section>}
     {text("paymentTerms") && <section><h4>Оплата</h4><p>{text("paymentTerms")}</p></section>}
+    {!text("paymentTerms") && unitPriceWithoutPaymentTerms(item.fields.paymentTerms) &&
+      <p className="help-text">В поле оплаты указана только цена за единицу. Поле исключено из переноса. Его можно исправить в «Полях карточки».</p>}
     {Boolean(item.proposalSourceFinancials?.length) && <section><h4>Цена в источнике — ещё не цена нового КП</h4>{item.proposalSourceFinancials!.map((candidate) => <p key={candidate.id}>{candidate.gross ?? candidate.net ?? candidate.unitPrice} {candidate.currency}{candidate.tax.kind === "vat" ? ` · НДС ${candidate.tax.rate}%` : candidate.tax.kind === "none" ? " · без НДС" : " · НДС требует проверки"}. Применение к этому проекту подтверждается в редакторе КП.</p>)}</section>}
     {text("internalNote") && <details><summary>Внутренняя заметка — не выгружается</summary><p>{text("internalNote")}</p></details>}
   </article>;

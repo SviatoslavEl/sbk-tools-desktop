@@ -59,6 +59,16 @@ function buttonAttributes(content: string, label: string) {
 describe("settings workspace access rendered UI", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("separates a read-only backup check from the editor-only restore action", () => {
+    const viewer = renderSettings(workspace());
+    expect(buttonAttributes(viewer, "Проверить файл")).not.toContain("disabled");
+    expect(buttonAttributes(viewer, "Восстановить из файла…")).toContain('disabled=""');
+    const editable = renderSettings(workspace({ editor: true, editorBusy: true }));
+    expect(buttonAttributes(editable, "Восстановить из файла…")).not.toContain("disabled");
+    expect(editable).toContain("без замены данных");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("allows retry of only this process's pending release even with unknown network state", () => {
     const html = renderSettings(workspace({ editorBusy: true, editorOwner: owner, editorCleanupPending: true, editorCleanupMessage: "Отказ удаления; сохранён свой сеанс", editorStateMessage: "Связь временно недоступна" }));
     expect(html).toContain("Освобождение своего сеанса не завершено");
@@ -126,6 +136,9 @@ describe("settings workspace access rendered UI", () => {
 
   it("keeps controls disabled without filesystem write permission even if the editor is free", () => {
     const html = renderSettings(workspace({ accessControlled: false, writable: false }));
+    expect(html).toContain("нет прав записи в рабочую папку");
+    expect(html).not.toContain("Вход станет доступен");
+    expect(html).not.toContain("Можно включить редактирование");
     const controls = accessControls(html);
     expect(controls.attributes).toContain('disabled=""');
     expect(buttonAttributes(controls.content, "Войти в режим редактирования")).toContain('disabled=""');

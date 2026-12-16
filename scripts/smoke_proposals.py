@@ -32,6 +32,37 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+FONT_STYLES = ("Regular", "Bold", "Italic", "BoldItalic")
+
+
+def check_proposal_assets(runtime: Path) -> dict:
+    """Match installed assets to the checkout, including designs not used in the test document."""
+    source = REPOSITORY / "scanner-worker/resources/proposals"
+    installed = runtime / "resources/proposals"
+    files = {path.relative_to(source).as_posix(): digest(path.read_bytes())
+             for path in source.rglob("*") if path.is_file()}
+    for name, expected in files.items():
+        path = installed / name
+        if not path.is_file() or digest(path.read_bytes()) != expected:
+            raise ValueError(f"Missing or modified proposal resource: {name}")
+    catalog = json.loads((installed / "designs/catalog.json").read_text(encoding="utf-8"))
+    required = {f"starter-company-{brand}" for brand in ("sbk", "fbk", "teslatel", "strive")}
+    if not required.issubset(catalog):
+        raise ValueError("Missing starter company templates")
+    for design in catalog.values():
+        for key in ("logo", "coverArt", "footerArt"):
+            if key in design and f"designs/{design[key]}" not in files:
+                raise ValueError(f"Missing template artwork: {design[key]}")
+    fonts = json.loads((installed / "fonts/SOURCE.json").read_text(encoding="utf-8"))["files"]
+    for style in FONT_STYLES:
+        name = f"SBKProposalSans-{style}.ttf"
+        if name not in fonts or files.get(f"fonts/{name}") != fonts[name]:
+            raise ValueError(f"Missing or incorrect proposal font: {name}")
+    if "fonts/OFL.txt" not in files:
+        raise ValueError("Missing proposal font license")
+    return {"templates": sorted(catalog), "sha256": files}
+
+
 def document_fixture() -> dict:
     party = {"name": "", "shortName": "", "inn": "", "kpp": "", "ogrn": "",
              "address": "Москва", "contact": "", "paymentDetails": ""}
@@ -63,6 +94,8 @@ def document_fixture() -> dict:
 def inspect_docx(data: bytes, forbidden: list[str]) -> None:
     with ZipFile(io.BytesIO(data)) as archive:
         assert "word/document.xml" in archive.namelist(), "Result is not a DOCX"
+        for style in FONT_STYLES:
+            assert f"word/fonts/proposal-{style}.odttf" in archive.namelist(), f"Missing embedded {style} font"
         for name in archive.namelist():
             content = archive.read(name)
             for token in forbidden:
@@ -93,6 +126,7 @@ def inspect_pdf(data: bytes, forbidden: list[str]) -> int:
 
 def run_smoke(command: list[str], runtime: Path, directory: Path, *, office_override: Path | None = None) -> dict:
     """office_override is for explicit source-protocol QA, never exposed by the packaged CLI."""
+    assets_report = check_proposal_assets(runtime)
     directory = directory.resolve()
     if os.name == "nt":
         # Match Rust Path::canonicalize in the native proposal bridge. A plain
@@ -213,6 +247,7 @@ def run_smoke(command: list[str], runtime: Path, directory: Path, *, office_over
         target["internalNote"] = SENTINEL
         invoke(label, {"workdir": str(workdir), "format": "docx", "document": document, "assets": []}, success=False)
     return {"status": "passed", "command": command, "runtime": str(runtime.resolve()), "checks": checks,
+            "proposalAssets": assets_report,
             "scope": "Compiled executable protocol" if office_override is None else "Source protocol with explicit QA Office override; not packaged evidence"}
 
 

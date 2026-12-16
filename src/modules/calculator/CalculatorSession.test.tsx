@@ -59,7 +59,7 @@ vi.mock("react", async (original) => {
 });
 vi.mock("../../hooks/useRecords", () => ({ useRecords: () => runtime.store }));
 vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: runtime.editor, message: "Тестовый доступ" }) }));
-vi.mock("../../lib/storage", () => ({ readDraft: runtime.readDraft, saveDraft: runtime.saveDraft, clearDraft: runtime.clearDraft }));
+vi.mock("../../lib/storage", () => ({ listRecords: async () => runtime.store.records, readDraft: runtime.readDraft, saveDraft: runtime.saveDraft, clearDraft: runtime.clearDraft }));
 vi.mock("../../lib/files", () => ({ importText: runtime.importText, exportText: runtime.exportText }));
 
 type Props = Parameters<typeof Calculator>[0];
@@ -147,6 +147,87 @@ afterEach(() => {
 });
 
 describe("calculator session data safety", () => {
+  it("only updates a restored shared draft after an edit, even after changing tools", async () => {
+    runtime.readDraft.mockResolvedValue(payload("Черновик 3.0.4"));
+    render(); await flush();
+    render({ active: false }); await flush();
+    await vi.advanceTimersByTimeAsync(1_500); await flush();
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
+    render({ active: true }); await flush();
+    nameInput().props.onChange?.({ target: { value: "Новая правка" } }); await flush();
+    await vi.advanceTimersByTimeAsync(500); await flush();
+    expect(runtime.saveDraft).toHaveBeenCalledExactlyOnceWith("calculator", expect.objectContaining({ name: "Новая правка" }), "new");
+  });
+
+  it("leaves a colleague's new draft intact until the returning editor explicitly opens it", async () => {
+    runtime.editor = false;
+    runtime.readDraft.mockResolvedValue(payload("Черновик 3.0.4"));
+    render(); await flush();
+    render({ active: false }); await flush();
+    runtime.readDraft.mockResolvedValue(payload("Новая версия коллеги"));
+    runtime.editor = true; render(); await flush();
+    await vi.advanceTimersByTimeAsync(1_500); await flush();
+    render({ active: true }); await flush();
+    expect(nameInput().props.value).toBe("Черновик 3.0.4");
+    button("Открыть из базы").props.onClick?.(); await flush();
+    expect(nameInput().props.value).toBe("Новая версия коллеги");
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
+    expect(runtime.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "first"])("keeps viewer calculations separate after editor handoff (%s)", async (id) => {
+    runtime.store.records = [record("first"), record("second")];
+    runtime.readDraft.mockResolvedValue(payload("Черновик коллеги"));
+    runtime.editor = false;
+    render({ openRecordId: id }); await flush();
+    nameInput().props.onChange?.({ target: { value: "Локальный расчёт" } }); await flush();
+    render({ active: false }); await flush();
+    runtime.editor = true; render(); await flush();
+    await vi.advanceTimersByTimeAsync(1_500); await flush();
+    render({ active: true }); await flush();
+    expect(nameInput().props.value).toBe("Локальный расчёт");
+    expect(runtime.store.save).not.toHaveBeenCalled();
+    button("Сохранить как копию").props.onClick?.(); await flush();
+    expect(runtime.store.save).toHaveBeenCalledExactlyOnceWith("Локальный расчёт", expect.objectContaining({ name: "Локальный расчёт" }), undefined);
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
+    expect(runtime.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it("does not preserve an old editor's draft over a colleague's draft on record switch", async () => {
+    runtime.store.records = [record("first"), record("second")];
+    render({ openRecordId: "first" }); await flush();
+    nameInput().props.onChange?.({ target: { value: "Локальная правка" } }); await flush();
+    runtime.editor = false; render({ active: false }); await flush();
+    runtime.editor = true; render({ active: true }); await flush();
+    runtime.store.records = [record("first"), record("second", "Актуальный второй")];
+    const switcher = nodes().find((node) => node.type === "select" && node.props.value === "first");
+    switcher?.props.onChange?.({ target: { value: "second" } }); await flush();
+    expect(runtime.confirm).toHaveBeenCalledOnce();
+    expect(nameInput().props.value).toBe("Актуальный второй");
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
+    expect(runtime.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("keeps the chat calculation isolated and returns the checked result (editor=%s)", async (editor) => {
+    runtime.editor = editor;
+    const onReturn = vi.fn(async () => {});
+    const input: CalculatorData = { ...payload("Расчёт из чата"), cost: 1_100_000, expenses: [], mode: "price-to-margin", proposedPrice: 1_220_000, priceVatRate: 22 };
+    render({ chatSession: { input, onReturn } });
+    await flush();
+    nameInput().props.onChange!({ target: { value: "Проверка" } });
+    await flush(); await vi.advanceTimersByTimeAsync(1_000); await flush();
+    expect(sessionDisabled()).toBe(false);
+    expect(text()).not.toContain("Сохранить в базу");
+    expect(text()).not.toContain("Текущий расчёт");
+    button("Вставить результат в чат").props.onClick!();
+    await flush();
+    expect(onReturn).toHaveBeenCalledWith(expect.objectContaining({ priceGross: 1_220_000, profit: -100_000 }), 22);
+    expect(runtime.readDraft).not.toHaveBeenCalled();
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
+    expect(runtime.store.save).not.toHaveBeenCalled();
+    expect(runtime.clearDraft).not.toHaveBeenCalled();
+  });
+
   it("requires explicit confirmation before handing a loss-making price to КП", async () => {
     const data = { ...payload("Убыточный расчёт"), mode: "price-to-margin" as const, proposedPrice: 500_000, expenses: [] };
     runtime.readDraft.mockResolvedValue(data);
@@ -209,7 +290,10 @@ describe("calculator session data safety", () => {
     expect(nameInput().props.value).toBe("Не потерять");
     expect(sessionDisabled()).toBe(false);
     await vi.advanceTimersByTimeAsync(450); await flush();
-    expect(runtime.saveDraft).toHaveBeenCalledWith("calculator", expect.objectContaining({ name: "Не потерять" }), "new");
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
+    nameInput().props.onChange?.({ target: { value: "Проверка после повтора" } }); await flush();
+    await vi.advanceTimersByTimeAsync(450); await flush();
+    expect(runtime.saveDraft).toHaveBeenCalledWith("calculator", expect.objectContaining({ name: "Проверка после повтора" }), "new");
   });
 
   it("does not let a late initial new-draft read replace a newly requested saved record", async () => {

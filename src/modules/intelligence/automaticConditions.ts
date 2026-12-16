@@ -89,6 +89,15 @@ export function completeIntelligenceConditions(items: readonly IntelligenceItem[
     }
     if (owners.length !== 1) { skip("multiple-cards", "Один источник используется несколькими карточками закупки. Распределение условий не угадано.", { ...proof, itemIds: owners.map((index) => items[index].id) }); continue; }
     const owner = owners[0];
+    const subject = items[owner].fields.subject;
+    const chatSubject = fact.category === "delivery" && fact.fragmentId?.startsWith("message-")
+      && /^Ваше сообщение №/u.test(fact.locator) && /^Предмет(?: закупки)?\s*[:—–-]/iu.test(fact.quote);
+    if (chatSubject && items[owner].selectedFields.includes("subject") && typeof subject === "string") {
+      const phrase = fact.quote.replace(/^Предмет(?: закупки)?\s*[:—–-]\s*/iu, "").trim().replace(/\.$/u, "");
+      const field = subject.trim().replace(/\.$/u, "");
+      // Capitalization at the beginning of a sentence is not a second condition.
+      if (phrase.slice(1) === field.slice(1) && phrase[0]?.toLowerCase() === field[0]?.toLowerCase()) continue;
+    }
     if (multiLotIds.has(fact.sourceId)) { skip("multiple-lots", "В источнике несколько лотов. Применимость условия к карточке не назначена автоматически.", { ...proof, itemId: items[owner].id }); continue; }
     const source = sourceMap.get(fact.sourceId)!;
     const fragments = source.fragments === undefined ? [{ text: source.text, id: undefined, locator: "Текст источника", sheetState: undefined, includedByUser: undefined }] : source.fragments;

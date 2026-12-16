@@ -1,6 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Proposals } from './Proposals';
+import { scheduledWorkspaceRefresh } from '../../lib/workspaceRefresh';
 import { VersionHistory } from '../../components/VersionHistory';
 import { ConfirmDialog } from '../../components/Dialog';
 import { Archive } from '../archive/Archive';
@@ -96,6 +97,25 @@ beforeEach(() => {
 afterEach(() => { runtime.slots.forEach((slot) => slot.cleanup?.()); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('existing proposal editor as a single AI-task receiver', () => {
+  it('does not start overlapping directory reads on scheduled refreshes or publish stale errors', async () => {
+    vi.stubGlobal('window', new EventTarget());
+    const slow = deferred<null>();
+    runtime.readDraft.mockReturnValueOnce(slow.promise);
+    await seed();
+    for (let i = 0; i < 3; i++) window.dispatchEvent(scheduledWorkspaceRefresh());
+    await flush();
+    const reads = () => runtime.readDraft.mock.calls.filter(([, key]) => key === 'company-directory-v1');
+    expect(reads()).toHaveLength(1);
+    window.dispatchEvent(new Event('sbk-workspace-refresh')); await flush();
+    expect(reads()).toHaveLength(2);
+    slow.reject(new Error('SYNTHETIC_FAILED_OLD_READ')); await flush();
+    expect(text()).not.toContain('SYNTHETIC_FAILED_OLD_READ');
+    runtime.readDraft.mockRejectedValueOnce(new Error('SYNTHETIC_FAILED_CURRENT_READ'));
+    window.dispatchEvent(scheduledWorkspaceRefresh()); await flush();
+    expect(reads()).toHaveLength(3);
+    expect(text()).toContain('SYNTHETIC_FAILED_CURRENT_READ');
+  });
+
   const origin = (resultId = 'result-A') => createTaskDocumentOrigin({ taskId: 'task-one', resultId, workspaceRoot: '/tmp/qa-workspace', sourceSnapshotKey: 'sha256:source-set-one', baseResultRevision: 1 });
   const changes: ProposalTaskSessionChange[] = [];
   const changed = (value: ProposalTaskSessionChange) => { changes.push(value); };
@@ -104,6 +124,19 @@ describe('existing proposal editor as a single AI-task receiver', () => {
     render({ ...props, presentation: 'ai-task', onTaskSessionChange: changed, onTaskLocalChange: changed, ...extra, handoff: { id: `handoff-${resultId}-${changes.length}`, data, taskOrigin: origin(resultId) } }); await flush();
   }
   beforeEach(() => { changes.splice(0); });
+  it('does not reattach an earlier AI result to a later editor session', async () => {
+    await taskSeed(proposal('Первое КП'));
+    await edit('proposal-title', 'Моя правка');
+    await taskSeed(proposal('Второе КП'), 'result-B'); await click('Заменить без сохранения');
+    runtime.editor = false; render({ ...props, handoff: undefined, active: false }); await flush();
+    runtime.editor = true; render({ ...props, active: true }); await flush();
+    runtime.saveDraft.mockClear();
+    await taskSeed(proposal('Исходные данные первого КП')); await click('Заменить без сохранения');
+    await vi.advanceTimersByTimeAsync(1_000); await flush();
+    expect(input('proposal-title').props.value).toBe('Моя правка');
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
+    expect(runtime.clearDraft).not.toHaveBeenCalled();
+  });
   it('queues the source, accepts only the installed editor, and hides registry-only controls', async () => {
     await taskSeed();
     expect(changes.map((value) => value.session.lastTransition.phase)).toEqual(['queued', 'accepted']);
@@ -596,6 +629,8 @@ describe('proposal saving and viewer workflow', () => {
     runtime.readDraft.mockImplementation(async (module: string, key: string) => module === 'commercial-proposals' && key === 'proposal:new' ? draft : null);
     render(); await flush();
     expect(input('proposal-title').props.value).toBe(draft.title); expect(text()).toContain('Незавершённое новое КП восстановлено из черновика'); expect(runtime.store.save).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000); await flush();
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
     await click('Сохранить КП'); expect(runtime.store.save.mock.calls[0][1].familyId).toBe(draft.familyId);
   });
   it('protects an existing stored new draft when a calculator handoff arrives', async () => {
@@ -737,6 +772,53 @@ describe('persisted proposal draft lifecycle after reverting saved values', () =
     runtime.slots.forEach((slot) => slot.cleanup?.()); runtime.slots = []; runtime.effects = []; props = {};
     render({ openRecordId: 'saved' }); await flush();
   }
+
+  it.each(['new', 'saved'])('keeps the previous editor’s %s form local after access changes while hidden', async (id) => {
+    const drafts = persistence();
+    const original = proposal('Первая редакция');
+    if (id === 'saved') await openSaved(original); else await seed(original);
+    await edit('proposal-title', 'Первый редактор');
+    await vi.advanceTimersByTimeAsync(1_000); await flush();
+    const key = 'commercial-proposals:proposal:' + id;
+    expect(drafts.get(key)).toMatchObject({ data: { title: 'Первый редактор' } });
+    const staleSave = button('Сохранить КП').props.onClick!;
+    runtime.editor = false;
+    render({ active: false }); await flush();
+    const newer = { kind: 'proposal-draft', schemaVersion: 1, recordId: id === 'new' ? 'second' : 'saved', data: { ...original, title: 'Работа коллеги' } };
+    drafts.set(key, newer);
+    runtime.saveDraft.mockClear(); runtime.clearDraft.mockClear();
+    runtime.editor = true;
+    render({ active: false }); await flush();
+    await vi.advanceTimersByTimeAsync(1_000); await flush();
+    render({ active: true }); await flush();
+    expect(input('proposal-title').props.value).toBe('Первый редактор');
+    expect(text()).toContain('Сеанс редактора изменился');
+    staleSave(); await flush();
+    await click('К списку'); await click('Заменить без сохранения');
+    expect(runtime.store.save).not.toHaveBeenCalled();
+    expect(runtime.clearDraft).not.toHaveBeenCalled();
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
+    expect(drafts.get(key)).toEqual(newer);
+    if (id === 'saved') await reopen(original); else await click('Новое КП');
+    expect(input('proposal-title').props.value).toBe('Работа коллеги');
+    await vi.advanceTimersByTimeAsync(1_000); await flush();
+    expect(runtime.saveDraft).not.toHaveBeenCalled();
+    await edit('proposal-title', 'Совместная доработка'); await vi.advanceTimersByTimeAsync(1_000); await flush();
+    expect(drafts.get(key)).toMatchObject({ data: { title: 'Совместная доработка' } });
+  });
+
+  it('does not silently replace another shared draft when copying an old local form', async () => {
+    const drafts = persistence(); await seed(proposal('Предыдущая версия'));
+    runtime.editor = false; render({ active: false }); await flush();
+    const newer = { kind: 'proposal-draft', schemaVersion: 1, recordId: 'second', data: proposal('Свежий документ') };
+    drafts.set('commercial-proposals:proposal:new', newer);
+    runtime.editor = true; render({ active: true }); await flush();
+    await click('Создать копию'); await click('Заменить без сохранения');
+    expect(input('proposal-title').props.value).toBe('Свежий документ');
+    await click('Отмена');
+    expect(runtime.clearDraft).not.toHaveBeenCalled();
+    expect(drafts.get('commercial-proposals:proposal:new')).toEqual(newer);
+  });
 
   it('deletes an already persisted temporary draft on exact revert and reopens the saved payload', async () => {
     const drafts = persistence(), original = await openSaved(), saved = structuredClone(runtime.store.records[0]);
@@ -890,6 +972,25 @@ describe('proposal native rendering boundary and cancellation', () => {
     // The existing dirty proposal requires an explicit decision before replacement.
     expect(nodes().some((node) => node.props.title === 'Есть несохранённые изменения КП')).toBe(true); await click('Заменить без сохранения');
     expect(input('proposal-title').props.value).toBe('Второй источник'); expect(consumed).toHaveBeenCalledOnce(); expect(nodes().filter((node) => node.type === 'img')).toHaveLength(0);
+  });
+  it('accepts a cold procurement handoff once when StrictMode replays mount effects', async () => {
+    const data = proposal('КП из закупки');
+    data.source = { ...data.source!, tool: 'procurement' };
+    const consumed = vi.fn();
+    render({ handoff: { id: 'cold-procurement', data }, onHandoffConsumed: consumed });
+    // React runs mount, cleanup and mount again with the same hook state
+    // before promises started in the first mount have resolved.
+    for (const slot of runtime.slots) {
+      slot.cleanup?.();
+      slot.cleanup = undefined;
+      slot.deps = undefined;
+    }
+    render(); await flush();
+    expect(text()).not.toContain('Переход или источник КП изменился');
+    expect(text()).not.toContain('Повторить получение КП');
+    expect(input('proposal-title').props.value).toBe(data.title);
+    expect(consumed).toHaveBeenCalledOnce();
+    expect(runtime.readDraft.mock.calls.filter(([module]) => module === 'commercial-proposals')).toHaveLength(1);
   });
   it('retains a cold handoff after a deferred draft-read failure and accepts only an explicit successful retry', async () => {
     const read = deferred<null>();

@@ -128,7 +128,8 @@ function explicitRequirementRows(fragments: readonly IntelligenceFragment[]): { 
       && cells.some((cell) => /^(?:документы|сведения|документы\s*\/\s*сведения)\s+(?:для\s+)?подтверждения$/iu.test(cell.trim()));
     if (header) { headers.add(fragment); owner = { ...coordinate, index, columns: cells.length, serial: 0, title: cells.findIndex((cell) => /^наименование\s+требования$/iu.test(cell.trim())), kind: "requirement" }; continue; }
     const quantityHeader = cells.length >= 3 && /^№/u.test(cells[0].trim())
-      && cells.some((cell) => /наименовани[ея]\s+(?:оборудования|товара|изделия|комплектующ)/iu.test(cell))
+      && (cells.some((cell) => /наименовани[ея]\s+(?:оборудования|товара|изделия|комплектующ)/iu.test(cell))
+        || cells.length === 3 && /^наименование$/iu.test(cells[1].trim()))
       && /^(?:кол-во|количество)(?:\s|$)/iu.test(cells[cells.length - 1].trim());
     if (quantityHeader) { quantityHeaders.add(fragment); owner = { ...coordinate, index, columns: cells.length, serial: 0, title: -1, kind: "quantity" }; continue; }
     if (owner?.kind === "quantity") {

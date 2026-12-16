@@ -21,6 +21,19 @@ describe("AI workbench result boundary", () => {
     expect(parse(answer)[0].id).not.toBe(result[0].id);
   });
 
+  it("keeps a bare unit price editable without transferring it as payment terms", () => {
+    for (const paymentTerms of ["200 рублей за штуку", "Цена 1 200,50 ₽/шт.", "200 руб/шт"]) {
+      const [card] = parse({ items: [rawItem("proposals", { title:"Кабель", paymentTerms })] });
+      expect(card.fields.paymentTerms).toBe(paymentTerms);
+      expect(card.selectedFields).not.toContain("paymentTerms");
+      const handoff = buildIntelligenceHandoff(card, sources, "workspace");
+      if (handoff.destination !== "proposals") throw new Error();
+      expect(handoff.data.paymentTerms).not.toContain(paymentTerms);
+    }
+    const [stage] = parse({ items: [rawItem("proposals", {paymentTerms:"200 рублей за штуку после приёмки"})] });
+    expect(stage.selectedFields).toContain("paymentTerms");
+  });
+
   it("accepts an empty result without inventing a card", () => expect(parse({ items: [] })).toEqual([]));
 
   it.each([

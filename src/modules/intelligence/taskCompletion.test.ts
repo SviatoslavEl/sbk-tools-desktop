@@ -40,6 +40,16 @@ function completeProposal(document: IntelligenceSource, id = "proposal"): Intell
 const evaluate = (items: IntelligenceItem[], sources: IntelligenceSource[], destinations: IntelligenceDestination[] = ["proposals"], obligations?: TaskCompletionObligation[]) => evaluateTaskCompletion(items, sources, { destinations, ...(obligations ? { obligations } : {}) });
 
 describe("task completion independent from field trust", () => {
+  it("checks procurement title and subject against their own fields, ignoring a sentence-ending period", () => {
+    const document = source("docx", ["Наименование закупки: Тестовая поставка кабелей.", "Предмет закупки: Поставка 20 сетевых кабелей."]);
+    const good = item("purchase", "procurement", [document.id], { name: "Тестовая поставка кабелей", subject: "Поставка 20 сетевых кабелей" });
+    const report = evaluate([good], [document], ["procurement"]);
+    expect(report.checks.filter(({ status }) => status === "covered")).toHaveLength(2);
+    expect(report.status).toBe("review-ready");
+    const wrong = item("purchase", "procurement", [document.id], { name: good.fields.subject, subject: good.fields.name });
+    const swapped = evaluate([wrong], [document], ["procurement"]);
+    expect(swapped.checks.map(({ status }) => status)).toEqual(["missing", "missing"]);
+  });
   it("rejects a formally valid three-field proposal with only a generic title and parties", () => {
     const document = contract();
     const result = item("empty-proposal", "proposals", [document.id], { title: "Коммерческое предложение", issuerName: "ООО «Исполнитель»", recipientName: "ООО «Заказчик»" });

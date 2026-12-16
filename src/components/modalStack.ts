@@ -49,6 +49,7 @@ export interface ModalRegistration {
 /** One stack per document owns backdrop order and keyboard focus, including portals. */
 export class ModalStack {
   private layers: Layer[] = [];
+  private readonly closing = new WeakMap<HTMLElement, Layer>();
   private redirectingFocus = false;
   private synchronizing = false;
   private syncPending = false;
@@ -149,11 +150,16 @@ export class ModalStack {
   };
 
   register(backdrop: HTMLElement, content: HTMLElement, onClose: () => void): ModalRegistration {
+    // Returning focus can synchronously reopen this exact portal. Transfer the
+    // original snapshot so only its latest owner restores the DOM attributes.
+    const outgoing = this.closing.get(backdrop);
+    const original = outgoing?.content === content ? outgoing.original : undefined;
+    if (original) this.closing.delete(backdrop);
     const layer: Layer = {
       backdrop, content, onClose,
       returnFocus: this.document.activeElement as HTMLElement | null,
       lastFocus: null,
-      original: {
+      original: original ?? {
         zIndex: backdrop.style.zIndex,
         inert: backdrop.getAttribute("inert"), hidden: backdrop.getAttribute("aria-hidden"),
         modal: content.getAttribute("aria-modal"), tabIndex: content.getAttribute("tabindex"),
@@ -179,17 +185,21 @@ export class ModalStack {
         // Retire the outgoing modal role before exposing its surviving parent.
         // React removes the outgoing portal in this commit; return focus while
         // both DOM nodes still exist, then release the outgoing attributes.
+        this.closing.set(backdrop, layer);
         content.setAttribute("aria-modal", "false");
         this.sync(wasTop ? () => {
           const current = this.top();
           if (canFocus(layer.returnFocus) && (!current || layerContainsFocus(current, layer.returnFocus))) layer.returnFocus.focus({ preventScroll: true });
           else if (current) this.focusInside(current, true);
         } : undefined);
-        backdrop.style.zIndex = layer.original.zIndex;
-        restoreAttribute(backdrop, "inert", layer.original.inert);
-        restoreAttribute(backdrop, "aria-hidden", layer.original.hidden);
-        restoreAttribute(content, "aria-modal", layer.original.modal);
-        restoreAttribute(content, "tabindex", layer.original.tabIndex);
+        if (this.closing.get(backdrop) === layer) {
+          this.closing.delete(backdrop);
+          backdrop.style.zIndex = layer.original.zIndex;
+          restoreAttribute(backdrop, "inert", layer.original.inert);
+          restoreAttribute(backdrop, "aria-hidden", layer.original.hidden);
+          restoreAttribute(content, "aria-modal", layer.original.modal);
+          restoreAttribute(content, "tabindex", layer.original.tabIndex);
+        }
         if (!this.layers.length) {
           this.document.removeEventListener("keydown", this.onKeyDown, true);
           this.document.removeEventListener("focusin", this.onFocus, true);

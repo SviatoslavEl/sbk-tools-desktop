@@ -223,6 +223,7 @@ pub(crate) fn local_command(command: &str) -> bool {
             | "quit_application"
             | "test_intelligence_connection"
             | "run_intelligence_analysis"
+            | "run_intelligence_chat"
             | "cancel_intelligence_request"
     )
 }
@@ -319,6 +320,7 @@ mod tests {
             "quit_application",
             "test_intelligence_connection",
             "run_intelligence_analysis",
+            "run_intelligence_chat",
             "cancel_intelligence_request",
         ] {
             assert!(local_command(command), "{command}");

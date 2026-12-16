@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -12,9 +13,40 @@ spec = importlib.util.spec_from_file_location("worker_build", ROOT / "scripts/bu
 assert spec and spec.loader
 worker_build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker_build)
+spec = importlib.util.spec_from_file_location("proposal_smoke", ROOT / "scripts/smoke_proposals.py")
+assert spec and spec.loader
+proposal_smoke = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proposal_smoke)
 
 
 class WorkerPackageDataTests(unittest.TestCase):
+    def test_both_release_jobs_build_from_the_current_checkout_before_smoke(self) -> None:
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("reuse_verified_windows_worker.ps1", workflow)
+        mac, windows = workflow.split("  build-installed-windows:", 1)
+        for job, target in ((mac, "${{ matrix.target }}"), (windows, "$env:TARGET")):
+            build = f"run: python scripts/build_scanner_worker.py --target {target}"
+            self.assertEqual(job.count(build), 1)
+            self.assertLess(job.index(build), job.index("python scripts/smoke_intelligence_extraction.py --worker"))
+            self.assertEqual(job.count("python scripts/smoke_intelligence_extraction.py --worker"), 2)
+
+    def test_fresh_runtime_includes_templates_and_fonts_and_rejects_stale_resources(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary)
+            resources = runtime / "resources"
+            worker_build.stage_runtime_resources(ROOT / "scanner-worker", resources, sys.executable)
+            assets = proposal_smoke.check_proposal_assets(runtime)
+            self.assertIn("starter-company-sbk", assets["templates"])
+            self.assertEqual(len([name for name in assets["sha256"] if name.endswith(".ttf")]), 4)
+            logo = resources / "proposals/designs/sbk-logo.png"
+            logo.write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "sbk-logo.png"):
+                proposal_smoke.check_proposal_assets(runtime)
+            shutil.copyfile(ROOT / "scanner-worker/resources/proposals/designs/sbk-logo.png", logo)
+            (resources / "proposals/fonts/SBKProposalSans-Bold.ttf").unlink()
+            with self.assertRaisesRegex(ValueError, "SBKProposalSans-Bold.ttf"):
+                proposal_smoke.check_proposal_assets(runtime)
+
     def test_docx_templates_and_physical_parts_directory_are_shipped(self) -> None:
         arguments = worker_build.package_data_arguments(ROOT / "scanner-worker")
         self.assertIn("--include-package-data=docx", arguments)

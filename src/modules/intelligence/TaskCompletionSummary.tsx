@@ -12,12 +12,11 @@ function groupedIssues(issues: TaskCompletionIssue[]) {
 }
 export function TaskCompletionSummary({ report, previous = false }: { report?: TaskCompletionReport; previous?: boolean }) {
   if (!report) return null;
-  return <section className={`notice ${report.status === "review-ready" ? "" : "warning"}`} aria-label="Полнота задачи">
-    <strong>{previous ? "Предыдущий результат · " : ""}{labels[report.status]}</strong>
-    <p>Сохранение фактов и готовность задачи проверяются отдельно. Это ещё не сохранённые карточки и не разрешение на отправку клиенту.</p>
+  return <details className="iw-review-secondary" aria-label="Полнота задачи">
+    <summary>Полнота задачи · {previous ? "Предыдущий результат · " : ""}{labels[report.status]}</summary>
     <div className="iw-task-destinations">{report.destinations.map((entry) => <p key={entry.destination}><strong>{destinationLabels[entry.destination]}</strong>: {entry.status === "no-applicable-data" ? "подходящих данных не установлено" : labels[entry.status]}{entry.counts.assessed > 0 ? ` · найдено условий ${entry.counts.covered} из ${entry.counts.assessed}` : ""}</p>)}</div>
     {report.issues.some((issue) => !issue.itemIds.length) && <details open><summary>Пропуски по выбранным направлениям</summary>{groupedIssues(report.issues.filter((issue) => !issue.itemIds.length)).map((issue) => <div key={issue.id}><p>{issue.message}{issue.count > 1 ? ` Исходных условий: ${issue.count}.` : ""}</p>{issue.evidence.length > 0 && <details><summary>Показать источники ({issue.evidence.length})</summary>{issue.evidence.map((proof, index) => <div key={index}><small>{proof.sourceName} · {proof.locator}</small><blockquote>{proof.quote}</blockquote></div>)}</details>}</div>)}</details>}
-  </section>;
+  </details>;
 }
 
 export function ItemTaskCompletionSummary({ report, item }: { report?: TaskCompletionReport; item?: ItemTaskCompletion }) {

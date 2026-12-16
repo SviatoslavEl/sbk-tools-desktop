@@ -6,6 +6,7 @@ import { useRecords } from "../../hooks/useRecords";
 import { useViewState } from "../../hooks/useViewState";
 import { chooseOpenPath, chooseSavePath } from "../../lib/files";
 import { clearDraft, copyAttachment, getWorkspaceInfo, listRecords, readDraft, saveDraft, type AttachmentInfo, type StoredRecord } from "../../lib/storage";
+import { watchWorkspaceRead } from "../../lib/workspaceRefresh";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import { trackedOperation } from "../../lib/activity";
 import { normalizeCompanyDirectory, type CompanyCard, type CompanyDirectoryData } from "../contracts/companies";
@@ -17,7 +18,7 @@ import { validateCommercialDocument } from "./commercialDocument";
 import { formatMoneyMinor, priceProposal, taxLabel } from "./pricing";
 import { ProposalContactFields, ProposalLinesEditor, ProposalPartyFields } from "./ProposalFields";
 import { ProposalSourcePricingReview } from "./ProposalSourcePricingReview";
-import { hasPendingProposalDraftPersistence, queueProposalDraftMutation, settleProposalDraftPersistence } from "./proposalDraftPersistence";
+import { hasPendingProposalDraftPersistence, queueProposalDraftMutation, releaseProposalDraftOwnership, settleProposalDraftPersistence } from "./proposalDraftPersistence";
 import { createTaskDocumentOrigin, projectTaskDocumentSession, sameTaskDocumentOrigin, taskDocumentDraftKey, type TaskDocumentOrigin } from "../intelligence/taskDocumentSession";
 import { ProposalTaskBridge, proposalTaskFingerprint, type ProposalTaskAttempt, type ProposalTaskEditorBinding, type ProposalTaskEntry, type ProposalTaskSessionChange } from "./proposalTaskBridge";
 import { ProposalAnalysisProvenance } from "../intelligence/ProposalAnalysisProvenance";
@@ -138,7 +139,16 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     const access = useWorkspaceAccess();
     const store = useRecords<ProposalRecord>("commercial-proposals");
     const [search, setSearch] = useViewState("proposals.search", "");
-    const [session, setSession] = useState<Session | null>(null);
+    // Permission may return while this tool is hidden. A draft can only be
+    // updated or discarded in the editor session in which it was opened.
+    const editorSession = useMemo(() => ({ editor: access.editor }), [access.editor]);
+    const currentAccess = useRef(editorSession);
+    currentAccess.current = editorSession;
+    const ownsSession = () => editorSession.editor && currentAccess.current === editorSession;
+    const [loadedAccess, setLoadedAccess] = useState(editorSession);
+    const [storedSession, setSession] = useState<Session | null>(null);
+    const detached = Boolean(access.editor && editorSession !== loadedAccess && storedSession && !storedSession.local && storedSession.persistedStatus === "draft");
+    const session = useMemo(() => detached && storedSession ? { ...storedSession, local: true } : storedSession, [storedSession, detached]);
     const [pendingCommercialEdit, setPendingCommercialEdit] = useState<{ writeId: string; pending: boolean } | null>(null);
     const pendingCommercialRef = useRef(pendingCommercialEdit);
     pendingCommercialRef.current = pendingCommercialEdit;
@@ -178,6 +188,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     const draftOwnerRoot = useRef<string | null>(null);
     const draftOwnerRequest = useRef<Promise<string> | null>(null);
     const previousDraftSession = useRef<Session | null>(null);
+    const storedDraftData = useRef<ProposalData | null>(null);
     const seenHandoff = useRef<string | undefined>(undefined);
     const handoffContext = useRef({ handoff, active });
     handoffContext.current = { handoff, active };
@@ -235,7 +246,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     };
     const clearOwnedDraft = async (root: string, key: string) => {
         const fresh = await getWorkspaceInfo();
-        if (!accessRef.current || !fresh.editor || fresh.root !== root) throw new Error("Рабочая папка или доступ изменились; старый черновик не очищен. Повторите действие в исходной рабочей папке с правами редактора.");
+        if (!ownsSession() || !fresh.editor || fresh.root !== root) throw new Error("Рабочая папка или доступ изменились. Старый черновик не очищен. Повторите действие в исходной рабочей папке с правами редактора.");
         await clearDraft("commercial-proposals", key);
     };
     const readProposalDraft = async (key: string) => {
@@ -243,7 +254,12 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         await settleProposalDraftPersistence(root, key, () => clearOwnedDraft(root, key));
         return readDraft<ProposalDraft>("commercial-proposals", key);
     };
-    useEffect(() => { if (!access.editor) setArchiving(null); }, [access.editor]);
+    useEffect(() => {
+        if (access.editor) return;
+        setArchiving(null);
+        taskBridge.current.releaseEditor();
+        if (draftOwnerRoot.current !== null) releaseProposalDraftOwnership(draftOwnerRoot.current);
+    }, [access.editor]);
     const data = session?.data;
     const documentMode = Boolean(data?.starterForm && !data.commercialDocument);
     const documentForm = documentMode && step < 3;
@@ -276,19 +292,14 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     const recipient = companies.find((entry) => entry.id === data?.recipient.companyId);
     const selectedSigner = issuer?.authorizedSigners.find((entry) => entry.id === data?.signer?.sourceSignerId);
     const zeroNeedsConsent = pricing?.totals.grossMinor === "0" && !allowZero;
-    useEffect(() => {
-        let alive = true;
-        const load = () => void readDraft<CompanyDirectoryData>("contract-experience", "company-directory-v1")
-            .then((value) => { if (alive) {
+    useEffect(() => watchWorkspaceRead(
+        () => readDraft<CompanyDirectoryData>("contract-experience", "company-directory-v1"),
+        value => {
             setCompanies(normalizeCompanyDirectory(value).companies.filter((entry) => !entry.archived));
             setDirectoryError("");
-        } })
-            .catch((reason) => { if (alive)
-            setDirectoryError(`Справочник недоступен: ${message(reason)}. Реквизиты можно ввести вручную.`); });
-        load();
-        window.addEventListener("sbk-workspace-refresh", load);
-        return () => { alive = false; window.removeEventListener("sbk-workspace-refresh", load); };
-    }, []);
+        },
+        reason => setDirectoryError(`Справочник недоступен: ${message(reason)}. Реквизиты можно ввести вручную.`),
+    ), []);
     useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current += 1; if (jobId.current)
         void invoke("scanner_cancel", { jobId: jobId.current }).catch(() => undefined); }; }, []);
     useEffect(() => {
@@ -323,7 +334,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         void readProposalDraft("proposal:new").then((stored) => {
             const draft = checkedDraft(stored);
             if (draft && alive && generation.current === initialGeneration && !latest.current && !operation.current) {
-                install({ data: draft.data, writeId: draft.recordId, savedJson: "", local: false, draftKey: "proposal:new", persistedStatus: "draft", chooseStarter: canChooseStarter(draft.data) });
+                install({ data: draft.data, writeId: draft.recordId, savedJson: "", local: false, draftKey: "proposal:new", persistedStatus: "draft", chooseStarter: canChooseStarter(draft.data) }, true);
                 setNotice("Незавершённое новое КП восстановлено из черновика.");
             }
         }).catch((reason) => { if (alive && generation.current === initialGeneration) setError(message(reason)); });
@@ -335,12 +346,13 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         const root = draftOwnerRoot.current;
         if (root === null) return Promise.reject(new Error("Рабочая папка черновика ещё не определена. Повторите открытие КП."));
         const task = queueProposalDraftMutation(root, current.draftKey, "write", () => {
-            if (!mounted.current || !accessRef.current || current.local)
+            if (!mounted.current || !ownsSession() || current.local)
                 throw new Error("Режим редактора недоступен; данные остаются в форме.");
             assertProposalAnalysisProvenance(current.data);
             if (current.data.starterForm !== undefined) assertStarterForm(current.data.starterForm, current.data.template);
             return (async () => {
                 if (current.taskOrigin) await freshTaskWorkspace(current.taskOrigin, true);
+                if (!ownsSession()) throw new Error("Сеанс редактора изменился. Черновик остался в окне.");
                 return saveDraft("commercial-proposals", { kind: "proposal-draft", schemaVersion: 1, recordId: current.id || current.writeId, data: current.data,
                     ...(current.taskOrigin ? { taskOrigin: current.taskOrigin, ...(current.id ? { savedRecordId: current.id } : {}) } : {}) }, current.draftKey);
             })();
@@ -349,6 +361,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         return task;
     };
     const queueDraftCleanup = (current: Session) => {
+        if (current.local || !ownsSession()) return Promise.reject(new Error("Сеанс редактора изменился. Общий черновик сохранён."));
         const root = draftOwnerRoot.current;
         if (root === null) return Promise.reject(new Error("Рабочая папка черновика ещё не определена. Повторите открытие КП."));
         const task = queueProposalDraftMutation(root, current.draftKey, "cleanup", () => clearOwnedDraft(root, current.draftKey));
@@ -374,10 +387,15 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
             }
             return;
         }
+        if (storedDraftData.current === session.data) {
+            setDraftStatus("Черновик сохранён · карточка в базе не изменена");
+            return;
+        }
         let alive = true;
         setDraftStatus("Несохранённые изменения…");
-        const timer = setTimeout(() => { draftTimer.current = null; void queueDraft(session).then(() => { if (alive)
-            setDraftStatus("Черновик сохранён · карточка в базе не изменена"); }).catch((reason) => { if (alive)
+        const timer = setTimeout(() => { draftTimer.current = null; void queueDraft(session).then(() => { if (alive) {
+            storedDraftData.current = session.data;
+            setDraftStatus("Черновик сохранён · карточка в базе не изменена"); } }).catch((reason) => { if (alive)
             setDraftStatus(`Черновик не сохранён: ${message(reason)}`); }); }, 600);
         draftTimer.current = timer;
         return () => { alive = false; clearTimeout(timer); if (draftTimer.current === timer)
@@ -420,7 +438,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         if (!captured || captured.session === previous?.session) return;
         if (mounted.current && latest.current === current) taskCallbacks.current.onTaskLocalChange?.({ session: captured.session, data: structuredClone(captured.data), writeId: captured.writeId, ...(captured.recordId ? { recordId: captured.recordId } : {}) });
     }, [session]);
-    const install = (next: Session | null) => {
+    const install = (next: Session | null, restoredDraft = false) => {
         if (next) {
             assertProposalAnalysisProvenance(next.data);
             if (next.data.starterForm !== undefined) assertStarterForm(next.data.starterForm, next.data.template);
@@ -433,6 +451,8 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
                 if (!sameTaskDocumentOrigin(latest.current?.taskOrigin, previous.taskOrigin)) notifyTask(taskBridge.current.release(previous.taskOrigin!, fresh.root));
             }).catch(() => undefined);
         }
+        storedDraftData.current = next && restoredDraft ? next.data : null;
+        setLoadedAccess(editorSession);
         generation.current += 1; latest.current = next; pendingCommercialRef.current = null; setPendingCommercialEdit(null); setSession(next); setStep(next?.data.commercialDocument ? 2 : 0); setPreview(null); setAllowZero(false); setDraftStatus(""); setSavedStatus("");
     };
     const performTarget = async (target: Target, guard?: { check: () => Promise<void>; root: string }) => {
@@ -448,11 +468,13 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
                 const entry = taskBridge.current.get(origin);
                 if (!entry) throw new Error("Результат задачи ещё не поставлен в очередь редактора.");
                 let next: Session;
+                let restoredDraft = false;
                 if (entry.session.accepted) {
                     next = { id: entry.recordId, writeId: entry.writeId, data: structuredClone(entry.data), savedJson: entry.savedJson, local: entry.local, draftKey: entry.draftKey, persistedStatus: entry.persistedStatus, taskOrigin: origin };
                 } else {
                     const draftKey = entry.draftKey;
                     const draft = !entry.local ? checkedDraft(await readProposalDraft(draftKey), origin) : null;
+                    restoredDraft = Boolean(draft);
                     const savedRecord = draft?.savedRecordId ? proposals.find((record) => record.id === draft.savedRecordId) : undefined;
                     if (draft?.savedRecordId && (store.loading || store.error || !savedRecord || savedRecord.payload.familyId !== draft.data.familyId)) throw new Error("Не удалось проверить сохранённую карточку черновика задачи. Дождитесь загрузки списка КП; новая карточка вместо неё не создана.");
                     const value = structuredClone(draft?.data || entry.data), writeId = draft?.recordId || entry.writeId;
@@ -474,17 +496,17 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
                     ticket = taskBridge.current.queue(origin, "open", root);
                     notifyTask(taskBridge.current.get(origin));
                 }
-                install(next);
+                install(next, restoredDraft);
                 if (ticket) notifyTask(taskBridge.current.finish(ticket, { type: "accepted" }, root));
                 return;
             }
             if (access.editor && !target.local) await ownerRoot(guard?.root);
-            if (!latest.current && access.editor && !target.local) {
+            if ((!latest.current || latest.current.local || latest.current.draftKey !== "proposal:new") && access.editor && !target.local) {
                 const existing = checkedDraft(await readProposalDraft("proposal:new"));
                 await guard?.check();
                 if (existing) {
-                    install({ data: existing.data, writeId: existing.recordId, savedJson: "", local: false, draftKey: "proposal:new", persistedStatus: "draft" });
-                    replacePendingTarget(target);
+                    install({ data: existing.data, writeId: existing.recordId, savedJson: "", local: false, draftKey: "proposal:new", persistedStatus: "draft" }, true);
+                    replacePendingTarget({ ...target });
                     return;
                 }
             }
@@ -507,7 +529,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
             }
             const draft = checkedDraft(await readProposalDraft("proposal:new"));
             install({ data: draft?.data || createProposal(), writeId: draft?.recordId || crypto.randomUUID(), savedJson: "", local: false, draftKey: "proposal:new", persistedStatus: "draft",
-                chooseStarter: canChooseStarter(draft?.data) });
+                chooseStarter: canChooseStarter(draft?.data) }, Boolean(draft));
             if (draft)
                 setNotice("Восстановлен незавершённый черновик нового КП.");
             return;
@@ -515,7 +537,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         const record = target.record;
         await ownerRoot(guard?.root);
         const draft = access.editor && record.payload.status === "draft" ? checkedDraft(await readProposalDraft(`proposal:${record.id}`)) : null;
-        install({ id: record.id, writeId: record.id, data: structuredClone(draft?.data || record.payload), savedJson: snapshot(record.payload), local: false, draftKey: `proposal:${record.id}`, persistedStatus: record.payload.status });
+        install({ id: record.id, writeId: record.id, data: structuredClone(draft?.data || record.payload), savedJson: snapshot(record.payload), local: false, draftKey: `proposal:${record.id}`, persistedStatus: record.payload.status }, Boolean(draft));
         if (draft)
             setNotice("Открыта карточка с ранее сохранённым черновиком изменений.");
     };
@@ -527,7 +549,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         void run("Открываем…", async () => { await settleCurrentDraft(); await performTarget(target); });
     } };
     const requestArchive = (record: ArchivingProposal) => {
-        if (operation.current || !accessRef.current || record.archived) return;
+        if (operation.current || !ownsSession() || record.archived) return;
         const current = latest.current;
         if (current?.id === record.id && (commercialEditPending(current) || snapshot(current.data) !== current.savedJson)) {
             setError("Сначала сохраните изменения КП или вернитесь к списку без сохранения. Архивация не должна отбрасывать незавершённую правку.");
@@ -540,9 +562,9 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         if (!archiving || operation.current) return;
         const record = archiving;
         const done = await run("Переносим КП в архив…", async () => {
-            if (!accessRef.current) throw new Error("Для архивации КП требуется действующий режим редактора.");
+            if (!ownsSession()) throw new Error("Для архивации КП требуется действующий режим редактора.");
             await settleCurrentDraft();
-            if (!accessRef.current) throw new Error("Режим редактора недоступен. КП не перенесено в архив.");
+            if (!ownsSession()) throw new Error("Режим редактора недоступен. КП не перенесено в архив.");
             const current = latest.current;
             if (current?.id === record.id && (commercialEditPending(current) || snapshot(current.data) !== current.savedJson))
                 throw new Error("Сначала сохраните изменения КП или вернитесь к списку без сохранения.");
@@ -563,7 +585,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         setFailedHandoff(null);
         let target: Extract<Target, { kind: "seed" }> = { kind: "seed", data: structuredClone(incoming.data), handoffId: incoming.id, ...(incoming.taskOrigin ? { taskOrigin: incoming.taskOrigin } : {}) };
         const currentGeneration = generation.current;
-        const current = () => mounted.current && handoffContext.current.active && handoffContext.current.handoff === incoming && generation.current === currentGeneration;
+        const current = () => mounted.current && currentAccess.current === editorSession && handoffContext.current.active && handoffContext.current.handoff === incoming && generation.current === currentGeneration;
         if ((dirty || hasPendingCommercialEdit) && !target.taskOrigin) {
             // The seed is now held by the repeatable replacement dialog, not
             // lost with the sender's transient handoff prop.
@@ -631,7 +653,12 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     };
     useEffect(() => {
         if (!active || !handoff || seenHandoff.current === handoff.id || operation.current) return;
-        void receiveHandoff(handoff);
+        // Let StrictMode dispose the first mount before claiming the source.
+        // Once admitted, the normal workspace, generation and identity checks
+        // still apply to every asynchronous part of the transfer.
+        let cancelled = false;
+        void Promise.resolve().then(() => { if (!cancelled) return receiveHandoff(handoff); });
+        return () => { cancelled = true; };
     }, [handoff, busy, active]);
     useEffect(() => {
         if (!openRecordId) { seenRecord.current = undefined; return; }
@@ -671,7 +698,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     };
     const saveCurrent = async () => {
         const current = latest.current;
-        if (!current || current.local || !accessRef.current || current.persistedStatus !== "draft")
+        if (!current || current.local || !ownsSession() || current.persistedStatus !== "draft")
             throw new Error("Сохранение общей карточки сейчас недоступно.");
         assertProposalAnalysisProvenance(current.data);
         if (current.data.starterForm !== undefined) assertStarterForm(current.data.starterForm, current.data.template);
@@ -697,6 +724,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         }
         try {
         if (commercialEditPending(current)) throw new Error("Во время ожидания появились неприменённые правки. Карточка не записана; примените или отмените их.");
+        if (!ownsSession()) throw new Error("Сеанс редактора изменился. Сохранение остановлено.");
         const saved = await store.save(`${current.data.number} · ${current.data.title || "Черновик КП"}`, current.data, current.id || current.writeId);
         // A failed draft cleanup must not report the successful record write as lost.
         // Saving promotes attachment-staging paths to permanent attachments.
@@ -767,7 +795,9 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
             }
             await check();
             await performTarget(target, target.kind === "seed" && target.taskOrigin ? { root: target.taskOrigin.workspaceRoot, check } : undefined);
-            setPendingTarget(null);
+            // A copy may have found another editor's shared draft. Preserve
+            // the new replacement prompt until the user decides about it.
+            setPendingTarget((pending) => pending === requestedTarget ? null : pending);
         });
         if (!done && target.kind === "seed" && target.taskAttempt) {
             try { const fresh = await getWorkspaceInfo(); notifyTask(taskBridge.current.finish(target.taskAttempt, { type: "failed", message: "Замена документа не завершена; прежняя форма сохранена." }, fresh.root)); } catch { /* No fresh workspace: no receipt. */ }
@@ -984,6 +1014,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         </div>
       </div>
       {session.id && !session.local && access.editor && dirty && <p className="help-text">Для архивации сначала сохраните изменения КП или вернитесь к списку без сохранения. Черновик не будет удалён при архивации.</p>}
+      {detached && <p className="notice" role="status">Сеанс редактора изменился. КП осталось в этом окне без автосохранения. Откройте актуальную версию из списка или создайте копию.</p>}
       {!access.editor && !session.local && <p className="notice">Просмотр и экспорт доступны. Для изменения без записи в общую папку создайте локальную копию.</p>}
       {!access.editor && session.local && <p className="help-text">Данные находятся только в памяти окна. Новые вложения и общие шаблоны недоступны; экспорт использует уже прикреплённые файлы.</p>}
       {data!.source && <p className="help-text">Источник: {data!.source.tool === "calculator" ? "калькулятор" : "закупка"} · {data!.source.priceOrigin}{data!.source.wasUnsaved ? " · несохранённый снимок" : ""}. Себестоимость и внутренние заметки не переносились.</p>}

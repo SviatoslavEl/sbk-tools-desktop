@@ -12,6 +12,8 @@ permissions:
 jobs:
   quality-gate:
     runs-on: ubuntu-latest
+    outputs:
+      artifact_version: ${{ steps.version.outputs.artifact_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -36,7 +38,19 @@ jobs:
       - run: npm ci
       - run: pip install -r requirements-dev.lock
         working-directory: scanner-worker
-      - run: python scripts/check_versions.py
+      - name: Verify the version and release notes before packaging
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            python scripts/check_versions.py --tag="$GITHUB_REF_NAME"
+            echo "artifact_version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            python scripts/check_versions.py
+            version="$(node -p "require('./package.json').version")"
+            echo "artifact_version=$version-test.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          fi
       - run: python scripts/check_windows_installed_contract.py
       - run: python scripts/check_windows_manifest.py
       - run: python scripts/validate_intelligence_contract.py
@@ -44,7 +58,7 @@ jobs:
       - run: npm run build
       - run: python -m pytest -q
         working-directory: scanner-worker
-      - name: Verify safe extraction of the reusable installed worker
+      - name: Verify packaging, scanner and installer checks
         run: python -m pytest -q scripts/tests/test_extract_verified_installed_worker.py scripts/tests/test_installed_startup_contract.py scripts/tests/test_worker_package_data.py scripts/tests/test_benchmark_scanner.py scripts/tests/test_smoke_intelligence_extraction.py scripts/tests/test_finalize_macos_manual_bundle.py scripts/tests/test_check_versions.py
       - run: python -m ruff check .
         working-directory: scanner-worker
@@ -75,7 +89,7 @@ jobs:
   build:
     needs: quality-gate
     env:
-      ARTIFACT_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('3.0.4-test.{0}', github.run_number) }}
+      ARTIFACT_VERSION: ${{ needs.quality-gate.outputs.artifact_version }}
     strategy:
       fail-fast: false
       matrix:
@@ -101,19 +115,8 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
-      - name: Verify release tag and version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: python scripts/check_versions.py --tag='${{ github.ref_name }}'
       - run: python -m pip install -e scanner-worker Nuitka==2.8.10 ordered-set==4.1.0 zstandard==0.23.0
-      - name: Reuse verified unchanged Windows scanner worker
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/reuse_verified_windows_worker.ps1 -Target '${{ matrix.target }}'
       - name: Build scanner sidecar
-        if: runner.os != 'Windows'
         run: python scripts/build_scanner_worker.py --target ${{ matrix.target }}
       - name: Stage macOS OCR runtime
         if: runner.os == 'macOS'
@@ -125,39 +128,6 @@ jobs:
           dylibbundler -od -b -x src-tauri/runtime-resources/resources/ocr/darwin/bin/tesseract -d src-tauri/runtime-resources/resources/ocr/darwin/lib -p @executable_path/../lib
           cp "$(brew --prefix tesseract)/share/tessdata/eng.traineddata" src-tauri/runtime-resources/resources/ocr/darwin/tessdata/
           cp "$(brew --prefix tesseract-lang)/share/tessdata/rus.traineddata" src-tauri/runtime-resources/resources/ocr/darwin/tessdata/
-      - name: Stage Windows OCR runtime
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install tesseract --version=5.5.3.20260724 --no-progress -y
-          New-Item -ItemType Directory -Force src-tauri/runtime-resources/resources/ocr/windows/bin | Out-Null
-          New-Item -ItemType Directory -Force src-tauri/runtime-resources/resources/ocr/windows/tessdata | Out-Null
-          Copy-Item 'C:\Program Files\Tesseract-OCR\*.exe' src-tauri/runtime-resources/resources/ocr/windows/bin/
-          Copy-Item 'C:\Program Files\Tesseract-OCR\*.dll' src-tauri/runtime-resources/resources/ocr/windows/bin/
-          $eng = 'src-tauri/runtime-resources/resources/ocr/windows/tessdata/eng.traineddata'
-          $rus = 'src-tauri/runtime-resources/resources/ocr/windows/tessdata/rus.traineddata'
-          Invoke-WebRequest 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata' -OutFile $eng
-          Invoke-WebRequest 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/rus.traineddata' -OutFile $rus
-          $engHash = (Get-FileHash -Algorithm SHA256 $eng).Hash.ToLowerInvariant()
-          $rusHash = (Get-FileHash -Algorithm SHA256 $rus).Hash.ToLowerInvariant()
-          if ($engHash -ne '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2') { throw "English OCR model checksum mismatch: $engHash" }
-          if ($rusHash -ne 'e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225') { throw "Russian OCR model checksum mismatch: $rusHash" }
-      - name: Stage pinned WebView2 Fixed Runtime
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $version = '151.0.4129.107'
-          $cab = Join-Path $env:RUNNER_TEMP "Microsoft.WebView2.FixedVersionRuntime.$version.x64.cab"
-          $url = 'https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/ab25c23c-1b43-4759-826f-75267a2235d9/Microsoft.WebView2.FixedVersionRuntime.151.0.4129.107.x64.cab'
-          Invoke-WebRequest $url -OutFile $cab
-          $actual = (Get-FileHash -Algorithm SHA256 $cab).Hash.ToLowerInvariant()
-          $expected = 'f1e1c2c9b34c79ba4d88df77fb79a05441e1bd7481d6a985d76dd377cda45f33'
-          if ($actual -ne $expected) { throw "WebView2 Fixed Runtime checksum mismatch: $actual" }
-          New-Item -ItemType Directory -Force src-tauri/webview2-runtime | Out-Null
-          & expand.exe $cab -F:* src-tauri/webview2-runtime
-          if ($LASTEXITCODE -ne 0) { throw 'WebView2 Fixed Runtime extraction failed' }
-          $runtime = "src-tauri/webview2-runtime/Microsoft.WebView2.FixedVersionRuntime.$version.x64"
-          if (-not (Test-Path "$runtime/msedgewebview2.exe")) { throw 'WebView2 Fixed Runtime executable is missing' }
       - name: Stage pinned LibreOffice runtime
         run: python scripts/stage_libreoffice.py --target ${{ matrix.target }}
       - name: Detect Apple signing and notarization credentials
@@ -175,7 +145,7 @@ jobs:
           available=true
           for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
             if [[ -z "${!name}" ]]; then
-              echo "::warning::macOS release skipped because $name is not configured"
+              echo "::warning::Using ad-hoc signing for macOS because $name is not configured"
               available=false
             fi
           done
@@ -198,11 +168,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p scanner-worker/tests/output
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
-            WORKER="src-tauri/binaries/sbk-scanner-worker-${{ matrix.target }}.exe"
-          else
-            WORKER="src-tauri/binaries/sbk-scanner-worker-${{ matrix.target }}"
-          fi
+          WORKER="src-tauri/binaries/sbk-scanner-worker-${{ matrix.target }}"
           "$WORKER" info
           "$WORKER" extract --config scanner-worker/tests/fixtures/preview.json
           "$WORKER" extract --config scanner-worker/tests/fixtures/preview-docx.json
@@ -220,12 +186,13 @@ jobs:
       - name: Generate trusted runtime manifest
         shell: bash
         run: |
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
-            WORKER="src-tauri/binaries/sbk-scanner-worker-${{ matrix.target }}.exe"
-          else
-            WORKER="src-tauri/binaries/sbk-scanner-worker-${{ matrix.target }}"
-          fi
+          WORKER="src-tauri/binaries/sbk-scanner-worker-${{ matrix.target }}"
           python scripts/generate_runtime_manifest.py --root src-tauri/runtime-resources --worker "$WORKER"
+      - name: Test native Mac editor locks, file sync and recovery
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
       - name: Build macOS app for manual verification
         if: runner.os == 'macOS' && (!startsWith(github.ref, 'refs/tags/v') || steps.apple_credentials.outputs.available != 'true')
         shell: bash
@@ -236,10 +203,6 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: npm run tauri build -- ${{ matrix.args }}
-      - name: Build Windows application
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: npm run tauri build -- --target '${{ matrix.target }}' --no-bundle
       - name: Ad-hoc sign macOS app for manual verification
         if: runner.os == 'macOS' && (!startsWith(github.ref, 'refs/tags/v') || steps.apple_credentials.outputs.available != 'true')
         shell: bash
@@ -280,7 +243,7 @@ jobs:
             scanner-worker/tests/output/proposals-*/**/page-*.png
             scanner-worker/tests/output/intelligence-extraction-*/**
           if-no-files-found: ignore
-      - name: Sign, notarize and archive portable macOS app
+      - name: Sign, notarize and archive macOS app
         if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v') && steps.apple_credentials.outputs.available == 'true'
         shell: bash
         env:
@@ -339,7 +302,7 @@ jobs:
           ZIP="release-artifacts/SBK-Tools-${ARTIFACT_VERSION}-${{ matrix.target }}-unsigned.app.zip"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
           shasum -a 256 "$ZIP" > "$ZIP.sha256"
-      - name: Upload portable macOS app
+      - name: Upload macOS app
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -347,146 +310,6 @@ jobs:
           path: |
             release-artifacts/*.zip
             release-artifacts/*.sha256
-      - name: Build one-file Windows portable launcher
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $version = $env:ARTIFACT_VERSION.TrimStart('v')
-          ./scripts/package_windows_portable.ps1 -Target '${{ matrix.target }}' -Version $version
-      - name: Test the final one-file Windows executable and crash recovery
-        id: windows_portable_smoke
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $source = Resolve-Path 'release-artifacts/ScanDocument.exe'
-          $isolated = Join-Path $env:RUNNER_TEMP 'sbk-onefile-smoke'
-          New-Item -ItemType Directory -Force $isolated | Out-Null
-          $portable = Join-Path $isolated 'ScanDocument.exe'
-          Copy-Item $source $portable
-
-          $env:SBK_ONEFILE_SELF_TEST_ROOT = (Resolve-Path '.').Path
-          $selfTest = Start-Process -FilePath $portable -ArgumentList '--self-test' -Wait -PassThru
-          Remove-Item Env:SBK_ONEFILE_SELF_TEST_ROOT
-          if ($selfTest.ExitCode -ne 0) { throw "Final EXE self-test failed: $($selfTest.ExitCode)" }
-          $selfTestRuntime = Get-ChildItem $env:TEMP -Directory -Filter "SBKTools-runtime-$($selfTest.Id)-*" -ErrorAction SilentlyContinue
-          if ($selfTestRuntime) { throw 'Final EXE left temporary components after a normal self-test exit' }
-          if ((Get-ChildItem $isolated -Force).Count -ne 1) { throw 'Final EXE created required adjacent files' }
-
-          $startedAt = Get-Date
-          $readyToken = [guid]::NewGuid().ToString()
-          $readyMarker = Join-Path $env:TEMP "SBKTools-ready-$readyToken.marker"
-          $errorMarker = Join-Path $env:TEMP "SBKTools-ready-$readyToken.error"
-          Remove-Item $readyMarker, $errorMarker -Force -ErrorAction SilentlyContinue
-          $env:SBK_ONEFILE_GUI_READY_TOKEN = $readyToken
-          $launcher = Start-Process -FilePath $portable -PassThru
-          Remove-Item Env:SBK_ONEFILE_GUI_READY_TOKEN
-          $windowReady = $false
-          $runtime = $null
-          $deadline = (Get-Date).AddSeconds(240)
-          while ((Get-Date) -lt $deadline) {
-            if (Test-Path $errorMarker) {
-              $launchError = Get-Content -Raw $errorMarker
-              Stop-Process -Id $launcher.Id -Force -ErrorAction SilentlyContinue
-              Remove-Item $readyMarker, $errorMarker -Force -ErrorAction SilentlyContinue
-              throw "Final EXE launch error: $launchError"
-            }
-            $launcher.Refresh()
-            if ($launcher.HasExited) {
-              Remove-Item $readyMarker, $errorMarker -Force -ErrorAction SilentlyContinue
-              throw "Final EXE exited before opening the application: $($launcher.ExitCode)"
-            }
-            if (-not $runtime) {
-              $runtime = Get-ChildItem $env:TEMP -Directory -Filter "SBKTools-runtime-$($launcher.Id)-*" -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTime -Descending |
-                Select-Object -First 1
-            }
-            if ((Test-Path $readyMarker) -and $runtime) {
-              # The marker is written by the inner Tauri process only after its
-              # main window exists and reports visible. Hosted Windows runners
-              # may redact the process ExecutablePath, so CIM is diagnostic only.
-              Write-Host "GUI ready marker received: launcher=$($launcher.Id), runtime=$($runtime.FullName)"
-              $windowReady = $true
-              break
-            }
-            Start-Sleep -Milliseconds 500
-          }
-          if (-not $windowReady) {
-            Write-Host "GUI readiness marker exists: $(Test-Path $readyMarker)"
-            Write-Host "Runtime: $($runtime.FullName)"
-            Get-CimInstance Win32_Process | Where-Object {
-              $_.ExecutablePath -and $runtime -and $_.ExecutablePath.StartsWith($runtime.FullName, [System.StringComparison]::OrdinalIgnoreCase)
-            } | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath | Format-Table -AutoSize
-            Stop-Process -Id $launcher.Id -Force -ErrorAction SilentlyContinue
-            Remove-Item $readyMarker, $errorMarker -Force -ErrorAction SilentlyContinue
-            throw 'Final EXE did not open its application window'
-          }
-          Remove-Item $readyMarker, $errorMarker -Force -ErrorAction SilentlyContinue
-
-          $crashedPid = $launcher.Id
-          Stop-Process -Id $crashedPid -Force
-          Start-Sleep -Seconds 2
-          $leakedChildren = Get-CimInstance Win32_Process | Where-Object {
-            $_.ExecutablePath -like "$env:TEMP\SBKTools-runtime-$crashedPid-*"
-          }
-          if ($leakedChildren) { throw "Background process remains after launcher crash: $($leakedChildren.Name -join ', ')" }
-          $recovery = Start-Process -FilePath $portable -ArgumentList '--self-test' -Wait -PassThru
-          if ($recovery.ExitCode -ne 0) { throw "Final EXE recovery self-test failed: $($recovery.ExitCode)" }
-          $recoveryRuntime = Get-ChildItem $env:TEMP -Directory -Filter "SBKTools-runtime-$($recovery.Id)-*" -ErrorAction SilentlyContinue
-          if ($recoveryRuntime) { throw 'Final EXE left temporary components after recovery self-test' }
-          $stale = Get-ChildItem $env:TEMP -Directory -Filter "SBKTools-runtime-$crashedPid-*" -ErrorAction SilentlyContinue
-          if ($stale) { throw 'Final EXE left its crashed runtime after the next start' }
-          if ((Get-ChildItem $isolated -Force).Count -ne 1) { throw 'Portable folder contains files other than ScanDocument.exe' }
-      - name: Sign and verify Windows release launcher when certificate is configured
-        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          $launcher = Get-ChildItem release-artifacts -Filter '*.exe' | Select-Object -First 1
-          if (-not $env:WINDOWS_CERTIFICATE -or -not $env:WINDOWS_CERTIFICATE_PASSWORD) {
-            Write-Warning 'Authenticode signing skipped because WINDOWS_CERTIFICATE secrets are not configured'
-            $hash = (Get-FileHash -Algorithm SHA256 $launcher.FullName).Hash.ToLowerInvariant()
-            Set-Content -Encoding ASCII -Path "$($launcher.FullName).sha256" -Value "$hash  $($launcher.Name)"
-            exit 0
-          }
-          $certificate = Join-Path $env:RUNNER_TEMP 'windows-signing.pfx'
-          [IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $signtool = Get-ChildItem $kits -Filter signtool.exe -File -Recurse |
-            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (-not $signtool) { throw 'Windows SDK signtool.exe not found' }
-          & $signtool.FullName sign /fd SHA256 /f $certificate /p $env:WINDOWS_CERTIFICATE_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $launcher.FullName
-          if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed' }
-          & $signtool.FullName verify /pa /v $launcher.FullName
-          if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed' }
-          $hash = (Get-FileHash -Algorithm SHA256 $launcher.FullName).Hash.ToLowerInvariant()
-          Set-Content -Encoding ASCII -Path "$($launcher.FullName).sha256" -Value "$hash  $($launcher.Name)"
-      - name: Upload portable Windows artifact
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: SBK-Tools-Windows-x64-Portable
-          path: |
-            release-artifacts/*.exe
-            release-artifacts/*.sha256
-      - name: Attach portable Windows launcher to release
-        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v') && steps.windows_portable_smoke.outcome == 'success'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release view '${{ github.ref_name }}' 2>$null | Out-Null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create '${{ github.ref_name }}' --draft --title 'СБК Инструменты ${{ github.ref_name }}' --notes 'Portable Windows x64 release. macOS release requires configured Apple Developer ID and notarization credentials.'
-          }
-          gh release upload '${{ github.ref_name }}' release-artifacts/*.exe release-artifacts/*.sha256 --clobber
-      - name: Fail release when portable Windows smoke test fails
-        if: runner.os == 'Windows' && steps.windows_portable_smoke.outcome == 'failure'
-        shell: pwsh
-        run: throw 'Portable Windows artifact was preserved for diagnosis, but the release remains blocked by its smoke test.'
 
   build-installed-windows:
     name: Windows x64 installed fast start
@@ -494,7 +317,7 @@ jobs:
     runs-on: windows-latest
     env:
       TARGET: x86_64-pc-windows-msvc
-      ARTIFACT_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('3.0.4-test.{0}', github.run_number) }}
+      ARTIFACT_VERSION: ${{ needs.quality-gate.outputs.artifact_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -515,15 +338,8 @@ jobs:
             windows-launcher
             windows-installer-helper
       - run: npm ci
-      - name: Verify release tag, versions and independent packaging contract
-        shell: pwsh
-        run: |
-          if ('${{ github.ref }}'.StartsWith('refs/tags/v')) {
-            python scripts/check_versions.py --tag='${{ github.ref_name }}'
-          } else {
-            python scripts/check_versions.py
-          }
-          python scripts/check_windows_installed_contract.py
+      - name: Verify installed packaging contract
+        run: python scripts/check_windows_installed_contract.py
       - name: Run native Windows regression tests before scanner compilation
         shell: pwsh
         run: |
@@ -556,11 +372,9 @@ jobs:
             }
           }
       - run: python -m pip install -e scanner-worker Nuitka==2.8.10 ordered-set==4.1.0 zstandard==0.23.0
-      - name: Reuse verified unchanged Windows scanner worker
+      - name: Build Windows scanner sidecar from this checkout
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/reuse_verified_windows_worker.ps1 -Target $env:TARGET
+        run: python scripts/build_scanner_worker.py --target $env:TARGET
       - name: Stage Windows OCR runtime
         shell: pwsh
         run: |
@@ -996,7 +810,7 @@ jobs:
 
   draft-release:
     name: Prepare GitHub release draft
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [build, build-installed-windows]
     runs-on: ubuntu-latest
     env:
@@ -1022,11 +836,8 @@ jobs:
           popd
           if ! gh release view "$RELEASE_TAG" --json isDraft > "$RUNNER_TEMP/release-status.json"; then
             notes="docs/releases/$RELEASE_TAG.md"
-            if [[ -f "$notes" ]]; then
-              gh release create "$RELEASE_TAG" --verify-tag --draft --title "СБК Инструменты $RELEASE_TAG" --notes-file "$notes"
-            else
-              gh release create "$RELEASE_TAG" --verify-tag --draft --title "СБК Инструменты $RELEASE_TAG" --generate-notes
-            fi
+            test -s "$notes"
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "СБК Инструменты $RELEASE_TAG" --notes-file "$notes"
           else
             jq -e '.isDraft == true' "$RUNNER_TEMP/release-status.json" > /dev/null
           fi

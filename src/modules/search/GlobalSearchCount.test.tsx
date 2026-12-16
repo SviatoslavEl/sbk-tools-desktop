@@ -2,25 +2,57 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GlobalSearch } from "./GlobalSearch";
-import type { SearchEntry } from "./index";
+import { recordEntry, type SearchEntry } from "./index";
+import { parseRegistryRequest } from "./registryQuery";
 
 // Render the real status text without opening a modal, reading a workspace or
 // running async effects. Only the loaded index state is supplied by this test.
-const state = vi.hoisted(() => ({ count: 0, cursor: 0 }));
+const state = vi.hoisted(() => ({ count: 0, cursor: 0, entries: undefined as SearchEntry[] | undefined }));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
   useState: (initial: unknown) => {
     const slot = state.cursor++;
-    if (slot === 3) return [Array.from({ length: state.count }, (_, index): SearchEntry => ({ id: `qa-${index}`, title: `Карточка QA ${index}`, tool: "contracts", archived: false, fields: [], updatedAt: "" })), vi.fn()];
+    if (slot === 3) return [state.entries ?? Array.from({ length: state.count }, (_, index): SearchEntry => ({ id: `qa-${index}`, title: `Карточка QA ${index}`, tool: "contracts", archived: false, fields: [], updatedAt: "" })), vi.fn()];
     if (slot === 5) return [false, vi.fn()];
     return [initial, vi.fn()];
   },
 }));
 vi.mock("../../components/Dialog", () => ({ Dialog: ({ children }: { children: ReactNode }) => children }));
 vi.mock("../../lib/networkDiagnostics", () => ({ useNetworkAccess: () => ({ phase: "connected" }), networkAccessIsPaused: () => false }));
-vi.mock("./index", () => ({ loadSearchIndex: vi.fn(), searchEntries: () => [], searchLabels: { contracts: "Договоры" } }));
+vi.mock("../../lib/storage", () => ({ listRecords: vi.fn(), readDraft: vi.fn() }));
 
-beforeEach(() => { state.cursor = 0; state.count = 0; });
+beforeEach(() => { state.cursor = 0; state.count = 0; state.entries = undefined; });
+
+describe("chat registry dialog", () => {
+  it("prefills the registry and offers an explicit draft action only for shareable hits", () => {
+    state.entries = ["Иванов", "Петров", "Сидоров"].map((title, i) => recordEntry({
+      id: String(i), title, createdAt: "", updatedAt: "", archived: false,
+      payload: { disclosureAllowed: i !== 1, notes: "Служебное поле", skills: ["CISA"],
+        documents: [{ category: "certificate", name: "CISA", unlimited: i !== 2, expiresDate: "2019-01-01" }] },
+    }, "staff"));
+    const insert = vi.fn();
+    const html = renderToStaticMarkup(<GlobalSearch onClose={vi.fn()} onNavigate={vi.fn()} onUseExcerpt={insert}
+      initialRequest={parseRegistryRequest("У кого есть действующий сертификат CISA?")} />);
+    expect(html).toContain('value="CISA"');
+    expect(html).toContain('value="staff" selected');
+    expect(html).toContain('value="active-certificate" selected');
+    expect(html).toContain("Найдено: 2.");
+    expect(html).toContain("Вставить в чат фрагмент «Иванов»");
+    expect(html).toContain("Петров");
+    expect(html).toContain("Есть ограничения на раскрытие");
+    expect(html).not.toContain("Вставить в чат фрагмент «Петров»");
+    expect(html).not.toContain("Сидоров");
+    expect(html).not.toContain("Служебное поле");
+    expect(insert).not.toHaveBeenCalled();
+  });
+
+  it("explains incomplete INN rather than treating it as a valid empty result", () => {
+    const html = renderToStaticMarkup(<GlobalSearch onClose={vi.fn()} onNavigate={vi.fn()}
+      initialRequest={parseRegistryRequest("Найди контрагента по ИНН 770")} />);
+    expect(html).toContain("Введите 10 или 12 цифр ИНН.");
+    expect(html).not.toContain("Совпадений нет");
+  });
+});
 
 describe("global search index count wording", () => {
   it.each([

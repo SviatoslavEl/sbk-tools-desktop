@@ -1,3 +1,4 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
 import { DrawerBackdrop } from "../../components/DrawerBackdrop";
@@ -6,9 +7,9 @@ import { useViewState } from "../../hooks/useViewState";
 import type { IntelligenceHandoff } from "../intelligence/workbenchTypes";
 import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { chooseSavePath, exportText } from "../../lib/files";
-import { writeTextFile, writeXlsx, type StoredRecord } from "../../lib/storage";
+import { writeXlsx, type StoredRecord } from "../../lib/storage";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
-import type { CalculatorData } from "../calculator/types";
+import { vatRates, type CalculatorData, type VatRate } from "../calculator/types";
 import type { ContractData } from "../contracts/types";
 import type { StaffData } from "../staff/types";
 import { RegistryCellText, RegistryScrollHint } from "../contracts/RegistryOverviewCells";
@@ -16,6 +17,7 @@ import {
   buildRebidSteps,
   complianceSummary,
   markSignificantChange,
+  procurementNmcIssue,
   procurementWarnings,
   suggestedExperience,
   suggestedTeam,
@@ -25,7 +27,6 @@ import {
   anonymousCalculationBody,
   documentHtml,
   experienceReferenceBody,
-  html,
   money,
   nmcLabel,
   safeBase,
@@ -53,12 +54,16 @@ import "./procurement.css";
 import { snapshotDifferences, snapshotFieldLabels, snapshotValue } from "./snapshotComparison";
 import type { ProposalData } from "../proposals/types";
 import { ProcurementProposalSource } from "../proposals/ProcurementProposalSource";
+import { RebidProposalExport } from "../proposals/RebidProposalExport";
+import { RebidWorkbookDialog } from "./RebidWorkbookDialog";
+import { SubmissionCheckDialog } from "./SubmissionCheckDialog";
+import { attachCapturedSubmission, wasSubmissionCaptured, type SubmissionCapture } from "./submissionCapture";
 
 type RequiredProcurementField = "name" | "customer" | "subject";
 
 function blocksProcurementSave(item: ProcurementData, warning: string) {
   return warning.startsWith("Не заполнены") ||
-    (warning.startsWith("НМЦ") && !(item.status === "Черновик" && item.nmc === 0)) ||
+    warning === procurementNmcIssue(item, item.status === "Черновик") ||
     warning.startsWith("Срок вопросов") ||
     warning.startsWith("Ставка НДС") ||
     warning.startsWith("Некорректно") ||
@@ -225,7 +230,7 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
                     </td>
                     <td><RegistryCellText text={item.customer} /></td>
                     {tableDetails && <td className="wide-cell"><RegistryCellText text={item.subject} /></td>}
-                    <td><span className="registry-money">{nmcLabel(item.nmc)}</span></td>
+                    <td><span className="registry-money">{nmcLabel(item.nmc, item.nmcNotRequired === true)}</span></td>
                     {tableDetails && <td><RegistryCellText text={item.platform || "—"} /></td>}
                     <td>
                       <span
@@ -296,6 +301,7 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
             const saved = await store.save(item.name, item, id);
             setIntelligenceSeed(null);
             setEditing(saved);
+            return saved.payload;
           }}
         />
       )}
@@ -325,7 +331,7 @@ export function ProcurementEditor({
 }: {
   record?: StoredRecord<ProcurementData>;
   initialValue?: ProcurementData;
-  onSave: (item: ProcurementData, id?: string) => Promise<void>;
+  onSave: (item: ProcurementData, id?: string) => Promise<ProcurementData | void>;
   onClose: () => void;
   readOnly?: boolean;
 }) {
@@ -357,9 +363,14 @@ export function ProcurementEditor({
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const [savedMessage, setSavedMessage] = useState("");
-  const [cost, setCost] = useState(
-    () => Number(item.calculations[0]?.snapshot.cost) || 0,
-  );
+  const [cost, setCost] = useState("");
+  const [rebidVat, setRebidVat] = useState<VatRate | "">(() => {
+    const rate = item.participationScenarios.find((entry) => entry.selected)?.vatRate ?? item.calculations[0]?.snapshot.priceVatRate;
+    return vatRates.includes(rate as VatRate) ? rate as VatRate : "";
+  });
+  const [rebidOffersOpen, setRebidOffersOpen] = useState(false);
+  const [rebidWorkbookOpen, setRebidWorkbookOpen] = useState(false);
+  const [submissionCheckOpen, setSubmissionCheckOpen] = useState(false);
   const [stepCount, setStepCount] = useState(6);
   const [reduction, setReduction] = useState(1);
   const [rebidPreset, setRebidPreset] = useState<RebidPreset>("comfort");
@@ -374,11 +385,7 @@ export function ProcurementEditor({
     ...Object.values(requiredErrors).filter(Boolean),
     ...warnings.filter((warning) => blocksProcurementSave(item, warning) && !warning.startsWith("Не заполнены")),
   ];
-  const recommendations = warnings.filter((warning) => !blocksProcurementSave(item, warning)).map((warning) =>
-    warning.startsWith("НМЦ не указана.")
-      ? "НМЦ не указана. Для решения об участии и расчётов нужна цена; в черновике её можно заполнить позже."
-      : warning,
-  );
+  const recommendations = warnings.filter((warning) => !blocksProcurementSave(item, warning));
   useEffect(() => {
     if (!focusRequest || readOnlyRef.current || saveInFlight.current) return;
     const target = focusField.current ? requiredFieldRefs.current[focusField.current] : validationSummaryRef.current;
@@ -389,13 +396,16 @@ export function ProcurementEditor({
   const { requestClose: checkClose, confirmation: discardConfirmation } = useUnsavedChanges(dirty, protectedClose);
   const requestClose = () => { if (!saveInFlight.current) checkClose(); };
   const compliance = complianceSummary(item.requirements);
-  const steps = useMemo(() => {
+  const rebid = useMemo(() => {
     try {
-      return buildRebidSteps(item.nmc, cost, stepCount, reduction, rebidPreset);
-    } catch {
-      return [];
+      if (item.nmcNotRequired === true && item.nmc === 0) throw new Error("Для переторжки нужна НМЦ, от которой считаются шаги снижения.");
+      if (cost.trim() === "" || rebidVat === "") throw new Error("Укажите затраты без НДС и ставку НДС предложения.");
+      return { steps: buildRebidSteps(item.nmc, Number(cost), stepCount, reduction, rebidPreset, rebidVat), error: "" };
+    } catch (reason) {
+      return { steps: [], error: reason instanceof Error ? reason.message : String(reason) };
     }
-  }, [item.nmc, cost, stepCount, reduction, rebidPreset]);
+  }, [item.nmc, item.nmcNotRequired, cost, stepCount, reduction, rebidPreset, rebidVat]);
+  const { steps } = rebid;
   const update = <K extends keyof ProcurementData>(
     key: K,
     value: ProcurementData[K],
@@ -416,17 +426,39 @@ export function ProcurementEditor({
       setFocusRequest((current) => current + 1);
       return;
     }
+    try {
+      await persist(item);
+    } catch (reason) {
+      setError(`Закупка не сохранена. Введённые данные остаются в карточке. ${reason instanceof Error ? reason.message : String(reason)}`);
+    }
+  };
+  const persist = async (next: ProcurementData) => {
+    if (readOnlyRef.current || saveInFlight.current) throw new Error("Сохранение пока недоступно. Проверьте режим редактора.");
     saveInFlight.current = true;
     setSaving(true);
     setSavedMessage("");
     try {
-      await onSave(normalizeProcurement({ ...item }), record?.id);
-      setSavedSnapshot(JSON.stringify(item));
+      const saved = await onSave(normalizeProcurement({ ...next }), record?.id);
+      const current = saved ? normalizeProcurement({ ...saved }) : next;
+      setItem(current);
+      setSavedSnapshot(JSON.stringify(current));
       setError("");
       setSavedMessage("Закупка сохранена в рабочей папке.");
-    } catch (reason) {
-      setError(`Закупка не сохранена. Введённые данные остаются в карточке. ${reason instanceof Error ? reason.message : String(reason)}`);
     } finally { saveInFlight.current = false; setSaving(false); }
+  };
+  const saveCapturedSubmission = async (capture: SubmissionCapture) => {
+    if (readOnlyRef.current || saveInFlight.current) throw new Error("Сохранение пока недоступно. Проверьте режим редактора.");
+    const next = wasSubmissionCaptured(item, capture.sentDate, capture.selected) ? item : attachCapturedSubmission(item, capture);
+    if (blockingWarnings.length) {
+      setItem(next);
+      throw new Error("Исправьте ошибки карточки закупки и сохраните её. Копии КП и ТП уже добавлены в черновик.");
+    }
+    try {
+      await persist(next);
+    } catch (reason) {
+      setItem(next);
+      throw reason;
+    }
   };
   const addLink = (
     key: "calculations" | "experience" | "team",
@@ -493,6 +525,7 @@ export function ProcurementEditor({
       });
   };
   const exportRebid = async () => {
+    if (!steps.length) return;
     const path = await chooseSavePath(
       "Таблица переторжки",
       `${safeBase(item.name)}-переторжка.xlsx`,
@@ -502,37 +535,17 @@ export function ProcurementEditor({
     await writeXlsx(path, {
       sheetName: "Переторжка",
       rows: [
-        ["Шаг", "Цена", "Снижение", "Прибыль", "Маржа, %", "Запас", "Убыток"],
+        ["Шаг", "Цена с НДС", "Снижение от НМЦ", "Прибыль без НДС", "Маржа, %", "Убыток"],
         ...steps.map((step) => [
           String(step.number),
           String(step.price),
           String(step.reduction),
           String(step.profit),
           step.margin.toFixed(2),
-          String(step.headroom),
           step.loss ? "Да" : "Нет",
         ]),
       ],
     });
-  };
-  const exportOffers = async () => {
-    const chosen = await chooseSavePath(
-      "Коммерческие предложения",
-      `${safeBase(item.name)}-КП-шаг-1.html`,
-      ["html"],
-    );
-    if (!chosen) return;
-    const directory = chosen.replace(/[\\/][^\\/]+$/, "");
-    const separator = chosen.includes("\\") ? "\\" : "/";
-    for (const step of steps)
-      await writeTextFile(
-        `${directory}${separator}${safeBase(item.name)}-КП-шаг-${step.number}.html`,
-        documentHtml(
-          item,
-          `Коммерческое предложение — шаг ${step.number}`,
-          `<h2>Цена предложения: ${html(money(step.price))}</h2><p>Снижение от НМЦ: ${html(money(step.reduction))}</p><p>Срок действия и условия поставки уточняются в закупочной документации.</p>${step.loss ? '<p class="warn"><b>Внутреннее предупреждение: цена ниже себестоимости.</b></p>' : ""}`,
-        ),
-      );
   };
   return (<>
     <DrawerBackdrop onClose={requestClose}>
@@ -580,7 +593,10 @@ export function ProcurementEditor({
             <ul>{recommendations.map((warning) => <li key={warning}>{warning}</li>)}</ul>
           </div>
         )}
-        <fieldset className="procurement-fields" disabled={saving || (readOnly && tab !== "exports" && tab !== "s2:documents")}>
+        {tab === "s2:application" && <div className="button-row">
+          <button className="primary" type="button" disabled={saving} onClick={() => setSubmissionCheckOpen(true)}>Проверить файлы к отправке</button>
+        </div>}
+        <fieldset className="procurement-fields" disabled={saving || (readOnly && !["exports", "s2:documents", "s2:revision-comparison", "s2:contract-comparison", "s2:participation-coverage"].includes(tab))}>
         {tab === "main" && (
           <>
             <h3>Карточка</h3>
@@ -627,15 +643,19 @@ export function ProcurementEditor({
               </label>
               <label>
                 НМЦ
-                <input
-                  type="number"
+                <GroupedNumberInput
                   min="0"
                   value={item.nmc === 0 ? "" : item.nmc}
-                  placeholder="Не указана"
-                  onChange={(event) =>
-                    update("nmc", Number(event.target.value))
+                  placeholder={item.nmcNotRequired === true ? "Без НМЦ" : "Не указана"}
+                  onValueChange={(numberText) =>
+                    update("nmc", Number(numberText))
                   }
                 />
+              </label>
+              <label className="checkbox-row">
+                <input type="checkbox" checked={item.nmcNotRequired === true}
+                  onChange={(event) => update("nmcNotRequired", event.target.checked)} />
+                Заказчик не установил НМЦ
               </label>
               <label>
                 Статус
@@ -924,19 +944,18 @@ export function ProcurementEditor({
                   </label>
                   <label>
                     Доля работ, %
-                    <input
-                      type="number"
+                    <GroupedNumberInput
                       min="0"
                       max="100"
                       value={partner.workShare}
-                      onChange={(event) =>
+                      onValueChange={(numberText) =>
                         update(
                           "partners",
                           item.partners.map((entry) =>
                             entry.id === partner.id
                               ? {
                                   ...entry,
-                                  workShare: Number(event.target.value),
+                                  workShare: Number(numberText),
                                 }
                               : entry,
                           ),
@@ -1061,35 +1080,39 @@ export function ProcurementEditor({
         {tab === "rebid" && (
           <>
             <h3>Мастер переторжки</h3>
+            <p className="help-text">Настройки мастера действуют до закрытия карточки. {readOnly
+              ? "Рассчитать и выгрузить шаги можно в режиме редактора."
+              : "Чтобы сохранить шаги в Excel, нажмите «Экспорт таблицы». Таблица содержит внутренние расчёты."}</p>
             <div className="form-grid">
               <label>
-                Себестоимость
-                <input
-                  type="number"
-                  min="0"
-                  value={cost}
-                  onChange={(event) => setCost(Number(event.target.value))}
-                />
+                Затраты без НДС
+                <GroupedNumberInput min="0" step="0.01" value={cost}
+                  onValueChange={(numberText) => setCost(numberText)} />
+              </label>
+              <label>
+                НДС в цене предложения
+                <select value={rebidVat} onChange={(event) => setRebidVat(event.target.value === "" ? "" : Number(event.target.value) as VatRate)}>
+                  <option value="">Выберите ставку</option>
+                  {vatRates.map((rate) => <option key={rate} value={rate}>{rate === 0 ? "Без НДС" : `${rate}%`}</option>)}
+                </select>
               </label>
               <label>
                 Шагов
-                <input
-                  type="number"
+                <GroupedNumberInput
                   min="1"
                   max="20"
                   value={stepCount}
-                  onChange={(event) => setStepCount(Number(event.target.value))}
+                  onValueChange={(numberText) => setStepCount(Number(numberText))}
                 />
               </label>
               <label>
                 Снижение на шаг, %
-                <input
-                  type="number"
+                <GroupedNumberInput
                   min="0.01"
                   max="50"
                   step="0.1"
                   value={reduction}
-                  onChange={(event) => setReduction(Number(event.target.value))}
+                  onValueChange={(numberText) => setReduction(Number(numberText))}
                 />
               </label>
               <label>
@@ -1122,18 +1145,26 @@ export function ProcurementEditor({
               <button
                 className="secondary"
                 type="button"
-                onClick={() => void exportRebid()}
+                disabled={!steps.length}
+                onClick={() => void exportRebid().catch((reason) => setError(String(reason)))}
               >
                 Экспорт таблицы
               </button>
               <button
                 className="secondary"
                 type="button"
-                onClick={() => void exportOffers()}
+                disabled={!steps.length}
+                onClick={() => setRebidOffersOpen(true)}
               >
                 КП для каждого шага
               </button>
+              <button className="secondary" type="button" disabled={!steps.length} onClick={() => setRebidWorkbookOpen(true)}>
+                КП в форме заказчика
+              </button>
             </div>
+            <p className="help-text">НМЦ и цены шагов включают НДС. Прибыль и маржа рассчитаны от цены без НДС при указанных фиксированных затратах.</p>
+            {rebid.error && <p className="notice warning" role="status">{rebid.error}</p>}
+            {!!steps.length && steps.length < stepCount && <p className="help-text">Доступно шагов: {steps.length} из {stepCount}. Расчёт учитывает нижнюю границу стратегии и округление до копеек.</p>}
             {steps.some((step) => step.loss) && (
               <div className="notice error">
                 <strong>Есть убыточные шаги.</strong>
@@ -1145,11 +1176,10 @@ export function ProcurementEditor({
                 <thead>
                   <tr>
                     <th>Шаг</th>
-                    <th>Цена</th>
-                    <th>Снижение</th>
+                    <th>Цена с НДС</th>
+                    <th>Снижение от НМЦ</th>
                     <th>Прибыль</th>
                     <th>Маржа</th>
-                    <th>Запас</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1159,11 +1189,10 @@ export function ProcurementEditor({
                       className={step.loss ? "loss-row" : ""}
                     >
                       <td>{step.number}</td>
-                      <td>{money(step.price)}</td>
-                      <td>{money(step.reduction)}</td>
-                      <td>{money(step.profit)}</td>
+                      <td>{money(step.price, 2)}</td>
+                      <td>{money(step.reduction, 2)}</td>
+                      <td>{money(step.profit, 2)}</td>
                       <td>{step.margin.toFixed(1)}%</td>
-                      <td>{money(step.headroom)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1172,35 +1201,33 @@ export function ProcurementEditor({
             <h3>История раундов</h3>
             {item.priceHistory.map((round) => (
               <div className="checklist-row price-row" key={round.id}>
-                <input
-                  type="number"
+                <GroupedNumberInput
                   aria-label="Наша цена"
                   placeholder="Наша цена"
                   value={round.ourPrice}
-                  onChange={(event) =>
+                  onValueChange={(numberText) =>
                     update(
                       "priceHistory",
                       item.priceHistory.map((entry) =>
                         entry.id === round.id
-                          ? { ...entry, ourPrice: Number(event.target.value) }
+                          ? { ...entry, ourPrice: Number(numberText) }
                           : entry,
                       ),
                     )
                   }
                 />
-                <input
-                  type="number"
+                <GroupedNumberInput
                   aria-label="Цена конкурента"
                   placeholder="Конкурент"
                   value={round.competitorPrice}
-                  onChange={(event) =>
+                  onValueChange={(numberText) =>
                     update(
                       "priceHistory",
                       item.priceHistory.map((entry) =>
                         entry.id === round.id
                           ? {
                               ...entry,
-                              competitorPrice: Number(event.target.value),
+                              competitorPrice: Number(numberText),
                             }
                           : entry,
                       ),
@@ -1311,14 +1338,16 @@ export function ProcurementEditor({
               <button
                 className="secondary"
                 type="button"
-                onClick={() => void exportRebid()}
+                disabled={!steps.length}
+                onClick={() => void exportRebid().catch((reason) => setError(String(reason)))}
               >
                 Согласование цены XLSX
               </button>
               <button
                 className="secondary"
                 type="button"
-                onClick={() => void exportOffers()}
+                disabled={!steps.length}
+                onClick={() => setRebidOffersOpen(true)}
               >
                 Пакет КП по шагам
               </button>
@@ -1359,6 +1388,7 @@ export function ProcurementEditor({
             readOnly={readOnly}
             item={item}
             procurementId={record?.id}
+            onNavigate={setTab}
             onChange={(next) => { if (!readOnlyRef.current && !saveInFlight.current) { setItem(next); setSavedMessage(""); } }}
           />
         </div>
@@ -1379,6 +1409,11 @@ export function ProcurementEditor({
       </footer>
     </aside>
     </DrawerBackdrop>
+    {rebidOffersOpen && rebidVat !== "" && <RebidProposalExport item={item} steps={steps} vatRate={rebidVat} onClose={() => setRebidOffersOpen(false)} />}
+    {rebidWorkbookOpen && rebidVat !== "" && <RebidWorkbookDialog steps={steps} vatRate={rebidVat} onClose={() => setRebidWorkbookOpen(false)} />}
+    {submissionCheckOpen && <SubmissionCheckDialog item={item} initialVat={rebidVat}
+      recordId={record?.id} onSaveCapture={readOnly ? undefined : saveCapturedSubmission}
+      onClose={() => setSubmissionCheckOpen(false)} />}
     {discardConfirmation}
   </>
   );

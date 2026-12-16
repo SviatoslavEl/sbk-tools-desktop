@@ -523,7 +523,33 @@ def _xlsx(path: Path, include_hidden: bool, selected_sheets: list[str] | None) -
     return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fragments, warnings, _coverage(complete), sheets
 
 
-def extract_document(path: Path, *, include_hidden_sheets: bool = False, selected_sheets: list[str] | None = None) -> dict:
+def _legacy_word(snapshot: Path, workspace: Path):
+    from scandocument.resources import find_soffice
+    from scandocument.office_engine import run_office_conversion
+
+    if snapshot.stat().st_size > 64 * 1024 * 1024:
+        raise ValueError("DOC больше 64 МиБ. Сохраните документ в DOCX.")
+    # Only open Word binary sources, never arbitrary OLE containers. Decline
+    # embedded projects, objects and encrypted content before invoking Writer.
+    data = snapshot.read_bytes()
+    if "WordDocument\0".encode("utf-16le") not in data:
+        raise ValueError("Файл не является документом Word DOC.")
+    if any((name + "\0").encode("utf-16le") in data for name in
+           ("Macros", "VBA", "_VBA_PROJECT", "ObjectPool", "EncryptionInfo", "EncryptedPackage")):
+        raise ValueError("Для DOC со встроенными объектами или защитой нужна копия в DOCX без макросов.")
+    del data
+    office = find_soffice()
+    if not office:
+        raise ValueError("Нет офисного модуля для чтения DOC. Сохраните копию в DOCX.")
+    output = run_office_conversion(office, workspace, [snapshot], "docx:Office Open XML Text")
+    converted = output / snapshot.with_suffix(".docx").name
+    if not converted.is_file():
+        raise ValueError("Не удалось прочитать DOC. Сохраните копию в DOCX без пароля.")
+    return _docx(converted)
+
+
+def extract_document(path: Path, *, include_hidden_sheets: bool = False, selected_sheets: list[str] | None = None,
+                     known_sha256: str | None = None) -> dict:
     if not isinstance(include_hidden_sheets, bool) or (selected_sheets is not None and (
             not isinstance(selected_sheets, list) or len(selected_sheets) > MAX_SHEETS
             or any(not isinstance(identifier, str) or not identifier or len(identifier) > 128 for identifier in selected_sheets)
@@ -535,15 +561,28 @@ def extract_document(path: Path, *, include_hidden_sheets: bool = False, selecte
         snapshot = workspace / f"source{path.suffix.lower()}"
         size, magic, digest = _snapshot_source(path, snapshot)
         sheets: list[dict] = []
-        if magic.startswith(b"%PDF-"):
+        legacy = magic == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" and path.suffix.lower() == ".doc"
+        # A cache hit is valid only for the default extraction of an identical
+        # snapshot. No text is persisted by the worker.
+        if known_sha256 == digest and not include_hidden_sheets and selected_sheets is None:
+            normalized = ("application/pdf" if magic.startswith(b"%PDF-") else
+                          "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if legacy or path.suffix.lower() == ".docx" else
+                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if path.suffix.lower() == ".xlsx" else None)
+            if normalized:
+                return {"type": "extraction", "fileName": path.name, "sizeBytes": size, "mimeType": normalized,
+                        "sha256": digest, "unchanged": True, "fragments": [], "protocolVersion": 2}
+        if legacy:
+            mime_type, fragments, warnings, coverage = _legacy_word(snapshot, workspace)
+        elif magic.startswith(b"%PDF-"):
             mime_type, fragments, warnings, coverage = _pdf(snapshot)
         elif magic.startswith(b"PK\x03\x04") and path.suffix.lower() == ".docx":
             mime_type, fragments, warnings, coverage = _docx(snapshot)
         elif magic.startswith(b"PK\x03\x04") and path.suffix.lower() == ".xlsx":
             mime_type, fragments, warnings, coverage, sheets = _xlsx(snapshot, include_hidden_sheets, selected_sheets)
         else:
-            raise ValueError("Поддерживаются только настоящие PDF, DOCX и XLSX.")
+            raise ValueError("Поддерживаются только настоящие PDF, DOC, DOCX и XLSX.")
         fragments, text = _bounded(fragments)
     return {"type": "extraction", "fileName": path.name, "mimeType": mime_type, "sizeBytes": size,
+            **({"originalMimeType": "application/msword"} if legacy else {}),
             "sha256": digest, "extractedText": text, "fragments": fragments, "warnings": list(dict.fromkeys(warnings)),
             "coverage": coverage, "sheets": sheets, "extractionEngineVersion": "sbk-local-extractor/2", "protocolVersion": 2}

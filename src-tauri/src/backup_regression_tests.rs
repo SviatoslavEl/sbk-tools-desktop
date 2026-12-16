@@ -152,6 +152,121 @@ fn seven_module_backup_restores_old_records_without_removing_new_module_data() {
 }
 
 #[test]
+fn full_restore_and_its_safety_copy_round_trip_all_modules_and_attachments() {
+    let (root, workspace) = fixture("full-restore");
+    let attachment = root.join("attachments/procurement/qa/Документ 304.txt");
+    let extra = attachment.with_file_name("new.txt");
+    fs::create_dir_all(attachment.parent().unwrap()).unwrap();
+
+    for module in MODULES {
+        let db = open_database(&root, module).unwrap();
+        db.execute(
+            "INSERT INTO records(id,title,payload,created_at,updated_at)
+             VALUES ('qa',?1,'{}','then','then')",
+            [module],
+        )
+        .unwrap();
+        db.execute_batch(
+            r#"INSERT INTO drafts(key,payload,updated_at) VALUES ('draft','{"v":1}','then');
+               INSERT INTO history(record_id,action,snapshot,created_at)
+               VALUES ('qa','created','{"v":1}','then');"#,
+        )
+        .unwrap();
+    }
+    fs::write(&attachment, "original").unwrap();
+    let original = create_backup_impl(&workspace, None).unwrap();
+    let original_path = Path::new(&original.path);
+    let original_hash = sha256_file(original_path).unwrap();
+
+    for module in MODULES {
+        open_database(&root, module)
+            .unwrap()
+            .execute_batch(
+                r#"UPDATE records SET archived=1;
+                   UPDATE drafts SET payload='{"v":2}';
+                   INSERT INTO history(record_id,action,snapshot,created_at)
+                   VALUES ('qa','archived','{"v":2}','now');"#,
+            )
+            .unwrap();
+    }
+    fs::write(&attachment, "changed").unwrap();
+    fs::write(&extra, "new attachment").unwrap();
+
+    let check = |archived: bool, payload: &str, history_count: i64, document: &str| {
+        workspace.require_editor().unwrap();
+        for module in MODULES {
+            let db = open_database_read_only(&root, module).unwrap();
+            let matching: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM records WHERE id='qa' AND title=?1 AND archived=?2
+                     AND (SELECT payload FROM drafts WHERE key='draft')=?3
+                     AND (SELECT count(*) FROM history WHERE record_id='qa')=?4
+                     AND (SELECT snapshot FROM history WHERE record_id='qa' ORDER BY id DESC LIMIT 1)=?3",
+                    params![module, archived, payload, history_count],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(matching, 1, "{module}");
+        }
+        assert_eq!(fs::read_to_string(&attachment).unwrap(), document);
+        assert_eq!(sha256_file(original_path).unwrap(), original_hash);
+    };
+    restore_backup_impl(&workspace, original_path).unwrap();
+    check(false, r#"{"v":1}"#, 1, "original");
+    assert!(!extra.try_exists().unwrap());
+
+    let safety: Vec<_> = fs::read_dir(root.join("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path != original_path && path.extension().is_some_and(|s| s == "sbkbackup"))
+        .collect();
+    assert_eq!(safety.len(), 1);
+    restore_backup_impl(&workspace, &safety[0]).unwrap();
+    check(true, r#"{"v":2}"#, 2, "changed");
+    assert_eq!(fs::read_to_string(extra).unwrap(), "new attachment");
+    drop(workspace);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn losing_the_editor_lease_blocks_restore_before_safety_backup_or_data_changes() {
+    let (root, workspace) = fixture("restore-lost-editor");
+    workspace.require_editor().unwrap();
+    open_database(&root, "staff")
+        .unwrap()
+        .execute(
+            "INSERT INTO records(id,title,payload,created_at,updated_at)
+             VALUES ('qa','Original','{}','then','then')",
+            [],
+        )
+        .unwrap();
+    let original = create_backup_impl(&workspace, None).unwrap();
+    let path = Path::new(&original.path);
+    validate_backup_container(path).unwrap();
+    open_database(&root, "staff")
+        .unwrap()
+        .execute("UPDATE records SET title='Newer edit' WHERE id='qa'", [])
+        .unwrap();
+
+    // Simulate losing the lease after the command's initial authorization.
+    workspace.release_editor_on_exit().unwrap();
+    let denied = workspace.require_editor().unwrap_err();
+    let before = snapshot(&root);
+    assert_eq!(restore_backup_impl(&workspace, path).unwrap_err(), denied);
+    assert_eq!(fs::read_dir(root.join("backups")).unwrap().count(), 1);
+    assert!(snapshot(&root) == before, "restore changed workspace files");
+    let title: String = open_database_read_only(&root, "staff")
+        .unwrap()
+        .query_row("SELECT title FROM records WHERE id='qa'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(title, "Newer edit");
+    drop(workspace);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn damaged_or_unreadable_pins_abort_rotation_without_deleting_any_backup() {
     for broken_directory in [false, true] {
         let (root, workspace) = fixture("pins");

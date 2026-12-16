@@ -1,3 +1,5 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { GroupedNumberInput, canonicalNumberText } from "../../components/GroupedNumberInput";
 import { isValidElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { ProposalContactFields, ProposalLinesEditor, ProposalPartyFields } from './ProposalFields';
@@ -6,11 +8,15 @@ import { MAX_PROPOSAL_LINES } from './pricing';
 import { VAT_RATES, type PartySnapshot, type ProposalLine } from './types';
 import { emptyCompany, type CompanyCard } from '../contracts/companies';
 
-type Props = { children?: ReactNode; onChange?: (event: { target: { value: string } }) => void; onClick?: () => void; 'aria-label'?: string; disabled?: boolean; value?: unknown; label?: string; type?: string; inputMode?: string; id?: string };
+type Props = { onValueChange?: (value: string) => void; children?: ReactNode; onChange?: (event: { target: { value: string } }) => void; onClick?: () => void; 'aria-label'?: string; disabled?: boolean; value?: unknown; label?: string; type?: string; inputMode?: string; id?: string };
 function text(node: ReactNode): string { if (typeof node === 'string' || typeof node === 'number') return String(node); if (Array.isArray(node)) return node.map(text).join(''); return isValidElement<Props>(node) ? text(node.props.children) : ''; }
 function find(node: ReactNode, predicate: (type: unknown, props: Props) => boolean): Props | undefined { if (Array.isArray(node)) { for (const child of node) { const result = find(child, predicate); if (result) return result; } } else if (isValidElement<Props>(node)) { if (predicate(node.type, node.props)) return node.props; return find(node.props.children, predicate); } }
 const field = (tree: ReactNode, label: string) => find(tree, (_type, props) => props['aria-label'] === label)!;
-const change = (tree: ReactNode, label: string, value: string) => field(tree, label).onChange!({ target: { value } });
+function change(tree: ReactNode, label: string, value: string) {
+  const target = field(tree, label);
+  if (target.onValueChange) target.onValueChange(canonicalNumberText(value));
+  else target.onChange!({ target: { value } });
+}
 const click = (tree: ReactNode, label: string) => field(tree, label).onClick!();
 const companies = (): CompanyCard[] => [
   { ...emptyCompany('2026-09-18', 'internal'), scope: 'internal', name: 'Наша компания', shortName: 'Наша', inn: '1234567890', kpp: '123456789', ogrn: '1234567890123', address: 'Наш адрес', contact: 'mail@example.com', notes: 'СЕКРЕТНЫЕ ЗАМЕТКИ', decisionMakers: [{ id: 'private', fullName: 'Контакт', position: '', department: '', phone: '', email: '', notes: 'СКРЫТАЯ ИНФОРМАЦИЯ', isPrimary: true }] },
@@ -94,10 +100,11 @@ describe('controlled proposal lines', () => {
   it('uses decimal text inputs and preserves incomplete/comma input without coercion or sibling changes', () => {
     const value = lines(); const original = structuredClone(value); const onChange = vi.fn(); const tree = ProposalLinesEditor({ lines: value, onChange });
     for (const name of ['Количество', 'Цена за единицу, ₽', 'Скидка, %']) {
-      expect(field(tree, `Позиция 1: ${name}`).type).toBe('text'); expect(field(tree, `Позиция 1: ${name}`).inputMode).toBe('decimal');
+      expect(find(tree, (type, props) => type === GroupedNumberInput && props['aria-label'] === `Позиция 1: ${name}`)).toBeDefined();
     }
+    expect(renderToStaticMarkup(tree)).toContain('inputMode="decimal"');
     change(tree, 'Позиция 1: Цена за единицу, ₽', '12,');
-    expect(onChange).toHaveBeenCalledExactlyOnceWith([{ ...value[0], unitPrice: '12,' }, value[1]]);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith([{ ...value[0], unitPrice: '12.' }, value[1]]);
     expect(onChange.mock.lastCall![0][1]).toBe(value[1]); expect(value).toEqual(original);
   });
   it('adds a fresh default line and preserves existing IDs', () => {

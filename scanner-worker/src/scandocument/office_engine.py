@@ -156,12 +156,44 @@ def convert_with_office(
     cancelled: Callable[[], bool] | None = None,
 ) -> list[str]:
     """Convert DOCX with an isolated, bundled LibreOffice Writer process."""
+    input_copy = workdir / "office-input.docx"
+    shutil.copyfile(source, input_copy)
+    output_dir = run_office_conversion(soffice, workdir, [input_copy], "pdf:writer_pdf_Export", cancelled)
+    produced = output_dir / "office-input.pdf"
+    if not produced.is_file() or produced.stat().st_size == 0:
+        raise DocxConversionError(
+            "Встроенный движок не смог отобразить DOCX. Проверьте документ в Word и повторите."
+        )
+    _install_converted_pdf(produced, destination)
+    return [
+        "DOCX преобразован встроенным офисным движком. Проверьте предварительный просмотр: "
+        "результат может отличаться, если в документе использованы отсутствующие шрифты."
+    ]
+
+
+def run_office_conversion(
+    soffice: Path,
+    workdir: Path,
+    sources: list[Path],
+    target_format: str,
+    cancelled: Callable[[], bool] | None = None,
+) -> Path:
     profile = workdir / "office-profile"
     output_dir = workdir / "office-output"
-    input_copy = workdir / "office-input.docx"
     profile.mkdir(mode=0o700)
     output_dir.mkdir(mode=0o700)
-    shutil.copyfile(source, input_copy)
+    legacy_word = target_format == "docx:Office Open XML Text" and all(source.suffix.lower() == ".doc" for source in sources)
+    if legacy_word:
+        user = profile / "user"
+        user.mkdir(mode=0o700)
+        (user / "registrymodifications.xcu").write_text(
+            '<oor:items xmlns:oor="http://openoffice.org/2001/registry">'
+            '<item oor:path="/org.openoffice.Office.Common/Security/Scripting">'
+            '<prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>'
+            '<item oor:path="/org.openoffice.Office.Writer/Content/Update">'
+            '<prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item></oor:items>',
+            encoding="utf-8",
+        )
     command = [
         str(soffice),
         f"-env:UserInstallation={_office_profile_uri(profile.resolve())}",
@@ -171,11 +203,12 @@ def convert_with_office(
         "--nodefault",
         "--nolockcheck",
         "--norestore",
+        *(["--infilter=MS Word 97"] if legacy_word else []),
         "--convert-to",
-        "pdf:writer_pdf_Export",
+        target_format,
         "--outdir",
         str(output_dir),
-        str(input_copy),
+        *(str(source) for source in sources),
     ]
     sandbox = Path("/usr/bin/sandbox-exec")
     if platform.system() == "Darwin" and sandbox.is_file():
@@ -218,19 +251,12 @@ def convert_with_office(
                     _stop_process_tree(process)
                     process.communicate()
                     raise DocxConversionError(
-                        "Преобразование DOCX заняло слишком много времени и было остановлено."
+                        "Обработка офисного файла заняла слишком много времени и была остановлена."
                     ) from exc
     finally:
         if windows_job is not None:
             handle, close_handle = windows_job
             close_handle(handle)
-    produced = output_dir / "office-input.pdf"
-    if process.returncode != 0 or not produced.is_file() or produced.stat().st_size == 0:
-        raise DocxConversionError(
-            "Встроенный движок не смог отобразить DOCX. Проверьте документ в Word и повторите."
-        )
-    _install_converted_pdf(produced, destination)
-    return [
-        "DOCX преобразован встроенным офисным движком. Проверьте предварительный просмотр: "
-        "результат может отличаться, если в документе использованы отсутствующие шрифты."
-    ]
+    if process.returncode != 0:
+        raise DocxConversionError("Встроенный офисный движок завершился с ошибкой.")
+    return output_dir

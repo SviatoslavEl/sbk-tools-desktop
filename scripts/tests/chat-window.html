@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>СБК · Проверка первого сообщения</title>
+  <style>
+    body { display: grid; grid-template-rows: auto minmax(0, 1fr); padding: 12px; gap: 12px; }
+    #report { max-height: 26vh; overflow: auto; }
+    #report ol { margin: 4px 0; columns: 2; column-width: 320px; }
+    #report li { break-inside: avoid; }
+    #status { font-weight: bold; }
+    [data-result="pass"] #status { color: var(--success); }
+    [data-result="fail"] #status { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <header id="report">
+    <strong>Тест окна чата СБК</strong> · Файлы и ответы тестовые. Подключение к модели и рабочей базе отключено.
+    <ol></ol>
+    <div role="status" id="status">Идёт проверка…</div>
+  </header>
+  <main id="root" class="iw-chat-container"></main>
+  <script type="module">
+    // Open /scripts/tests/chat-window.html via the local Vite development server.
+    // Only native boundaries are mocked. Use the real React chat, dialogs and IndexedDB.
+    import { createElement, StrictMode } from "react";
+    import { createRoot } from "react-dom/client";
+    import { IntelligenceChat } from "../../src/modules/intelligence/IntelligenceChat";
+    import "../../src/App.css";
+
+    const find = (selector) => document.querySelector(selector);
+    const report = find("#report");
+    const status = find("#status");
+    function pass(label) {
+      const row = document.createElement("li");
+      row.textContent = label;
+      find("#report ol").append(row);
+    }
+    function assert(value, reason) {
+      if (!value) throw new Error(reason);
+    }
+    async function until(read, reason) {
+      const stopAt = performance.now() + 5000;
+      while (performance.now() < stopAt) {
+        const value = read();
+        if (value) return value;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      throw new Error(reason + " " + (find('[role="alert"]')?.textContent ?? ""));
+    }
+    function click(element, label) {
+      assert(element && !element.disabled, "Недоступно действие «" + label + "».");
+      const box = element.getBoundingClientRect();
+      const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      assert(box.width && box.height && element.contains(top), "Элемент «" + label + "» закрыт или невидим.");
+      element.click();
+    }
+    const input = () => find('textarea[aria-label="Сообщение для ИИ"]');
+    const send = () => find('button.iw-chat-send[type="submit"]');
+    const draft = "Когда заканчивается приём заявок?";
+    const workspaceRoot = "/tmp/SBK-DOM-" + crypto.randomUUID();
+    const files = [
+      { fileName: "Сроки.docx", extractedText: "Срок до 25.12.2026", sha256: "a".repeat(64) },
+      { fileName: "Смета.xlsx", extractedText: "Не отправлять 92815", sha256: "b".repeat(64) },
+    ];
+    const paths = files.map(file => workspaceRoot + "/" + file.fileName);
+    const requests = [];
+    const openedTools = [];
+    function mockDesktop() {
+      assert(!("__TAURI_INTERNALS__" in window), "Открывайте тест в отдельной вкладке браузера.");
+      Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
+        async invoke(command, args) {
+          if (command === "plugin:dialog|open") return paths;
+          if (command === "scanner_run" && args.operation === "extract" && paths.includes(args.config.inputPath)) {
+            return { ...files[paths.indexOf(args.config.inputPath)], fragments: [], warnings: [] };
+          }
+          if (command === "run_intelligence_chat") {
+            requests.push(args.turns);
+            return { text: "Тестовый ответ 25.12.2026", truncated: false };
+          }
+          throw new Error("Посторонняя команда в тесте " + command);
+        },
+      }});
+    }
+    function mount() {
+      const root = createRoot(find("#root"));
+      root.render(createElement(StrictMode, {}, createElement(IntelligenceChat, {
+        workspaceRoot, profile: { id: "qa", name: "Тест", scope: "local", protocol: "openai-compatible",
+          endpoint: "http://127.0.0.1:10102/desktop/v1", model: "test", timeoutSeconds: 30 },
+        tools: [], attachmentsAllowed: true, modelReady: true, apiKey: "",
+        onConfigureModel() {}, onOpenTool(id) { openedTools.push(id); }, onPrepareDraft() {},
+      })));
+      return root;
+    }
+    async function history() {
+      if (!find(".iw-chat-new").getClientRects().length) {
+        click(find(".iw-chat-history-toggle"), "История");
+        await until(() => find(".iw-chat-history.is-open"), "История не открылась.");
+      }
+    }
+    const restored = () => input()?.value === draft && !input().readOnly &&
+      files.every(file => find(".iw-chat-attachments")?.textContent.includes(file.fileName));
+    const checkbox = () => Array.from(document.querySelectorAll(".iw-source-list label"))
+      .find(label => label.textContent.includes("Смета.xlsx"))?.querySelector("input");
+    async function run() {
+      mockDesktop();
+      const first = mount();
+      await until(() => input() && !input().readOnly, "Не открылось поле ввода.");
+      assert(send()?.disabled, "Отправка пустого сообщения должна быть отключена.");
+      input().focus();
+      // React tracks .value on the instance, so use the native setter for a DOM input event.
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input(), draft);
+      input().dispatchEvent(new InputEvent("input", { bubbles: true, data: draft, inputType: "insertText" }));
+      await until(() => send() && !send().disabled && find(".iw-chat-draft-label"), "Первого черновика нет в истории или отправка отключена.");
+      pass("Первое сообщение доступно для отправки.");
+      click(find(".iw-chat-composer-actions button[title*='DOCX']"), "Файлы");
+      await until(restored, "Не добавлены оба вложения.");
+      await history();
+      click(find(".iw-chat-new"), "Новый чат");
+      await until(() => input()?.value === "" && !find(".iw-chat-attachments") && send()?.disabled, "В новый чат попали данные предыдущего.");
+      await history();
+      click(find(".iw-chat-draft-label")?.closest("button"), "Черновик");
+      await until(restored, "После возврата не восстановились текст и два файла.");
+      pass("Новый чат пуст. В исходном остались текст, DOCX и XLSX.");
+      first.unmount();
+      mount();
+      await until(restored, "После повторного открытия пропали текст или файлы.");
+      pass("Черновик восстановился при повторном открытии.");
+      click(find(".iw-chat-context button"), "Источники");
+      await until(() => checkbox()?.checked, "Нет выбранной сметы в источниках.");
+      for (const checked of [false, true, false]) {
+        click(checkbox(), "Смета.xlsx");
+        await until(() => checkbox()?.checked === checked && !checkbox().disabled, "Файл исчез или отметка не сохранилась.");
+      }
+      click(find('[role="dialog"] .dialog-actions .primary'), "Готово");
+      await until(() => !find('[role="dialog"]') && send() && !send().disabled, "После выбора файлов отправка недоступна.");
+      pass("Источник можно исключить и снова выбрать.");
+      assert(requests.length === 0, "Данные ушли до нажатия кнопки.");
+      click(send(), "Отправить");
+      await until(() => find(".iw-chat-answer-text")?.textContent.includes("Тестовый ответ") && !input()?.value,
+        "Ответ в чате не появился или поле ввода не очистилось.");
+      const payload = JSON.stringify(requests);
+      assert(requests.length === 1 && payload.includes(draft) && payload.includes(files[0].extractedText)
+        && !payload.includes(files[1].fileName) && !payload.includes(files[1].extractedText), "В запрос попал неверный набор данных.");
+      pass("В запросе только выбранный файл. Ответ виден в чате.");
+      const lookup = "У кого есть действующий сертификат CISA?";
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input(), lookup);
+      input().dispatchEvent(new InputEvent("input", { bubbles: true, data: lookup, inputType: "insertText" }));
+      await until(() => send()?.textContent.includes("Найти в базе") && !send().disabled, "Чат не распознал локальный поиск.");
+      click(send(), "Найти в базе");
+      await until(() => openedTools.includes("search"), "Не открылся инструмент поиска.");
+      assert(requests.length === 1 && !JSON.stringify(requests).includes("CISA"), "Поисковый запрос попал в модель.");
+      pass("Поиск по сертификату открывает реестр без отправки текста и файлов модели.");
+    }
+    try {
+      await run();
+      report.dataset.result = "pass";
+      status.textContent = "Все проверки пройдены";
+    } catch (error) {
+      report.dataset.result = "fail";
+      status.textContent = "Ошибка проверки. " + error.message;
+      console.error(error);
+    }
+  </script>
+</body>
+</html>

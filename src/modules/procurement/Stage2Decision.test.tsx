@@ -49,4 +49,12 @@ describe("explicit procurement decision confirmation", () => {
     const tree = Stage2Workspace({ item: emptyProcurement(), onChange: vi.fn(), section: "decision", readOnly: true });
     expect(nodes(tree).find((node) => node.type === "button" && text(node) === "Подтвердить решение")?.props.disabled).toBe(true);
   });
+  it("shows a weight error in place of a recommendation and disables confirmation", () => {
+    const item = emptyProcurement();
+    item.goNoGoCriteria[0].weight = 500;
+    const tree = Stage2Workspace({ item, onChange: vi.fn(), section: "decision" });
+    expect(text(tree)).toContain("от 0 до 100");
+    expect(text(tree)).not.toContain("Расчёт правил");
+    expect(nodes(tree).find((node) => node.type === "button" && text(node) === "Подтвердить решение")?.props.disabled).toBe(true);
+  });
 });

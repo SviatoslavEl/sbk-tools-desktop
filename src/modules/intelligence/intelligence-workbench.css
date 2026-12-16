@@ -4,6 +4,8 @@
 .iw-section-heading p { color: var(--text-muted); margin: 0; }
 .iw-current-connection { display: flex; min-width: 0; gap: 4px 12px; flex-wrap: wrap; align-items: baseline; }
 .iw-current-connection strong { overflow-wrap: anywhere; }
+.iw-chat-mode .iw-current-connection strong { min-width: 0; max-width: min(46ch, 100%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.iw-connection .iw-connection-message { margin: 8px 0 0; font-size: 13px; }
 .iw-model-connected { color: var(--success, #166534); font-size: 12px; font-weight: 700; }
 .iw-model-setup { margin: 8px 0 0; }
 .iw-task-tools { display: grid; min-width: 0; gap: 16px; }
@@ -94,12 +96,34 @@
 .iw-response-metrics { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-top: 16px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text-muted); font-size: 11px; }
 .iw-response-metrics strong { flex: 1 0 100%; color: var(--text-secondary); overflow-wrap: anywhere; }
 .iw-audit-progress { display: flex; align-items: center; gap: 9px; padding: 13px; border-radius: 9px; background: var(--surface-muted); color: var(--text-secondary); }
-.iw-cited-sources, .iw-evidence-findings, .iw-coverage { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; min-width: 0; }
-.iw-cited-sources > summary, .iw-evidence-findings > summary, .iw-coverage > summary { cursor: pointer; font-weight: 550; color: var(--text-secondary); }
+.iw-cited-sources { margin: 12px 0; min-width: 0; }
+.iw-cited-sources > summary, .iw-edit-result > summary, .iw-review-secondary > summary { cursor: pointer; font-weight: 600; color: var(--text-secondary); overflow-wrap: anywhere; }
 .iw-cited-sources > label, .intelligence-workbench .iw-review-check, .iw-position-selection > label { display: flex; flex-direction: row; align-items: flex-start; gap: 8px; margin-top: 9px; font-weight: 400; }
 .iw-cited-sources input, .iw-review-check input, .iw-position-selection input { flex-shrink: 0; margin-top: 3px; }
-.iw-evidence-finding, .iw-coverage-row { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-muted); min-width: 0; }
-.iw-evidence-finding.blocking, .iw-coverage-row.missing { border-color: #e7cf9b; background: var(--warning-soft); }
+.iw-results { scroll-margin-top: 16px; }
+.iw-result-link { display: inline-block; margin-block: 10px; font-weight: 650; }
+.iw-review { margin-bottom: 16px; min-width: 0; }
+.iw-review-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; margin-bottom: 8px; }
+.iw-review-heading > span { color: var(--text-secondary); font-size: 12px; }
+.iw-review-group { border-block-start: 1px solid var(--line); min-width: 0; }
+.iw-review-group > summary { cursor: pointer; display: flex; align-items: baseline; gap: 8px; padding: 10px 0; list-style: none; }
+.iw-review-group > summary::-webkit-details-marker { display: none; }
+.iw-review-group > summary::before { content: "›"; color: var(--text-muted); }
+.iw-review-group[open] > summary::before { transform: rotate(90deg); }
+.iw-review-group > summary > strong { font-weight: 600; overflow-wrap: anywhere; }
+.iw-review-group > summary > small { margin-inline-start: auto; color: var(--text-secondary); white-space: nowrap; }
+.iw-review-group-body { display: grid; gap: 8px; padding-bottom: 10px; }
+.iw-review-value { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.iw-review-value p { flex: 1 1 180px; margin: 4px 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.iw-review-value-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.iw-review-value button, .iw-review-actions button { white-space: normal; }
+.iw-review-actions { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; align-items: flex-start; }
+.iw-evidence-finding, .iw-coverage-row { padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-muted); min-width: 0; }
+.iw-evidence-finding > summary, .iw-coverage-row > summary { cursor: pointer; overflow-wrap: anywhere; }
+.iw-evidence-finding > summary span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--text-secondary); font-size: 12px; }
+.iw-review-secondary { margin-block: 10px; min-width: 0; }
+.iw-review-secondary .iw-coverage-row { margin-top: 8px; }
+.iw-coverage-row button { margin-top: 8px; }
 .iw-evidence-finding p, .iw-coverage-row p, .iw-field-evidence p { margin: 5px 0; overflow-wrap: anywhere; }
 .iw-evidence-quotes { margin-top: 8px; font-size: 11px; }
 .iw-evidence-quotes > summary { cursor: pointer; color: var(--text-secondary); }
@@ -107,8 +131,9 @@
 .iw-evidence-quotes figcaption { color: var(--text-muted); margin-bottom: 4px; overflow-wrap: anywhere; }
 .iw-evidence-quotes blockquote { margin: 0; padding: 9px 10px; white-space: pre-wrap; overflow-wrap: anywhere; border-left: 3px solid var(--line-strong); border-radius: 3px; background: var(--surface); max-height: 240px; overflow-y: auto; }
 .iw-field-evidence { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-secondary); }
-.iw-field-evidence.confirmed > strong { color: var(--success); }
-.iw-field-evidence.conflict > strong, .iw-field-evidence.placeholder > strong, .iw-field-evidence.unverified > strong { color: var(--warning); }
+.iw-field-evidence > summary { cursor: pointer; font-weight: 600; }
+.iw-field-evidence.confirmed > summary { color: var(--success); }
+.iw-field-evidence.conflict > summary, .iw-field-evidence.placeholder > summary, .iw-field-evidence.unverified > summary { color: var(--warning); }
 .iw-proposal-positions { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); min-width: 0; }
 .iw-proposal-positions h4 { margin: 0; font-size: 14px; }
 .iw-position-selection { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 12px; }
@@ -177,3 +202,27 @@
 .iw-task-issue blockquote { white-space: pre-wrap; }
 .iw-quoted-text-repair blockquote { white-space: pre-wrap; overflow-wrap: anywhere; margin-inline: 0; }
 .iw-quoted-text-repair figure { min-width: 0; margin-inline: 0; }
+
+.iw-analysis-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 11px;
+  background: var(--surface-muted);
+  border-radius: 9px;
+}
+.iw-analysis-status {
+  min-width: 0;
+  flex: 1 1 230px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.iw-analysis-status [role="timer"] { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.iw-analysis-progress button { max-width: 100%; white-space: normal; }

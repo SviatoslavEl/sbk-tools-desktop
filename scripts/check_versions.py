@@ -26,6 +26,13 @@ def locked_package_version(path: Path, name: str) -> str:
 def check_versions(root: Path, tag: str = "") -> str:
     version = json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]
     package_lock = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))
+    # The application version must never be copied into an npm dependency by
+    # a blanket search/replace. Keep the locked version and archive aligned.
+    for package, entry in package_lock["packages"].items():
+        url = entry.get("resolved", "")
+        if url.startswith("https://registry.npmjs.org/") and url.endswith(".tgz"):
+            if not url.endswith(f"-{entry.get('version')}.tgz"):
+                raise ValueError(f"{package} version does not match the locked npm archive")
     checks = {
         "package-lock.json": package_lock["version"],
         'package-lock.json packages[""]': package_lock["packages"][""]["version"],
@@ -47,11 +54,19 @@ def check_versions(root: Path, tag: str = "") -> str:
     return version
 
 
+def check_release_notes(root: Path, version: str) -> None:
+    notes = root / "docs" / "releases" / f"v{version}.md"
+    if not notes.is_file() or not notes.read_text(encoding="utf-8").strip():
+        raise ValueError(f"Missing release notes for v{version} in docs/releases")
+
+
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     tag = next((arg.removeprefix("--tag=") for arg in sys.argv[1:] if arg.startswith("--tag=")), "")
     try:
         version = check_versions(root, tag)
+        if tag:
+            check_release_notes(root, version)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
         print(f"Version consistency check failed: {error}", file=sys.stderr)
         raise SystemExit(1)

@@ -155,7 +155,7 @@ export class CalculatorImportError extends Error {
   }
 }
 
-const vatRates: VatRate[] = [0, 5, 7, 10, 11, 20, 22];
+export const vatRates: VatRate[] = [0, 5, 7, 10, 11, 20, 22];
 const amountTypes: AmountType[] = ["with-vat", "without-vat"];
 const taxRegimes: TaxRegime[] = ["vat-payer", "no-vat"];
 

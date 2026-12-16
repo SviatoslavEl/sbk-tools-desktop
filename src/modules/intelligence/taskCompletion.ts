@@ -152,7 +152,7 @@ function labeledObligations(material: readonly SourceMaterial[], requested: read
   const result: TaskCompletionObligation[] = [];
   const add = (source: IntelligenceSource, fragment: { id?: string; locator: string; text: string }, destination: IntelligenceDestination, field: string, value: string, owner?: TaskCompletionObligation["owner"]) => {
     if (!value.trim() || generic.test(value.trim())) return;
-    result.push({ id: `label:${hash(JSON.stringify([source.id, fragment.id, fragment.locator, destination, field, value, owner]))}`, destination, label: `${destination === "counterparties" ? "Реквизиты компании" : destination === "staff" ? "Сведения сотрудника" : destination === "contracts" ? "Предмет договора" : "Предмет закупки"}: ${value}`, targetFields: [field], expectedValue: value, evidence: [evidence(source, fragment)], ...(owner ? { owner } : {}) });
+    result.push({ id: `label:${hash(JSON.stringify([source.id, fragment.id, fragment.locator, destination, field, value, owner]))}`, destination, label: `${destination === "counterparties" ? "Реквизиты компании" : destination === "staff" ? "Сведения сотрудника" : destination === "contracts" ? "Предмет договора" : field === "name" ? "Название закупки" : "Предмет закупки"}: ${value}`, targetFields: [field], expectedValue: value, evidence: [evidence(source, fragment)], ...(owner ? { owner } : {}) });
   };
   for (const { source, fragments } of material) {
     let company: string | undefined, staff: string | undefined, previous = -1;
@@ -167,7 +167,14 @@ function labeledObligations(material: readonly SourceMaterial[], requested: read
       else if (person) { staff = person[1].trim(); company = undefined; if (requested.includes("staff")) add(source, fragment, "staff", "fullName", staff, { field: "fullName", value: staff }); }
       // Any intervening document/party/person heading closes the previous role.
       else if (/^(?:договор|контракт|новая\s+закупка|резюме|фио|контактное\s+лицо|исполнитель|поставщик|заказчик|покупатель)(?=$|[\s:№])/iu.test(text)) { company = undefined; staff = undefined; }
-      if (requested.includes("procurement")) { const subject = /^(?:предмет|наименование)\s+закупки\s*[:：]\s*(.+)$/iu.exec(text); if (subject) add(source, fragment, "procurement", "subject", subject[1]); }
+      if (requested.includes("procurement")) {
+        const heading = /^(предмет|наименование|название)\s+закупки\s*[:：]\s*(.+)$/iu.exec(text);
+        if (heading) {
+          const field = heading[1].toLocaleLowerCase("ru") === "предмет" ? "subject" : "name";
+          // The source sentence may end in a period omitted by the card field.
+          add(source, fragment, "procurement", field, heading[2].trim().replace(/\.$/u, ""));
+        }
+      }
       if (requested.includes("contracts")) { const subject = /^предмет\s+(?:договора|контракта)\s*[:：]\s*(.+)$/iu.exec(text); if (subject) add(source, fragment, "contracts", "subject", subject[1]); }
       if (company && requested.includes("counterparties")) {
         const row = /^(ИНН|КПП|ОГРН|ОГРНИП|(?:юридический\s+)?адрес|контактные\s+данные)\s*[:：]\s*(.+)$/iu.exec(text);
@@ -266,6 +273,14 @@ export function evaluateTaskCompletion(items: readonly IntelligenceItem[], sourc
       if (cited.some((source) => source.coverage && (!source.coverage.complete || source.coverage.requiresOcr))) addIssue({ code: "assessment-unavailable", severity: "not-assessed", destination: item.destination, itemIds: [item.id], message: "Текст извлечён не полностью или требуется OCR. Пропущенные области не оценены; результат нельзя считать полностью подготовленным.", evidence: [] });
       const itemChecks = report.checks.filter((check) => check.itemIds.includes(item.id));
       if (!itemChecks.length) addIssue({ code: "unknown-value", severity: "question", destination: item.destination, itemIds: [item.id], message: "Независимый перечень доступных сведений для этой карточки не установлен. Проверьте полноту по исходнику; наличие заполненных полей само по себе её не подтверждает.", evidence: [] });
+      if (item.destination === "procurement" && has(item, ["name"]) && !has(item, ["subject"])) {
+        const nameChecks = itemChecks.filter((check) => check.label.startsWith("Название закупки:"));
+        if (nameChecks.length) addIssue({
+          code: "missing-source-content", severity: "missing", destination: "procurement", itemIds: [item.id],
+          message: "Добавьте предмет закупки в отдельное поле карточки.",
+          evidence: nameChecks.flatMap((check) => check.evidence),
+        });
+      }
       const priceChecks = itemChecks.filter((check) => check.label === roleLabels["aggregate-price"]);
       if (item.destination === "proposals" && (financials.has(item.id) || priceChecks.length)) addIssue({ code: "unknown-value", severity: "question", destination: "proposals", itemIds: [item.id], message: financials.has(item.id)
         ? "Общая исходная цена извлечена, но не применена к новому КП. В редакторе КП подтвердите использование цены этого договора именно для выбранного объёма; проверьте валюту, НДС и назначение цены. До этого итог нового КП не считается согласованным."

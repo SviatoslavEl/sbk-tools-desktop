@@ -90,7 +90,7 @@ describe("settings release retry async operation", () => {
     expect(onWorkspaceChange).toHaveBeenCalledWith(cleaned);
     expect(getWorkspaceInfo).toHaveBeenCalledTimes(1);
     expect(switchWorkspaceMode).not.toHaveBeenCalled();
-    expect(state.updates).toContain("Собственный сеанс больше не удерживается этим экземпляром. Свой сеанс освобождён");
+    expect(state.updates).toContain("Ваш сеанс редактора завершён.");
     expect(state.updates.some((value) => String(value).includes("Ошибка доступа:"))).toBe(false);
   });
 
@@ -104,7 +104,34 @@ describe("settings release retry async operation", () => {
     await vi.waitFor(() => expect(state.updates[state.updates.length - 1]).toBe(false));
     expect(switchWorkspaceMode).toHaveBeenCalledExactlyOnceWith(false, "");
     expect(getWorkspaceInfo).toHaveBeenCalledTimes(2);
-    expect(state.updates).toContain("Сеанс освобождён");
+    expect(state.updates).toContain("Ваш сеанс редактора завершён.");
+    expect(state.updates).not.toContain(cleaned.accessMessage);
+  });
+
+  it("shows a new editor through the live status without copying their identity to a persistent notice", async () => {
+    const current = workspace({ editor: true, editorBusy: true });
+    const next = workspace({ editorBusy: true, accessMessage: "Редактирует другой сотрудник" });
+    vi.mocked(getWorkspaceInfo).mockResolvedValueOnce(current).mockResolvedValueOnce(next);
+    vi.mocked(switchWorkspaceMode).mockResolvedValue(undefined);
+    const { click, onWorkspaceChange } = settingsAction(current, "Перейти в режим просмотра");
+    click();
+    await vi.waitFor(() => expect(state.updates[state.updates.length - 1]).toBe(false));
+    expect(onWorkspaceChange).toHaveBeenLastCalledWith(next);
+    expect(state.updates).not.toContain(next.accessMessage);
+    expect(state.updates).not.toContain("Ваш сеанс редактора завершён.");
+    expect(state.updates[state.updates.length - 2]).toBe("");
+  });
+
+  it("does not report a successful retry until the session can be verified", async () => {
+    const pending = workspace({ editorCleanupPending: true });
+    const unknown = workspace({ editorStateMessage: "Сеть недоступна" });
+    vi.mocked(getWorkspaceInfo).mockResolvedValueOnce(pending).mockResolvedValueOnce(unknown);
+    vi.mocked(switchWorkspaceMode).mockResolvedValue(undefined);
+    const { click, onWorkspaceChange } = settingsAction(pending, "Повторить освобождение своего сеанса");
+    click();
+    await vi.waitFor(() => expect(state.updates[state.updates.length - 1]).toBe(false));
+    expect(onWorkspaceChange).toHaveBeenLastCalledWith(unknown);
+    expect(state.updates).not.toContain("Ваш сеанс редактора завершён.");
   });
 
   it("does not treat an ordinary stale editor snapshot as a successful cleanup retry", async () => {
@@ -115,7 +142,7 @@ describe("settings release retry async operation", () => {
     await vi.waitFor(() => expect(state.updates[state.updates.length - 1]).toBe(false));
     expect(switchWorkspaceMode).not.toHaveBeenCalled();
     expect(state.updates.some((value) => String(value).includes("Режим редактора уже занят или изменился"))).toBe(true);
-    expect(state.updates.some((value) => String(value).includes("Собственный сеанс больше не удерживается"))).toBe(false);
+    expect(state.updates).not.toContain("Ваш сеанс редактора завершён.");
   });
 
   it("serializes double clicks before React can render the disabled state", async () => {

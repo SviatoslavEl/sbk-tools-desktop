@@ -51,6 +51,7 @@ def test_valid_utf8_metadata_round_trips_and_damaged_documents_need_explicit_err
 def test_all_synthetic_checks_accept_current_protocol_and_use_only_supplied_executable(tmp_path: Path):
     # An independent source-based unit test of the smoke assertions, not proof
     # of packaged execution. CI repeats these checks against actual binaries.
+    from scandocument import __version__
     from scandocument.extraction import extract_document
 
     worker = tmp_path / "fake-compiled-worker"
@@ -58,9 +59,12 @@ def test_all_synthetic_checks_accept_current_protocol_and_use_only_supplied_exec
     calls = []
 
     def fake_run(command, **kwargs):
-        assert command[:3] == [str(worker.resolve()), "extract", "--config"]
         assert kwargs["timeout"] == 180 and kwargs["encoding"] == "utf-8"
-        assert "PYTHONPATH" not in kwargs["env"] and "PYTHONHOME" not in kwargs["env"]
+        for key in ("PYTHONPATH", "PYTHONHOME", "SCANDOCUMENT_TESSERACT", "SCANDOCUMENT_SOFFICE", "TESSDATA_PREFIX"):
+            assert key not in kwargs["env"]
+        if command == [str(worker.resolve()), "info"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"type": "info", "version": __version__}), stderr="")
+        assert command[:3] == [str(worker.resolve()), "extract", "--config"]
         config = json.loads(Path(command[3]).read_text(encoding="utf-8"))
         calls.append(config)
         try:
@@ -70,14 +74,55 @@ def test_all_synthetic_checks_accept_current_protocol_and_use_only_supplied_exec
         except ValueError as error:
             return SimpleNamespace(returncode=1, stdout=json.dumps({"type": "error", "class": "ValueError", "message": str(error)}) + "\n", stderr="")
 
-    with patch.object(smoke.subprocess, "run", side_effect=fake_run):
+    with patch.object(smoke.subprocess, "run", side_effect=fake_run), patch.object(smoke, "exercise_document_tools") as tools:
         report = smoke.run_smoke(worker, tmp_path)
+    tools.assert_called_once()
     assert report["status"] == "passed" and report["synthetic"] is True
-    assert len(report["checks"]) == 7 and len(calls) == 7
+    assert report["workerVersion"] == __version__ and report["checks"][0]["check"] == "info"
+    assert len(report["checks"]) == 8 and len(calls) == 7
     assert sum(check["expectedRejection"] for check in report["checks"]) == 2
     assert all(Path(config["inputPath"]).parent == tmp_path for config in calls)
-    assert all(check["sourceUnchanged"] for check in report["checks"])
+    assert all(check["sourceUnchanged"] for check in report["checks"][1:])
     assert worker.read_bytes() == b"unit-test sentinel; never executed"
+
+
+def test_old_installed_worker_is_rejected_before_document_commands(tmp_path: Path):
+    worker = tmp_path / "fake-old-worker"
+    worker.write_bytes(b"old")
+    stale = SimpleNamespace(returncode=0, stdout=json.dumps({"type": "info", "version": "0.0.0"}), stderr="")
+    with patch.object(smoke.subprocess, "run", return_value=stale) as invoke, pytest.raises(ValueError, match="Stale worker"):
+        smoke.run_smoke(worker, tmp_path)
+    assert invoke.call_count == 1 and invoke.call_args.args[0] == [str(worker.resolve()), "info"]
+
+
+@pytest.mark.parametrize("events", [
+    [], [{"type": "error"}], [{"type": "progress"}], [{"type": "complete", "protocolVersion": 1}],
+    [{"type": "error"}, {"type": "complete", "protocolVersion": 2}],
+    [{"type": "complete", "protocolVersion": 2}] * 2,
+])
+def test_new_commands_require_single_success_after_optional_progress(events):
+    with pytest.raises(ValueError, match="incompatible worker"):
+        smoke.read_tool_event("\n".join(map(json.dumps, events)), "captureSubmission")
+
+
+def test_synthetic_offer_fixture_can_be_mapped_and_rechecked_without_office(tmp_path: Path):
+    from scandocument.rebid_workbook import inspect_workbook
+    from scandocument.submission_check import capture_submission, check_submission
+
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    form = originals / "Форма.xlsx"
+    smoke.write_offer_form(form)
+    inspection = inspect_workbook(form)
+    assert inspection["sha256"] == smoke.sha256(form)
+    assert {"address": "B3", "formula": True, "text": "0"} in inspection["sheets"][0]["cells"]
+    report = check_submission(originals, {"priceMinor": 122004147, "vatRate": 22, "customer": "ООО Тест",
+                                         "required": []}, lambda *_: None)
+    assert any("B3" in item["location"] for item in report["findings"])
+    captured = tmp_path / "captured"
+    captured.mkdir()
+    receipt = capture_submission(originals, captured, report["documents"], lambda *_: None)
+    assert receipt["documents"][0]["sha256"] == smoke.sha256(form) == smoke.sha256(captured / "document-0.xlsx")
 
 
 def test_report_path_never_overwrites_existing_evidence(tmp_path: Path):

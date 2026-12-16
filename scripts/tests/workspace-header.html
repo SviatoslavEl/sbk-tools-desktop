@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>СБК · Проверка верхней панели</title>
+<h1>Проверка верхней панели</h1>
+<p role="status">Загружаем интерфейс…</p>
+<iframe title="Рабочее окно" width="1024" height="720"></iframe>
+<script type="module">
+  // Open /scripts/tests/workspace-header.html on the isolated Vite preview origin.
+  const frame = document.querySelector("iframe");
+  const status = document.querySelector('[role="status"]');
+  const find = (selector) => frame.contentDocument?.querySelector(selector);
+  const tick = () => new Promise(resolve => requestAnimationFrame(resolve));
+  async function until(read) {
+    const deadline = performance.now() + 12000;
+    do {
+      if (read()) return;
+      await tick();
+    } while (performance.now() < deadline);
+    throw new Error("Интерфейс не перешёл в нужный режим");
+  }
+  async function check(width) {
+    frame.width = String(width);
+    await until(() => frame.contentWindow.innerWidth === width);
+    await frame.contentDocument.fonts.ready;
+    await tick();
+    const header = find(".topbar");
+    const buttons = header.querySelectorAll(".topbar-actions > button");
+    if (buttons.length !== 5) throw new Error("Неполный набор кнопок");
+    for (const element of [header, header.querySelector("h1"), ...buttons]) {
+      const box = element.getBoundingClientRect();
+      const hit = frame.contentDocument.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      if (!element.contains(hit) || box.left < 0 || box.right > width || element.scrollWidth > element.clientWidth + 1) {
+        throw new Error(`${width} px — перекрытие или обрезка «${element.getAttribute("aria-label") || element.innerText}»`);
+      }
+    }
+  }
+  try {
+    if ("__TAURI_INTERNALS__" in window) throw new Error("Откройте проверку в браузере");
+    frame.src = "/";
+    const selector = 'aside button[aria-label="Коммерческие предложения"]';
+    await until(() => find(selector));
+    find(selector).click();
+    await until(() => find(".topbar h1")?.textContent === "Коммерческие предложения");
+    const widths = [1366, 1181, 1180, 960, 1024];
+    for (const width of widths) await check(width);
+    find(".workspace-chat-button").click();
+    await until(() => find('.workspace-chat-button[aria-expanded="true"]'));
+    for (const width of widths) await check(width);
+    status.dataset.result = "pass";
+    status.textContent = "Панель доступна с чатом и без него при ширине " + widths.join(", ") + " px.";
+  } catch (error) {
+    status.dataset.result = "fail";
+    status.textContent = error.message;
+    throw error;
+  }
+</script>
+</html>

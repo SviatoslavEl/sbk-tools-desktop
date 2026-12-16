@@ -2,21 +2,49 @@ import type { CashFlowEvent, ContractRisk, GoNoGoCriterion, ProcurementData, Pro
 import type { ContractData } from "../contracts/types";
 import type { StaffData } from "../staff/types";
 import { calendarDaysUntil, submissionPending } from "./deadlines";
+import { toNet } from "../calculator/engine";
+import { vatRates, type VatRate } from "../calculator/types";
+import { documentIsValid } from "../staff/selection";
 
 export type RebidPreset = "comfort" | "working-minimum" | "any-price";
-export interface RebidStep { number: number; price: number; reduction: number; profit: number; margin: number; headroom: number; loss: boolean; }
+export interface RebidStep { number: number; price: number; reduction: number; profit: number; margin: number; loss: boolean; }
 
-export function buildRebidSteps(nmc: number, cost: number, count: number, reductionPercent: number, preset: RebidPreset): RebidStep[] {
-  if (!Number.isFinite(nmc) || !Number.isFinite(cost) || nmc <= 0 || cost < 0) throw new Error("Укажите корректные НМЦ и себестоимость.");
+export function buildRebidSteps(nmc: number, cost: number, count: number, reductionPercent: number, preset: RebidPreset, vatRate: VatRate): RebidStep[] {
+  const roundedNmc = Math.round(nmc * 100);
+  const nmcMinor = roundedNmc / 100 > nmc ? roundedNmc - 1 : roundedNmc;
+  const costMinor = Math.round(cost * 100);
+  if (!Number.isSafeInteger(nmcMinor) || nmcMinor <= 0 || !Number.isSafeInteger(costMinor) || cost < 0) {
+    throw new Error("Укажите положительную НМЦ и неотрицательные затраты без НДС.");
+  }
+  if (!vatRates.includes(vatRate)) throw new Error("Выберите ставку НДС для цены предложения.");
   if (!Number.isInteger(count) || count < 1 || count > 20) throw new Error("Количество шагов должно быть от 1 до 20.");
-  if (!Number.isFinite(reductionPercent) || reductionPercent <= 0 || reductionPercent > 50) throw new Error("Снижение должно быть больше 0 и не более 50%. ");
-  const floorMultiplier = preset === "comfort" ? 1.15 : preset === "working-minimum" ? 1.03 : 0;
-  return Array.from({ length: count }, (_, index) => {
-    const raw = nmc * (1 - reductionPercent / 100 * index);
-    const price = preset === "any-price" ? Math.max(0, raw) : Math.max(cost * floorMultiplier, raw);
-    const profit = price - cost;
-    return { number: index + 1, price, reduction: nmc - price, profit, margin: price ? profit / price * 100 : 0, headroom: price - cost, loss: profit < 0 };
-  });
+  if (!Number.isFinite(reductionPercent) || reductionPercent <= 0 || reductionPercent > 50) throw new Error("Снижение должно быть больше 0 и не более 50%.");
+
+  const markup = preset === "comfort" ? 15 : 3;
+  const grossFloor = preset === "any-price" ? 0n : (BigInt(costMinor) * BigInt(100 + markup) * BigInt(100 + vatRate) + 9999n) / 10000n;
+  if (grossFloor > BigInt(nmcMinor)) {
+    throw new Error("Минимальная цена выбранной стратегии с НДС выше НМЦ. Выберите другую стратегию или проверьте затраты.");
+  }
+  const floor = Number(grossFloor);
+  const steps: RebidStep[] = [];
+  for (let index = 0; index < count; index++) {
+    const priceMinor = Math.max(floor, Math.round(nmcMinor * (1 - reductionPercent / 100 * index)));
+    if (priceMinor <= 0) break;
+    if (steps[steps.length - 1]?.price === priceMinor / 100) continue;
+    const priceNetMinor = Math.round(toNet(priceMinor, vatRate, "with-vat"));
+    const profitMinor = priceNetMinor - costMinor;
+    const profit = profitMinor / 100;
+    steps.push({ number: steps.length + 1, price: priceMinor / 100, reduction: (nmcMinor - priceMinor) / 100,
+      profit, margin: priceNetMinor ? profitMinor / priceNetMinor * 100 : 0, loss: profitMinor < 0 });
+    if (priceMinor === floor) break;
+  }
+  return steps;
+}
+
+export function procurementNmcIssue(item: ProcurementData, allowUnknown = false): string | undefined {
+  if (!Number.isFinite(item.nmc) || item.nmc < 0) return "НМЦ должна быть конечной неотрицательной суммой.";
+  if (item.nmcNotRequired === true) return item.nmc === 0 ? undefined : "НМЦ указана. Снимите отметку «Заказчик не установил НМЦ» или очистите сумму.";
+  if (item.nmc === 0 && !allowUnknown) return "Укажите НМЦ больше нуля или отметьте, что заказчик её не установил.";
 }
 
 export function complianceSummary(requirements: ProcurementRequirement[]) {
@@ -25,12 +53,21 @@ export function complianceSummary(requirements: ProcurementRequirement[]) {
   return { confirmed: requirements.filter((item) => item.status === "Подтверждено").length, total: requirements.length, gaps, questions };
 }
 
+const percentValid = (value: number) => Number.isFinite(value) && value >= 0 && value <= 100;
+
+export function criterionWeightIssue(criteria: GoNoGoCriterion[]) {
+  const invalid = criteria.find(({ weight }) => !percentValid(weight));
+  if (invalid) return `Некорректно задан вес критерия «${invalid.title.trim() || "Без названия"}». Укажите число от 0 до 100.`;
+}
+
 export function calculateGoNoGo(criteria: GoNoGoCriterion[]) {
+  const issue = criterionWeightIssue(criteria);
+  if (issue) return { score: 0, decision: "Решение не принято" as const, blockingFailure: false, blockingPending: true, issue };
   const assessed = criteria.filter((criterion) => criterion.status !== "Не оценено");
-  const totalWeight = criteria.reduce((sum, criterion) => sum + Math.max(0, criterion.weight), 0);
+  const totalWeight = criteria.reduce((sum, criterion) => sum + criterion.weight, 0);
   const earnedWeight = criteria.reduce((sum, criterion) => {
     const factor = criterion.status === "Соответствует" ? 1 : criterion.status === "При условии" ? 0.5 : 0;
-    return sum + Math.max(0, criterion.weight) * factor;
+    return sum + criterion.weight * factor;
   }, 0);
   const blockingFailure = criteria.some((criterion) => criterion.blocking && criterion.status === "Не соответствует");
   const blockingPending = criteria.some((criterion) => criterion.blocking && ["При условии", "Не оценено"].includes(criterion.status));
@@ -39,12 +76,14 @@ export function calculateGoNoGo(criteria: GoNoGoCriterion[]) {
     : blockingFailure || score < 40 ? "Не участвовать"
       : blockingPending || assessed.length < criteria.length || score < 75 ? "Участвовать при выполнении условий"
         : "Участвовать";
-  return { score, decision: decision as ProcurementData["goNoGoDecision"]["calculated"], blockingFailure, blockingPending };
+  return { score, decision: decision as ProcurementData["goNoGoDecision"]["calculated"], blockingFailure, blockingPending, issue };
 }
 
 export function confirmGoNoGo(item: ProcurementData, decision: ProcurementData["goNoGoDecision"]["confirmed"], author: string, comment: string, now = new Date()) {
+  const assessment = calculateGoNoGo(item.goNoGoCriteria);
+  if (assessment.issue) throw new Error(assessment.issue);
   if (!author.trim()) throw new Error("Укажите автора решения.");
-  return { ...item, goNoGoDecision: { calculated: calculateGoNoGo(item.goNoGoCriteria).decision, confirmed: decision, author: author.trim(), decidedAt: now.toISOString(), comment: comment.trim(), inputRevision: item.revision, requiresReview: false } };
+  return { ...item, goNoGoDecision: { calculated: assessment.decision, confirmed: decision, author: author.trim(), decidedAt: now.toISOString(), comment: comment.trim(), inputRevision: item.revision, requiresReview: false } };
 }
 
 export function markSignificantChange(item: ProcurementData): ProcurementData {
@@ -80,11 +119,20 @@ export function cashFlowSummary(events: CashFlowEvent[]) {
   return { timeline, closingBalance: balance, maximumCashGap: Math.abs(Math.min(0, minimumBalance)), maximumCashGapDate: minimumDate, undatedEvents: events.filter((event) => !event.date || !Number.isFinite(event.amount)).length };
 }
 
+export function scenarioIssue(scenario: ProcurementData["participationScenarios"][number], includeName = true) {
+  const name = scenario.name || "Без названия";
+  if (!percentValid(scenario.vatRate)) return includeName ? `Ставка НДС сценария «${name}» должна быть от 0 до 100%.` : "Ставка НДС должна быть от 0 до 100%.";
+  if (!percentValid(scenario.partnerShare)) return `Некорректно задана доля партнёра в сценарии «${name}». Укажите от 0 до 100%.`;
+  if ([scenario.customerPriceGross, scenario.directCosts, scenario.overheadCosts, scenario.financingCosts, scenario.minimumPrice]
+    .some((value) => !Number.isFinite(value) || value < 0)) return `Некорректно заполнены цены или затраты сценария «${name}». Укажите неотрицательные суммы.`;
+}
+
 export function scenarioFinancials(scenario: ProcurementData["participationScenarios"][number]) {
-  if (scenario.vatRate < 0 || scenario.vatRate > 100) throw new Error("Ставка НДС должна быть от 0 до 100%.");
+  const issue = scenarioIssue(scenario, false);
+  if (issue) throw new Error(issue);
   const priceNet = scenario.customerPriceGross / (1 + scenario.vatRate / 100);
   const outputVat = scenario.customerPriceGross - priceNet;
-  const partnerCost = priceNet * Math.max(0, scenario.partnerShare) / 100;
+  const partnerCost = priceNet * scenario.partnerShare / 100;
   const fullCosts = scenario.directCosts + scenario.overheadCosts + scenario.financingCosts + partnerCost;
   const profit = priceNet - fullCosts;
   return { priceNet, outputVat, partnerCost, fullCosts, profit, margin: priceNet ? profit / priceNet * 100 : 0, markup: fullCosts ? profit / fullCosts * 100 : 0, profitability: fullCosts ? profit / fullCosts * 100 : 0, headroom: scenario.customerPriceGross - scenario.minimumPrice };
@@ -133,7 +181,8 @@ export function applicationCompleteness(item: ProcurementData) {
   const staleEvidence = item.requirements.flatMap((requirement) => requirement.evidenceLinks.filter((entry) => entry.stale).map(() => requirement.text));
   const blockers: string[] = [];
   if (!item.name.trim() || !item.customer.trim() || !item.subject.trim()) blockers.push("Заполните название, заказчика и предмет закупки.");
-  if (!Number.isFinite(item.nmc) || item.nmc <= 0) blockers.push("Укажите НМЦ больше нуля.");
+  const nmcIssue = procurementNmcIssue(item);
+  if (nmcIssue) blockers.push(nmcIssue);
   if (!item.submissionDeadline) blockers.push("Укажите срок подачи заявки.");
   if (item.requirements.length === 0) blockers.push("Требования закупки ещё не проверены.");
   for (const requirement of item.requirements) {
@@ -144,7 +193,13 @@ export function applicationCompleteness(item: ProcurementData) {
   if (!["Участвовать", "Участвовать при выполнении условий"].includes(decision.confirmed) || !decision.author.trim() || !decision.decidedAt) blockers.push("Решение об участии не подтверждено.");
   else if (decision.requiresReview || decision.inputRevision < item.revision) blockers.push("Решение об участии требует пересмотра.");
   if (decision.confirmed === "Участвовать при выполнении условий") blockers.push("Проверьте и закройте условия участия, затем подтвердите решение.");
-  if (calculateGoNoGo(item.goNoGoCriteria).decision !== "Участвовать") blockers.push("Оценка критериев участия не завершена или содержит ограничения.");
+  const assessment = calculateGoNoGo(item.goNoGoCriteria);
+  if (assessment.decision !== "Участвовать") blockers.push(assessment.issue || "Оценка критериев участия не завершена или содержит ограничения.");
+  for (const scenario of item.participationScenarios) {
+    const issue = scenarioIssue(scenario);
+    if (issue) blockers.push(issue);
+  }
+  if (item.resourcePlan.some((entry) => !percentValid(entry.loadPercent))) blockers.push("Укажите загрузку сотрудников от 0 до 100%.");
   blockers.push(...resourceConflicts(item.resourcePlan).map((entry) => entry.reason));
   if (item.resourcePlan.some((entry) => !entry.availabilityConfirmed)) blockers.push("Доступность назначенных сотрудников не подтверждена.");
   const unassessed = !item.requirements.length && !item.checklist.length;
@@ -153,10 +208,12 @@ export function applicationCompleteness(item: ProcurementData) {
 
 export function procurementWarnings(item: ProcurementData, now = new Date()) {
   const warnings: string[] = [];
+  const weightIssue = criterionWeightIssue(item.goNoGoCriteria);
+  if (weightIssue) warnings.push(weightIssue);
   if (!item.name.trim() || !item.customer.trim() || !item.subject.trim()) warnings.push("Не заполнены название, заказчик или предмет закупки.");
-  if (!Number.isFinite(item.nmc) || item.nmc <= 0) warnings.push(item.status === "Черновик" && item.nmc === 0
-    ? "НМЦ не указана. Черновик можно сохранить; для решения об участии и расчётов нужна цена."
-    : "НМЦ должна быть больше нуля.");
+  const nmcIssue = procurementNmcIssue(item, item.status === "Черновик");
+  if (nmcIssue) warnings.push(nmcIssue);
+  else if (item.nmc === 0 && item.nmcNotRequired !== true) warnings.push("НМЦ не указана. Заполните сумму или отметьте, что заказчик её не установил.");
   if ([item.resultDetails.finalPrice, item.resultDetails.actualCosts, item.resultDetails.initialPrice, item.resultDetails.bestKnownPrice].some((value) => !Number.isFinite(value) || value < 0)) warnings.push("Некорректно заполнены цены или фактические затраты результата: нужны конечные неотрицательные суммы.");
   if (item.resourcePlan.some((entry) => !Number.isFinite(entry.loadPercent) || entry.loadPercent < 0 || entry.loadPercent > 100 || (entry.startDate && entry.endDate && entry.startDate > entry.endDate))) warnings.push("Некорректно заполнен ресурсный план: загрузка от 0 до 100%, окончание не раньше начала.");
   if (item.partners.some((entry) => !Number.isFinite(entry.workShare) || entry.workShare < 0)) warnings.push("Некорректно заполнена доля партнёра: укажите неотрицательный процент.");
@@ -164,9 +221,8 @@ export function procurementWarnings(item: ProcurementData, now = new Date()) {
   const share = item.partners.reduce((sum, partner) => sum + partner.workShare, 0);
   if (share > 100) warnings.push(`Суммарная доля партнёров ${share}% превышает 100%.`);
   for (const scenario of item.participationScenarios) {
-    if (!Number.isFinite(scenario.vatRate) || scenario.vatRate < 0 || scenario.vatRate > 100) {
-      warnings.push(`Ставка НДС сценария «${scenario.name || "Без названия"}» должна быть от 0 до 100%.`);
-    }
+    const issue = scenarioIssue(scenario);
+    if (issue) warnings.push(issue);
   }
   const due = calendarDaysUntil(item.submissionDeadline, now);
   if (due != null && due < 0 && submissionPending(item)) warnings.push("Срок подачи истёк, но закупка не отмечена как поданная или завершённая.");
@@ -193,13 +249,21 @@ export function suggestedExperience(item: ProcurementData, records: Array<{ id: 
     .map((entry) => entry.id);
 }
 
-export function suggestedTeam(item: ProcurementData, records: Array<{ id: string; payload: StaffData }>): string[] {
+export function suggestedTeam(item: ProcurementData, records: Array<{ id: string; payload: StaffData }>, today = new Date().toLocaleDateString("sv-SE")): string[] {
   const need = significantWords([item.subject, ...item.requirements.map((row) => row.text)].join(" "));
+  const certificationNeed = new Set([...need].filter((word) => !/^(сертифик|сертификац|действу|налич|требу)/u.test(word)));
+  const validOn = item.submissionDeadline > today ? item.submissionDeadline : today;
   return records
     .filter((record) => record.payload.disclosureAllowed)
     .filter((record) => !item.submissionDeadline || !record.payload.availableFrom || record.payload.availableFrom <= item.submissionDeadline)
     .filter((record) => !item.submissionDeadline || !record.payload.availableTo || record.payload.availableTo >= item.submissionDeadline)
-    .map((record) => ({ id: record.id, score: relevance(need, [record.payload.role, record.payload.grade, record.payload.qualification, record.payload.experienceNotes, ...(record.payload.skills || [])]) }))
+    .map(({ id, payload }) => {
+      const profile = [payload.role, payload.grade, payload.qualification, payload.experienceNotes, ...(payload.skills || [])];
+      const certificates = (payload.documents ?? []).filter((document) => document.category === "certificate"
+        && (!document.issuedDate || document.issuedDate <= today) && documentIsValid(document, validOn));
+      const certificateFields = certificates.flatMap(({ type, name, seriesNumber }) => [type, name, seriesNumber]);
+      return { id, score: relevance(need, profile) + relevance(certificationNeed, certificateFields) };
+    })
     .filter((entry) => entry.score > 0)
     .sort((left, right) => right.score - left.score || left.id.localeCompare(right.id))
     .map((entry) => entry.id);

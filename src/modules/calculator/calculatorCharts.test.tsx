@@ -22,6 +22,37 @@ function renderCharts(input: CalculatorData, active: "structure" | "scenario" | 
 }
 
 describe("calculator chart validation state", () => {
+  it("shows a loss against net price without adding the loss to the cost base", () => {
+    const input = data({ mode: "price-to-margin", priceVatRate: 22, proposedPrice: 1_220_000, cost: 1_100_000 });
+    const html = renderCharts(input).replace(/\u00a0/g, " ");
+    expect(html).toContain("Убыток: 100 000 ₽");
+    expect(html).toContain("Убыток — 10 ₽ на каждые 100 ₽");
+    expect(html).toContain("Цена без НДС: 1 000 000 ₽");
+    expect(html).not.toContain("остаются прибылью");
+    expect(html).not.toContain("Прибыль: 0");
+    const widths = [...html.matchAll(/style="width:([\d.]+)%"/g)].map((hit) => Number(hit[1]));
+    expect(widths[0]).toBeCloseTo(100 / 1.1);
+    expect(widths[0] + widths[1]).toBeCloseTo(100);
+  });
+
+  it("includes the agent, financing and currency in the same totals as the calculation", () => {
+    const input = data({ mode: "price-to-margin", proposedPrice: 1_220_000, priceVatRate: 22, cost: 500_000,
+      currencyComponentEnabled: true, foreignAmount: 1_000, exchangeRate: 100,
+      hasAgent: true, agentType: "percent", agentPercentBase: "net", agentValue: 5, financingEnabled: true, bidGuaranteeCost: 10_000 });
+    const html = renderCharts(input).replace(/\u00a0/g, " ");
+    expect(html).toContain("Себестоимость: 600 000 ₽");
+    expect(html).toContain("Прочие расходы: 60 000 ₽");
+    expect(html).toContain("6 ₽ — прочие расходы");
+    expect(html).toContain("агентская комиссия 50 000 ₽");
+    expect(html).toContain("34 ₽ остаются прибылью");
+  });
+
+  it("does not compute a per-100 share for zero net revenue", () => {
+    const html = renderCharts(data({ mode: "price-to-margin", proposedPrice: 0 }));
+    expect(html).toContain("Цена равна нулю");
+    expect(html).not.toMatch(/каждые 100|NaN|Infinity/);
+  });
+
   it.each(["structure", "scenario", "competitors"] as const)("replaces the %s chart with a clear explanation for an impossible 100%% margin", (active) => {
     const input = data({ targetValue: 100 });
     const result = calculate(input);

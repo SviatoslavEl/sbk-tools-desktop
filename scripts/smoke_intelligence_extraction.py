@@ -1,4 +1,4 @@
-"""Verify a supplied scanner executable using only synthetic extraction fixtures.
+"""Exercise AI extraction, procurement and PDF tools on synthetic documents.
 
 Never imports the worker implementation or reads user documents. The same smoke
 runs before packaging and against the final macOS/installed Windows worker.
@@ -13,9 +13,12 @@ import subprocess
 import tempfile
 import time
 import zipfile
+from decimal import Decimal
+from xml.etree import ElementTree
 from pathlib import Path
 
 from PIL import Image
+from pypdf import PdfReader
 from reportlab.pdfgen import canvas
 
 
@@ -112,6 +115,111 @@ def create_fixtures(directory: Path) -> dict[str, Path]:
     return {"docx": word, "xlsx": workbook, "missing": missing, "shared": shared, "pdf": pdf}
 
 
+def write_offer_form(path: Path) -> None:
+    """A real, recalculable XLSX with a deliberately stale formula result."""
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    with zipfile.ZipFile(path, "x") as archive:
+        archive.writestr("[Content_Types].xml", f"""
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="{mime}.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="{mime}.worksheet+xml"/>
+</Types>""")
+        archive.writestr("_rels/.rels", f'<Relationships xmlns="{package}"><Relationship Id="r1" '
+                         f'Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        archive.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{package}"><Relationship Id="r1" '
+                         f'Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        archive.writestr("xl/workbook.xml", f'<workbook xmlns="{SHEET}" xmlns:r="{rel}"><sheets>'
+                         '<sheet name="Форма" sheetId="1" r:id="r1"/></sheets></workbook>')
+        archive.writestr("xl/worksheets/sheet1.xml", f"""
+<worksheet xmlns="{SHEET}"><sheetData>
+  <row r="1"><c r="A1" t="inlineStr"><is><t>Цена без НДС</t></is></c><c r="B1"><v>1</v></c></row>
+  <row r="2"><c r="A2" t="inlineStr"><is><t>Ставка НДС</t></is></c><c r="B2"><v>0</v></c></row>
+  <row r="3"><c r="A3" t="inlineStr"><is><t>Итого с НДС</t></is></c><c r="B3"><f>ROUND(B1*(1+B2),2)</f><v>0</v></c></row>
+</sheetData></worksheet>""")
+
+
+def exercise_document_tools(run, directory: Path, word: Path) -> None:
+    # The release pipeline runs this once before bundling and again with the
+    # installed executable. These commands exercise otherwise lazy imports.
+    cached = run("extract", word, label="unchanged", knownSha256=sha256(word))
+    assert cached["unchanged"] is True and cached["sha256"] == sha256(word) and cached["fragments"] == []
+
+    form = directory / "Форма.xlsx"
+    write_offer_form(form)
+    inspection = run("inspectRebidWorkbook", form)
+    assert inspection["sha256"] == sha256(form)
+    assert any(cell["address"] == "B3" and cell["formula"] for cell in inspection["sheets"][0]["cells"])
+    mapping = {key: {"sheet": "Форма", "address": address}
+               for key, address in (("price", "B1"), ("rate", "B2"), ("total", "B3"))}
+    offers = directory / "offers"
+    offers.mkdir()
+    amounts = [122004148, 109800000]
+    generated = run("generateRebidWorkbooks", form, outputDirectory=str(offers), sha256=inspection["sha256"],
+                    vatRate=22, mapping={**mapping, "netPrice": True},
+                    steps=[{"number": n, "priceMinor": value} for n, value in enumerate(amounts, 1)])
+    assert "publicationError" not in generated and len(set(generated["outputPaths"])) == len(amounts)
+    for name, price in zip(generated["outputPaths"], amounts, strict=True):
+        assert Path(name).resolve().parent == offers.resolve()
+        with zipfile.ZipFile(name) as archive:
+            sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            total = sheet.find(f".//{{{SHEET}}}c[@r='B3']")
+            assert total is not None and total.findtext(f"{{{SHEET}}}f") == "ROUND(B1*(1+B2),2)"
+            assert Decimal(total.findtext(f"{{{SHEET}}}v")) * 100 == price
+
+    # Check that the *generated* first bid differs by one kopeck from the
+    # requested total and that the captured document has identical bytes.
+    first = Path(generated["outputPaths"][0])
+    package = directory / "bid.zip"
+    with zipfile.ZipFile(package, "x") as archive:
+        archive.write(first, "КП.xlsx")
+    checked = run("checkSubmission", package, priceMinor=amounts[0] - 1, vatRate=22, customer="ООО Тест", required=[])
+    assert checked["parsedCount"] == 1
+    assert any("B3" in item["location"] and "1220041.48" in item["message"] for item in checked["findings"])
+    captured = directory / "captured"
+    captured.mkdir()
+    receipt = run("captureSubmission", package, selected=checked["documents"], captureDirectory=str(captured))
+    assert receipt["documents"][0]["sha256"] == sha256(first) == sha256(captured / "document-0.xlsx")
+
+    source = directory / "mask-source.pdf"
+    output = directory / "verified.pdf"
+    pdf = canvas.Canvas(str(source), pagesize=(400, 500))
+    pdf.setTitle("PRIVATEQA")
+    pdf.setFont("Helvetica", 22)
+    pdf.drawString(40, 395, "PRIVATEQA")
+    pdf.drawString(40, 210, "Public document 12345")
+    pdf.save()
+    preview = run("preview", source, outputPath=str(directory / "mask-preview.png"))
+    verified = run("anonymizePdf", source, outputPath=str(output), sensitiveTerms=["PRIVATEQA"],
+                   expectedSourceFingerprint=preview["sourceFingerprint"],
+                   redactions=[{"pages": [0], "x": 0.05, "y": 0.1, "width": 0.7, "height": 0.2}])
+    assert verified["blankPages"] == [] and verified["pagesWithoutRecognizedText"] == []
+    with output.open("rb") as stream:
+        reader = PdfReader(stream, strict=True)
+        assert len(reader.pages) == 1 and not reader.pages[0].extract_text().strip()
+        assert "PRIVATEQA" not in str(reader.metadata)
+
+
+def read_tool_event(stdout: str, operation: str) -> dict:
+    if len(stdout.encode("utf-8")) > MAX_EVENT_BYTES:
+        raise ValueError(f"{operation}: oversized event stream")
+    events = [json.loads(line) for line in stdout.splitlines()]
+    expected = {"info": "info", "extract": "extraction", "preview": "preview"}.get(operation, "complete")
+    if (not events or not all(isinstance(item, dict) for item in events)
+            or any(item.get("type") != "progress" for item in events[:-1])
+            or events[-1].get("type") != expected
+            or (operation != "info" and events[-1].get("protocolVersion") != 2)):
+        raise ValueError(f"{operation}: incompatible worker response")
+    if operation == "info":
+        expected_version = json.loads((Path(__file__).resolve().parents[1] / "package.json").read_text("utf-8"))["version"]
+        if events[-1].get("version") != expected_version:
+            raise ValueError(f"Stale worker version {events[-1].get('version')}, expected {expected_version}")
+    return events[-1]
+
+
 def run_smoke(worker: Path, directory: Path, runtime: Path | None = None) -> dict:
     require_runtime_assertions()
     worker = worker.resolve()
@@ -122,34 +230,43 @@ def run_smoke(worker: Path, directory: Path, runtime: Path | None = None) -> dic
     worker_digest = sha256(worker)
     files = create_fixtures(directory)
     environment = dict(os.environ)
-    for name in ("PYTHONPATH", "PYTHONHOME", "SCANDOCUMENT_SOFFICE"):
+    for name in ("PYTHONPATH", "PYTHONHOME", "SCANDOCUMENT_SOFFICE", "SCANDOCUMENT_TESSERACT", "TESSDATA_PREFIX"):
         environment.pop(name, None)
     if runtime is not None:
         environment["SCANDOCUMENT_RESOURCE_ROOT"] = str(runtime.resolve())
     reports: list[dict] = []
 
-    def run(label: str, source: Path, *, rejected: bool = False, **options) -> dict:
-        before = sha256(source)
-        config = directory / f"{label}.config.json"
-        config.write_text(json.dumps({"protocolVersion": 2, "inputPath": str(source), **options}), encoding="utf-8")
+    def invoke(operation: str, source: Path | None = None, *, label: str | None = None,
+               rejected: bool = False, **options) -> dict:
+        label = label or operation
+        command = [str(worker), operation]
+        if source is not None:
+            before = sha256(source)
+            config = directory / f"{label}.config.json"
+            config.write_text(json.dumps({"protocolVersion": 2, "inputPath": str(source), **options}), encoding="utf-8")
+            command.extend(["--config", str(config)])
         started = time.perf_counter()
-        result = subprocess.run([str(worker), "extract", "--config", str(config)], env=environment,
-                                capture_output=True, text=True, encoding="utf-8", timeout=180)
+        result = subprocess.run(command, env=environment, capture_output=True, text=True, encoding="utf-8", timeout=180)
         elapsed = time.perf_counter() - started
         (directory / f"{label}.jsonl").write_text(result.stdout, encoding="utf-8")
         (directory / f"{label}.stderr.log").write_text(result.stderr, encoding="utf-8")
         if (result.returncode != 0) != rejected:
             raise ValueError(f"{label}: unexpected executable exit code {result.returncode}")
-        event = read_event(result.stdout, rejected=rejected)
-        if sha256(source) != before or not rejected and event.get("sha256") != before:
+        extracting = operation == "extract" and "knownSha256" not in options
+        event = read_event(result.stdout, rejected=rejected) if extracting else read_tool_event(result.stdout, operation)
+        if source is not None and (sha256(source) != before or extracting and not rejected and event.get("sha256") != before):
             raise ValueError(f"{label}: original bytes or extraction hash changed")
         reports.append({"check": label, "exitCode": result.returncode, "expectedRejection": rejected,
-                        "elapsedSeconds": round(elapsed, 4), "sourceUnchanged": True,
+                        "elapsedSeconds": round(elapsed, 4), **({"sourceUnchanged": True} if source is not None else {}),
                         **({"engine": event["extractionEngineVersion"], "characters": len(event["extractedText"]),
                             "fragmentCount": len(event["fragments"]), "coverage": event["coverage"],
-                            "sheets": event["sheets"], "warnings": event["warnings"]} if not rejected else {})})
+                            "sheets": event["sheets"], "warnings": event["warnings"]} if extracting and not rejected else {})})
         return event
 
+    def run(label: str, source: Path, **options) -> dict:
+        return invoke("extract", source, label=label, **options)
+
+    info = invoke("info")
     word = run("docx-nested-tab-footnote", files["docx"])
     assert "Сертификат QA – не менее 5;\tУсловие\nНовая строка[Сноска 3]" in word["extractedText"]
     assert "Только синтетический текст сноски." in word["extractedText"]
@@ -180,10 +297,11 @@ def run_smoke(worker: Path, directory: Path, runtime: Path | None = None) -> dic
     assert hybrid["coverage"] == {"complete": False, "requiresOcr": True, "pagesWithoutText": [2], "pagesWithImages": [2]}
     assert hybrid["fragments"][1]["hasImages"] is True and hybrid["fragments"][1]["textCoverage"] == "partial"
     assert hybrid["fragments"][1]["text"] == "" and len(hybrid["warnings"]) >= 2
+    exercise_document_tools(invoke, directory, files["docx"])
     if sha256(worker) != worker_digest:
         raise ValueError("Scanner executable changed during extraction checks")
     return {"status": "passed", "synthetic": True, "extractionEngineVersion": ENGINE,
-            "worker": str(worker), "workerSha256": worker_digest, "checks": reports}
+            "worker": str(worker), "workerVersion": info["version"], "workerSha256": worker_digest, "checks": reports}
 
 
 def main() -> None:

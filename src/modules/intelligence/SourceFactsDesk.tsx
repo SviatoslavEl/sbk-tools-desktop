@@ -28,7 +28,7 @@ export function SourceFactsDesk({ item, sources, inventory, pending, failed, onR
   const apply = (build: () => SourceRepair) => { try { const patch = build(); onApply(patch); setError(""); setSelected([]); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } };
   const names = Array.isArray(item.fields.lines) ? item.fields.lines : [];
   return <details className="iw-source-facts" open={open} onToggle={(event) => { const next = event.currentTarget.open; setOpen(next); if (next) onRequest(); }}>
-    <summary>Точный разбор источников — даты, условия и артикулы</summary>
+    <summary>Найти даты и условия в файлах</summary>
     {open && <div className="iw-source-facts-body">
       <p className="help-text">Это найденные программой цитаты, не новый ответ модели. Выберите применимые сведения: они изменят только этот черновик, не исходный ответ и не базу. Ручные подтверждения карточки сбросятся.</p>
       {!item.sourceIds.length && <p className="notice warning">Сначала выберите источники этой карточки.</p>}

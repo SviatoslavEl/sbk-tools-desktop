@@ -156,6 +156,9 @@ def main() -> None:
     if "windows-launcher" in installed_script or "SBKTools-runtime-$" in installed_script:
         raise SystemExit("Installed package must not use the portable extraction launcher")
     for required in (
+        'Join-Path $Root "package.json"',
+        "$Version = $ApplicationVersion",
+        "[regex]::Escape($ApplicationVersion)",
         "SBK-Tools-Fast-Setup-$SafeVersion-x64.exe",
         "verify_runtime_manifest.py",
         "resource-manifest.json",

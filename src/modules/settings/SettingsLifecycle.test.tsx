@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { About, Settings } from "./Settings";
 import { applicationBuild } from "../../lib/buildInfo";
+import { ConfirmDialog } from "../../components/Dialog";
 import { OwnerPanel } from "./OwnerPanel";
 import type { BackupListItem, WorkspaceInfo } from "../../lib/storage";
 
@@ -11,6 +12,7 @@ const hooks = vi.hoisted(() => ({
   cursor: 0, changed: false,
   slots: [] as Array<{ value?: unknown; deps?: readonly unknown[]; cleanup?: () => void }>,
   effects: [] as Array<() => void>,
+  chooseOpenPath: vi.fn(), restore: vi.fn(), verifyEncrypted: vi.fn(),
   list: vi.fn(), verify: vi.fn(), backup: vi.fn(), intelligence: vi.fn(), save: vi.fn(), reload: vi.fn(),
   readPolicy: vi.fn(), savePolicy: vi.fn(), saveTimers: vi.fn(), editor: true,
   loading: false, error: null as string | null,
@@ -33,7 +35,8 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("../../hooks/useRecords", () => ({ useRecords: () => ({ records: [], loading: hooks.loading, error: hooks.error, save: hooks.save, reload: hooks.reload }) }));
 vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: hooks.editor, message: "Редактор" }) }));
-vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), listBackups: hooks.list, verifyBackup: hooks.verify, createBackup: hooks.backup }));
+vi.mock("../../lib/files", () => ({ chooseOpenPath: hooks.chooseOpenPath, chooseDirectory: vi.fn() }));
+vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), listBackups: hooks.list, restoreBackup: hooks.restore, verifyEncryptedBackup: hooks.verifyEncrypted, verifyBackup: hooks.verify, createBackup: hooks.backup }));
 vi.mock("../intelligence/api", () => ({ getIntelligenceProviderStatus: hooks.intelligence }));
 vi.mock("../../lib/sharedWorkspace", () => ({ readAccessTimers: () => hooks.timers, saveAccessTimers: hooks.saveTimers, readSharedBackupPolicy: hooks.readPolicy, saveSharedBackupPolicy: hooks.savePolicy }));
 
@@ -63,7 +66,7 @@ beforeEach(() => {
   hooks.editor = true;
   showAbout = false;
   currentWorkspace = workspace;
-  for (const fn of [hooks.list, hooks.verify, hooks.backup, hooks.intelligence, hooks.save, hooks.reload, hooks.readPolicy, hooks.savePolicy, hooks.saveTimers]) fn.mockReset();
+  for (const fn of [hooks.chooseOpenPath, hooks.restore, hooks.verifyEncrypted, hooks.list, hooks.verify, hooks.backup, hooks.intelligence, hooks.save, hooks.reload, hooks.readPolicy, hooks.savePolicy, hooks.saveTimers]) fn.mockReset();
   hooks.list.mockResolvedValue([]); hooks.intelligence.mockResolvedValue(null); hooks.save.mockResolvedValue(undefined);
   hooks.verify.mockResolvedValue({ files: 3, unpackedBytes: 1024, sha256: "synthetic" });
   hooks.backup.mockResolvedValue(copy);
@@ -174,6 +177,31 @@ describe("settings navigation and backup confidence", () => {
     button("Проверить", section("Резервное копирование")).props.onClick?.(); await flush();
     expect(text()).not.toContain("Проверена в этом сеансе:");
     expect(text()).toContain("Ошибка проверки");
+  });
+
+  it("verifies an external encrypted file without requesting a restore, including in viewer mode", async () => {
+    hooks.editor = false;
+    hooks.chooseOpenPath.mockResolvedValue("/demo/archive.sbkbackup.ENC");
+    hooks.verifyEncrypted.mockResolvedValue({ files: 9, unpackedBytes: 8040 });
+    render(); await flush();
+    button("Проверить файл").props.onClick?.(); await flush();
+    expect(hooks.verifyEncrypted).toHaveBeenCalledWith("/demo/archive.sbkbackup.ENC", "");
+    expect(text(section("Резервное копирование"))).toContain("Повреждений не обнаружено");
+    expect(nodes().some(node => node.type === ConfirmDialog)).toBe(false);
+    expect(hooks.restore).not.toHaveBeenCalled();
+  });
+
+  it("shows a safety warning with the selected filename and discards pending restoration on role change", async () => {
+    hooks.chooseOpenPath.mockResolvedValue("C:\\Test\\База 304.sbkbackup");
+    render(); await flush();
+    button("Восстановить из файла…").props.onClick?.(); await flush();
+    const dialog = () => nodes().find(node => node.type === ConfirmDialog);
+    expect(dialog()?.props).toMatchObject({ message: expect.stringContaining("«База 304.sbkbackup»") });
+    expect(dialog()?.props).toMatchObject({ message: expect.stringContaining("без шифрования") });
+    hooks.editor = false; render(); await flush();
+    hooks.editor = true; render(); await flush();
+    expect(dialog()).toBeUndefined();
+    expect(hooks.restore).not.toHaveBeenCalled();
   });
 
   it("disables interface writes while maintenance runs and serializes repeated backup clicks", async () => {

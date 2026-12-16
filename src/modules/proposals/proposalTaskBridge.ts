@@ -39,6 +39,13 @@ type Completion = { type: "accepted" } | { type: "saved"; recordId: string }
  * AI task, grant workspace access, or approve the document's semantics. */
 export class ProposalTaskBridge {
     private readonly entries = new Map<string, ProposalTaskEntry>();
+    /** Inactive results can be reopened later without a storage read. Their
+     * in-memory edits survive, but the prior editor's write access cannot. */
+    releaseEditor() {
+        for (const [key, entry] of this.entries) {
+            if (!entry.local) this.entries.set(key, { ...entry, local: true });
+        }
+    }
     get(origin: TaskDocumentOrigin): ProposalTaskEntry | undefined { return this.entries.get(taskDocumentOriginKey(origin)); }
     ensure(origin: TaskDocumentOrigin, binding: ProposalTaskEditorBinding): ProposalTaskEntry {
         const immutable = createTaskDocumentOrigin(origin), key = taskDocumentOriginKey(immutable);

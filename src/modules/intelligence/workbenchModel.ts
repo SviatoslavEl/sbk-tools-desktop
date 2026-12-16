@@ -153,7 +153,7 @@ function extractionFieldDescription(destination: IntelligenceDestination, key: s
     procurement: { name: "Содержательное краткое название по конкретному предмету; не «Закупка», имя файла или заглушка заказчика.", licenses: "Только явно указанные лицензии и лицензионные виды деятельности, например ФСТЭК, ФСБ, ТЗКИ, с полными подпунктами и оговорками. Доверенности, декларации, сертификаты и прочие документы заявки сами по себе не являются лицензиями: сохраняй их в requirements, не в licenses.", notes: "Полностью сохранить время и часовой пояс подачи, относительные сроки и важные оговорки, которым нет отдельного поля." },
     contracts: { number: "Только заполненный номер после явного обозначения договора; название «Договор поставки», пустой шаблон, номер закона или приложения не подходят.", amount: "Общая цена договора, не штраф, лимит ответственности или компенсация. Неизвестная сумма — null, не 0.", performingLegalEntity: "Исполнитель / поставщик именно этого договора, не покупатель и не предполагаемая наша компания.", contractRole: "Не выбирать генподрядчика по умолчанию. Только прямо указанная роль нашей стороны." },
     counterparties: { name: "Полное юридическое наименование конкретной компании; сокращённое наименование сохранить отдельно в shortName.", ogrn: "Только явно указанный ОГРН / ОГРНИП этой компании. Нельзя достраивать номер по шаблону.", address: "Адрес именно этой компании, включая продолжения строки; не адрес соседней стороны." },
-    proposals: { number: "Только явно обозначенный номер КП / коммерческого предложения или его исходящий номер. Модель оборудования, артикул, номер договора, доверенности или строки таблицы не являются номером КП.", issuerName: "Поставщик / исполнитель, направляющий КП. Не превращать его в заказчика или адресата.", recipientName: "Покупатель / заказчик, которому адресовано КП, а не автор бланка.", recipientAddress: "Только адрес заказчика; адрес поставщика в шапке сюда не переносить.", validUntil: "Календарная дата только при явном указании. Относительные дни сохранить в условиях, не вычислять без основания.", deliveryTerms: "Полные сроки, гарантия и оговорки, включая срок действия предложения и условия валютного курса, если в источнике они есть.", paymentTerms: "Все этапы: аванс, окончательный платёж, проценты, сроки и события, от которых они отсчитываются, включая альтернативы приёмки или отказа. Один аванс не заменяет остальные этапы." },
+    proposals: { number: "Только явно обозначенный номер КП / коммерческого предложения или его исходящий номер. Модель оборудования, артикул, номер договора, доверенности или строки таблицы не являются номером КП.", issuerName: "Поставщик / исполнитель, направляющий КП. Не превращать его в заказчика или адресата.", recipientName: "Покупатель / заказчик, которому адресовано КП, а не автор бланка.", recipientAddress: "Только адрес заказчика; адрес поставщика в шапке сюда не переносить.", validUntil: "Календарная дата только при явном указании. Относительные дни сохранить в условиях, не вычислять без основания.", deliveryTerms: "Полные сроки, гарантия и оговорки, включая срок действия предложения и условия валютного курса, если в источнике они есть.", paymentTerms: "Все этапы: аванс, окончательный платёж, проценты, сроки и события, от которых они отсчитываются, включая альтернативы приёмки или отказа. Один аванс не заменяет остальные этапы. Если названа только цена за единицу, без условий расчёта, оставь paymentTerms пустым." },
   };
   return `${label}. ${specific[destination]?.[key] || common[key] || ""} Неизвестно — null.`;
 }
@@ -238,6 +238,11 @@ export function validateIntelligenceItem(item: IntelligenceItem): string[] {
   return errors;
 }
 
+/** A unit quote alone says nothing about when or how the client pays. */
+export function unitPriceWithoutPaymentTerms(value: unknown): boolean {
+  return typeof value === "string" && /^(?:(?:цена|стоимость|по)\s*[:—-]?\s*)?\d[\d \u00a0\u202f]*(?:[.,]\d+)?\s*(?:₽|руб(?:\.|ля|лей|ль)?|р\.|RUB|USD|EUR|€|\$)\s*(?:за\s+|\/\s*)(?:ед(?:иниц[ау])?|шт(?:ук[ау])?|услуг[ау]|комплект|час|день|месяц|кг|м)\.?$/iu.test(value.trim());
+}
+
 /** Reject the whole answer on malformed input instead of silently dropping invalid proposals. */
 export function parseIntelligenceResult(raw: string, sourceIds: readonly string[], options: { editableFields?: boolean; destinations?: readonly IntelligenceDestination[] } = {}): IntelligenceItem[] {
   if (new TextEncoder().encode(raw).byteLength > MAX_INTELLIGENCE_RESULT_BYTES) throw new Error("Ответ ИИ превышает 2 МБ.");
@@ -311,6 +316,10 @@ export function parseIntelligenceResult(raw: string, sourceIds: readonly string[
       fields: fields as Record<string, IntelligenceFieldValue>, sourceIds: ids as string[], selectedFields: Object.keys(fields),
       ...(evidence ? { evidence } : {}),
     };
+    if (item.destination === "proposals" && unitPriceWithoutPaymentTerms(item.fields.paymentTerms)) {
+      // Retain the raw answer, evidence and editable field for inspection.
+      item.selectedFields = item.selectedFields.filter(key => key !== "paymentTerms");
+    }
     const errors = validateIntelligenceItem(item);
     if (errors.length && !options.editableFields) throw new Error(`${context}: ${errors.join(" ")}`);
     return item;

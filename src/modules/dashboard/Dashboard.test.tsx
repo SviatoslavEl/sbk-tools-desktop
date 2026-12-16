@@ -2,12 +2,39 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Dashboard } from "./Dashboard";
 import { emptyProcurement } from "../procurement/types";
+import { scheduledWorkspaceRefresh } from "../../lib/workspaceRefresh";
 
-const state = vi.hoisted(() => ({ loading: false, error: null as string | null, records: {} as Record<string, unknown[]> }));
+const state = vi.hoisted(() => ({ loading: false, error: null as string | null, records: {} as Record<string, unknown[]>,
+  effects: [] as Array<() => (() => void) | void>, workspace: vi.fn(), draft: vi.fn() }));
+vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
+  useEffect: (run: () => (() => void) | void) => { state.effects.push(run); },
+}));
+vi.mock("../../lib/storage", () => ({ getWorkspaceInfo: state.workspace, readDraft: state.draft }));
 vi.mock("../../hooks/useRecords", () => ({ useRecords: (module: string) => ({ ...state, records: state.records[module] || [] }) }));
 
 describe("dashboard overview", () => {
-  beforeEach(() => { state.loading = false; state.error = null; state.records = {}; });
+  beforeEach(() => { state.loading = false; state.error = null; state.records = {}; state.effects = []; });
+  it("keeps polling workspace metadata while a slow calculator draft read finishes", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { setInterval, clearInterval }));
+    state.workspace.mockReset().mockResolvedValue(null);
+    state.draft.mockReset().mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(null), 61_000)));
+    const cleanup: Array<() => void> = [];
+    try {
+      renderToStaticMarkup(<Dashboard />);
+      for (const effect of state.effects) { const stop = effect(); if (stop) cleanup.push(stop); }
+      const timer = setInterval(() => window.dispatchEvent(scheduledWorkspaceRefresh()), 15_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(state.draft).toHaveBeenCalledOnce();
+      expect(state.workspace).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(state.draft).toHaveBeenCalledTimes(2);
+      cleanup.forEach(stop => stop());
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(state.workspace).toHaveBeenCalledTimes(6);
+      clearInterval(timer);
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
   it("offers real navigation actions with accessible text", () => {
     const html = renderToStaticMarkup(<Dashboard onNavigate={vi.fn()} />);
     expect(html).toContain("Подготовить документ");

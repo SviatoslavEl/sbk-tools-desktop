@@ -1,3 +1,4 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import type { CompanyCard } from '../contracts/companies';
 import { createProposalLine } from './defaults';
 import { formatMoneyMinor, MAX_PROPOSAL_LINES, priceProposalLine } from './pricing';
@@ -102,9 +103,9 @@ export function ProposalLinesEditor({ lines, onChange, disabled = false, scopeIn
       title: <label className="proposal-wide">Наименование<input id={`proposal-lines.title-${line.id}`} type="text" aria-label={`${prefix}: Наименование`} value={line.title} onChange={(event) => update(index, { title: event.target.value })} /></label>,
       description: scopeInDocument ? <p className="proposal-wide help-text">Состав услуг редактируется в документе по разделам. В ценовой таблице будет короткая ссылка на него; исходный снимок описания не перезаписывается.</p> : <label className="proposal-wide">Описание<textarea id={`proposal-lines.description-${line.id}`} rows={2} aria-label={`${prefix}: Описание`} value={line.description} onChange={(event) => update(index, { description: event.target.value })} /></label>,
       unit: <label>Единица измерения<input id={`proposal-lines.unit-${line.id}`} type="text" aria-label={`${prefix}: Единица измерения`} value={line.unit} onChange={(event) => update(index, { unit: event.target.value })} /></label>,
-      quantity: <label>Количество<input id={`proposal-lines.quantity-${line.id}`} type="text" inputMode="decimal" aria-label={`${prefix}: Количество`} value={line.quantity} onChange={(event) => update(index, { quantity: event.target.value })} /></label>,
-      price: <label>Цена за единицу, ₽<input id={`proposal-lines.unitPrice-${line.id}`} type="text" inputMode="decimal" aria-label={`${prefix}: Цена за единицу, ₽`} value={line.unitPrice} onChange={(event) => update(index, { unitPrice: event.target.value })} /></label>,
-      discount: <label>Скидка, %<input id={`proposal-lines.discountPercent-${line.id}`} type="text" inputMode="decimal" aria-label={`${prefix}: Скидка, %`} value={line.discountPercent} onChange={(event) => update(index, { discountPercent: event.target.value })} /></label>,
+      quantity: <label>Количество<GroupedNumberInput id={`proposal-lines.quantity-${line.id}`} aria-label={`${prefix}: Количество`} value={line.quantity} onValueChange={(numberText) => update(index, { quantity: numberText })} /></label>,
+      price: <label>Цена за единицу, ₽<GroupedNumberInput id={`proposal-lines.unitPrice-${line.id}`} aria-label={`${prefix}: Цена за единицу, ₽`} value={line.unitPrice} onValueChange={(numberText) => update(index, { unitPrice: numberText })} /></label>,
+      discount: <label>Скидка, %<GroupedNumberInput id={`proposal-lines.discountPercent-${line.id}`} aria-label={`${prefix}: Скидка, %`} value={line.discountPercent} onValueChange={(numberText) => update(index, { discountPercent: numberText })} /></label>,
       tax: <label>НДС<select id={`proposal-lines.tax-${line.id}`} aria-label={`${prefix}: НДС`} value={line.tax.kind === 'none' ? 'none' : String(line.tax.rate)} onChange={(event) => {
 const rate = VAT_RATES.find((candidate) => String(candidate) === event.target.value);
 if (event.target.value === 'none') update(index, { tax: { kind: 'none' } });

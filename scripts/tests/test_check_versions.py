@@ -77,6 +77,25 @@ class VersionConsistencyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "exactly one local package"):
                     versions.check_versions(self.root)
 
+    def test_rejects_changed_dependency_version_with_the_old_archive(self) -> None:
+        package_lock = json.loads((self.root / "package-lock.json").read_text())
+        package_lock["packages"]["node_modules/example"] = {
+            "version": "3.0.0", "resolved": "https://registry.npmjs.org/example/-/example-2.9.0.tgz",
+        }
+        self.write("package-lock.json", json.dumps(package_lock))
+        with self.assertRaisesRegex(ValueError, "example.*archive"):
+            versions.check_versions(self.root)
+
+    def test_requires_the_notes_for_this_release_only(self) -> None:
+        self.write("docs/releases/v2.9.0.md", "Предыдущая версия")
+        with self.assertRaisesRegex(ValueError, "Missing release notes"):
+            versions.check_release_notes(self.root, "3.0.0")
+        self.write("docs/releases/v3.0.0.md", "  \n")
+        with self.assertRaisesRegex(ValueError, "Missing release notes"):
+            versions.check_release_notes(self.root, "3.0.0")
+        self.write("docs/releases/v3.0.0.md", "Изменения")
+        versions.check_release_notes(self.root, "3.0.0")
+
     def test_rejects_wrong_release_tag(self) -> None:
         with self.assertRaisesRegex(ValueError, "Tag v2.9.0"):
             versions.check_versions(self.root, "v2.9.0")

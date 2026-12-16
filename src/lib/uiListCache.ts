@@ -1,5 +1,6 @@
 import type { StoredRecord } from "./storage";
 import { networkAccessEvent, networkAccessIsPaused } from "./networkDiagnostics";
+import { isScheduledWorkspaceRefresh } from "./workspaceRefresh";
 
 /** UI-only RAM snapshots. Fresh validation reads must continue using storage directly. */
 export interface UiListData<T = unknown, D = unknown> {
@@ -54,9 +55,12 @@ function queueRefresh(module: string, entry: Entry) {
     if (entries.get(module) === entry && entry.listeners.size && entry.loader && !blocked(module)) void ensureUiListSnapshot(module, entry.loader);
   });
 }
-function invalidate(module: string | undefined, clear = false) {
+function invalidate(module: string | undefined, clear = false, scheduled = false) {
   for (const [key, entry] of entries) {
     if (module !== undefined && key !== module) continue;
+    // Let even the slowest list finish. A manual change, write, disconnect or
+    // workspace switch still invalidates its generation unconditionally.
+    if (scheduled && entry.flight) continue;
     entry.generation++;
     // A refresh invalidates the answer, not the native operation. Keep one
     // physical request in flight and coalesce a trailing refresh. A new root
@@ -85,7 +89,7 @@ function installEvents() {
   eventTarget = window;
   paused = networkAccessIsPaused();
   const target = window;
-  const refresh = () => invalidateUiLists();
+  const refresh = (event: Event) => invalidate(undefined, false, isScheduledWorkspaceRefresh(event));
   const status = (event: Event) => {
     const workspace = (event as CustomEvent<Parameters<typeof setUiListWorkspace>[0]>).detail;
     if (workspace?.root) setUiListWorkspace(workspace);

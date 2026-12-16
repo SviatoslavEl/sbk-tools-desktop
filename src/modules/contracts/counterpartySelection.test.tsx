@@ -1,7 +1,9 @@
 import { isValidElement, type ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CounterpartiesRegistry } from "./Counterparties";
 import { emptyCompany, type CompanyCard } from "./companies";
+import { CompanyEditor } from "./CompanyDirectory";
+import { setViewStateWorkspace } from "../../hooks/useViewState";
 import { ConfirmDialog } from "../../components/Dialog";
 
 const hooks = vi.hoisted(() => ({ index: 0, values: [] as unknown[], companies: [] as CompanyCard[], archive: vi.fn(), loading: false, error: "" }));
@@ -11,16 +13,32 @@ vi.mock("react", async (original) => ({
   useState: (initial: unknown) => { const index = hooks.index++; if (!(index in hooks.values)) hooks.values[index] = typeof initial === "function" ? initial() : initial; return [hooks.values[index], (next: unknown) => { hooks.values[index] = typeof next === "function" ? next(hooks.values[index]) : next; }]; },
 }));
 vi.mock("../../hooks/useRecords", () => ({ useRecords: () => ({ records: [], loading: false, error: "", reload: vi.fn() }) }));
+vi.mock("react-dom", () => ({ createPortal: (element: ReactNode) => element }));
 vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: true }) }));
 vi.mock("./CompanyDirectory", () => ({ CompanyEditor: () => null, useCompanyDirectory: () => ({ companies: hooks.companies, error: hooks.error, loading: hooks.loading, setCompaniesArchived: hooks.archive, reload: vi.fn() }) }));
 
-type Props = { children?: ReactNode; onClick?: () => void; onChange?: (event: { target: { checked: boolean; value: string } }) => void; "aria-label"?: string; message?: string; onConfirm?: () => Promise<void> };
+type Props = { children?: ReactNode; company?: CompanyCard; onClick?: () => void; onChange?: (event: { target: { checked: boolean; value: string } }) => void; "aria-label"?: string; message?: string; onConfirm?: () => Promise<void> };
 function text(node: ReactNode): string { if (typeof node === "string" || typeof node === "number") return String(node); if (Array.isArray(node)) return node.map(text).join(""); return isValidElement<Props>(node) ? text(node.props.children) : ""; }
 function find(node: ReactNode, predicate: (type: unknown, props: Props) => boolean): Props | undefined {
   if (Array.isArray(node)) { for (const child of node) { const result = find(child, predicate); if (result) return result; } }
   else if (isValidElement<Props>(node)) { if (predicate(node.type, node.props)) return node.props; return find(node.props.children, predicate); }
 }
 const render = () => { hooks.index = 0; return CounterpartiesRegistry(); };
+describe("new counterparty uses the active directory section", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setViewStateWorkspace("");
+  });
+  it.each([["Внутренние", "internal"], ["Внешние", "external"], ["Все", "external"]])("opens a new card from %s", (section, expected) => {
+    hooks.values = [];
+    setViewStateWorkspace("new-counterparty");
+    vi.stubGlobal("document", { body: {} });
+    const click = (name: string) => find(render(), (type, props) => type === "button" && text(props.children) === name)!.onClick!();
+    click(section);
+    click("Добавить компанию");
+    expect(find(render(), (type) => type === CompanyEditor)?.company).toMatchObject({ scope: expected, name: "" });
+  });
+});
 describe("counterparty batch actions use only explicit checkboxes", () => {
   beforeEach(() => { hooks.values = []; hooks.archive.mockReset(); hooks.loading = false; hooks.error = ""; hooks.companies = ["Первая", "Вторая"].map((name, index) => ({ ...emptyCompany("2026-09-17", String(index)), name })); });
   it("does not offer bulk actions before selecting, then confirms the exact company names", async () => {

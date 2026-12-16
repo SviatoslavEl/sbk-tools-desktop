@@ -29,6 +29,18 @@ describe("procurement price source actual UI confirmation", () => {
     const ui = setup(); expect(ui.create().disabled).toBe(true); ui.create().onClick!();
     expect(ui.onCreate).not.toHaveBeenCalled(); expect(text(ui.render())).toContain("Выберите существующий сценарий");
   });
+  it.each([[1_220_000, "1\u202f220\u202f000,00", "1220000.00"], [1_220_000.05, "1\u202f220\u202f000,05", "1220000.05"]] as const)(
+    "groups %s in the selector and keeps the original decimal price in the draft", (amount, shown, stored) => {
+      const ui = setup();
+      ui.data.participationScenarios[2].customerPriceGross = amount;
+      expect(text(ui.render())).toContain(`${shown} ₽`);
+      ui.choose("scenario:profit"); ui.create().onClick!();
+      const draft = ui.onCreate.mock.calls[0][0];
+      expect(draft.lines[0].unitPrice).toBe(stored);
+      expect(draft).not.toHaveProperty("nmc");
+      expect(draft).not.toHaveProperty("directCosts");
+    },
+  );
   it("blocks a loss-making source until its explicit checkbox is checked", () => {
     const ui = setup(); ui.choose("scenario:loss-a"); expect(ui.create().disabled).toBe(true);
     ui.create().onClick!(); expect(ui.onCreate).not.toHaveBeenCalled();

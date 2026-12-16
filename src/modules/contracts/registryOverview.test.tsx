@@ -46,6 +46,18 @@ describe("compact registry overview without losing access to details", () => {
     expect(html).not.toContain("<style>");
   });
 
+  it("keeps kopecks in contract rows and handles legacy formatted amounts", () => {
+    state.records["contract-experience"] = [
+      record("a", { ...emptyContract(), number: "0012345", amount: 1234567.89, paidAmount: 1234567.99 }),
+      record("b", { ...emptyContract(), number: "0012346", amount: "12 345,60 ₽" }),
+    ];
+    const html = renderToStaticMarkup(<ContractsRegistry />);
+    expect(html).toContain('class="registry-money">1\u00a0234\u00a0567,89 ₽');
+    expect(html).toContain('class="registry-money">0,10 ₽');
+    expect(html).toContain('class="registry-money">12\u00a0345,60 ₽');
+    expect(html).not.toContain("не число");
+  });
+
   it("keeps staff selection/history/actions and four default overview columns", () => {
     const data = { ...emptyStaff(), fullName: "Тестовый сотрудник" };
     state.records.staff = [record("staff", data)];

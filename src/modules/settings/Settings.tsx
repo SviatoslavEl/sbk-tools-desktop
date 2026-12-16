@@ -1,3 +1,4 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
 import { useRecords } from "../../hooks/useRecords";
@@ -39,6 +40,8 @@ import { editorStatus, unavailableWorkspaceInfo } from "../../lib/editorStatus";
 import { applicationBuild } from "../../lib/buildInfo";
 import "./settings.css";
 
+const releaseConfirmed = "Ваш сеанс редактора завершён.";
+
 interface AppSettings {
   expiryDays: 30 | 60 | 90;
   collapsedSidebar: boolean;
@@ -64,6 +67,7 @@ export function Settings({
   const [section, setSection] = useState("workspace");
   const [backupLoading, setBackupLoading] = useState(true);
   const [backupError, setBackupError] = useState("");
+  const [verificationMessage, setVerificationMessage] = useState("");
   const [verification, setVerification] = useState<{ path: string; at: string } | null>(null);
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
   const maintenanceOperation = useRef(false);
@@ -79,12 +83,19 @@ export function Settings({
   useEffect(() => setOwnerPanelExpanded(false), [workspace.root]);
   const [message, setMessage] = useState("");
   const [accessMessage, setAccessMessage] = useState("");
+  useEffect(() => {
+    setAccessMessage((previous) => previous === releaseConfirmed ? "" : previous);
+  }, [workspace.root, workspace.editor, workspace.editorOwner?.startedAt]);
   const [restorePath, setRestorePath] = useState("");
   const [backups, setBackups] = useState<BackupListItem[]>([]);
   const [retention, setRetention] = useState(10);
   const [retentionDays, setRetentionDays] = useState(180);
   const [encryptBackup, setEncryptBackup] = useState(false);
   const [backupPassword, setBackupPassword] = useState("");
+  useEffect(() => {
+    setRestorePath("");
+    setBackupPassword("");
+  }, [workspace.root, workspaceAccess.editor]);
   const [workspacePassword, setWorkspacePassword] = useState("");
   const [newWorkspacePassword, setNewWorkspacePassword] = useState("");
   const currentWorkspacePasswordError = workspacePassword
@@ -145,6 +156,7 @@ export function Settings({
     setBackupPolicy(null);
     void loadBackupPolicy();
     setVerification(null);
+    setVerificationMessage("");
     void reloadBackups();
     return () => { policyLoad.current += 1; };
   }, [workspace.root]);
@@ -189,7 +201,7 @@ export function Settings({
     // successful result into a spurious "editor changed" failure.
     if (requestedOwnRetry && !current.editor && !current.editorCleanupPending) {
       setWorkspacePassword("");
-      setAccessMessage(`Собственный сеанс больше не удерживается этим экземпляром. ${current.accessMessage}`);
+      setAccessMessage(editorStatus(current).unknown ? "" : releaseConfirmed);
       return;
     }
     const currentStatus = editorStatus(current);
@@ -206,7 +218,10 @@ export function Settings({
     await switchWorkspaceMode(toEditor, workspacePassword);
     const next = await refreshWorkspace();
     setWorkspacePassword("");
-    setAccessMessage(next.accessMessage);
+    // The live status above already reflects the current editor. A separate
+    // copy of it would go stale as soon as another user switches modes.
+    const released = requestedOwnRetry && !next.editor && !next.editorCleanupPending && !editorStatus(next).unknown;
+    setAccessMessage(released ? releaseConfirmed : "");
   });
   const saveWorkspacePassword = () => runAccessOperation(async () => {
     const current = await refreshWorkspace();
@@ -225,9 +240,9 @@ export function Settings({
     }
     setAccessMessage("Сохраняем пароль рабочей папки…");
     await setWorkspaceAccessPassword(workspacePassword, newWorkspacePassword);
-    const next = await refreshWorkspace();
+    await refreshWorkspace();
     setWorkspacePassword(""); setNewWorkspacePassword("");
-    setAccessMessage(next.accessMessage);
+    setAccessMessage("Пароль рабочей папки сохранён.");
   });
   const refreshSettings = () => runAccessOperation(async () => {
     setMessage("Обновляем сведения об общей папке…");
@@ -275,32 +290,31 @@ export function Settings({
     }
   };
   const verify = async (path: string) => {
-    setMessage("Проверяем целостность файлов и баз в резервной копии…");
+    setVerificationMessage("Проверяем целостность файлов и баз в резервной копии…");
     setVerification(null);
     try {
-      const result = path.endsWith(".enc")
+      const result = path.toLowerCase().endsWith(".enc")
         ? await verifyEncryptedBackup(path, backupPassword)
         : await verifyBackup(path);
-      setMessage(
+      setVerificationMessage(
         `Копия проверена: ${result.files} файлов, ${(result.unpackedBytes / 1024 / 1024).toFixed(1)} МБ. Повреждений не обнаружено.`,
       );
       setVerification({ path, at: new Date().toLocaleString("ru-RU") });
     } catch (reason) {
-      setMessage(`Ошибка проверки: ${String(reason)}`);
+      setVerificationMessage(`Ошибка проверки: ${String(reason)}`);
     }
   };
-  const selectRestore = async () => {
-    const path = await chooseOpenPath("Выберите резервную копию", [
-      "sbkbackup",
-      "enc",
-    ]);
-    if (path) setRestorePath(path);
+  const selectBackup = async (action: "verify" | "restore") => {
+    const path = await chooseOpenPath("Выберите резервную копию", ["sbkbackup", "enc"]);
+    if (!path) return;
+    if (action === "verify") await verify(path);
+    else setRestorePath(path);
   };
   const restore = async () => {
     const path = restorePath;
     setMessage("Восстанавливаем данные…");
     try {
-      if (path.endsWith(".enc"))
+      if (path.toLowerCase().endsWith(".enc"))
         await restoreEncryptedBackup(path, backupPassword);
       else await restoreBackup(path);
       setBackupPassword("");
@@ -404,7 +418,7 @@ export function Settings({
               <p className="help-text" id="new-workspace-password-hint">{workspacePasswordHint}</p>
               <button className="primary" type="button" disabled={!newWorkspacePassword || Boolean(newWorkspacePasswordError)} onClick={() => void saveWorkspacePassword()}>Включить вход по паролю</button>
               <button className="secondary" type="button" onClick={() => void changeWorkspaceMode(false)}>Перейти в режим просмотра</button>
-            </> : <><p className="help-text">{editor.canAcquire ? "Редактор свободен. Можно включить редактирование без перезапуска программы." : "Вход станет доступен после подтверждения свободного режима редактора."}</p><button className="primary" type="button" disabled={!editor.canAcquire} onClick={() => void changeWorkspaceMode(true)}>Войти в режим редактирования</button></>}
+            </> : <>{editor.canAcquire && <p className="help-text">Можно включить редактирование без перезапуска программы.</p>}<button className="primary" type="button" disabled={!editor.canAcquire} onClick={() => void changeWorkspaceMode(true)}>Войти в режим редактирования</button></>}
           </fieldset>
           {accessBusy && <p className="help-text" role="status">Проверяем и обновляем доступ…</p>}
           {accessMessage && <div className="notice" role="status">{accessMessage}</div>}
@@ -562,8 +576,8 @@ export function Settings({
           <p className="help-text" role="status">{policyLoading ? "Загружаем общую политику резервирования…" : backupPolicy?.source === "shared" ? "Расписание и сроки хранения общие для всех компьютеров. Изменения вступают в силу после сохранения." : backupPolicy?.source === "local-fallback" ? "В общей папке политика ещё не задана. Показаны прежние настройки только этого компьютера. Сохраните их, чтобы сделать общими." : "Общая политика недоступна. Настройки не изменены."}</p>
           {policyError && <div className="notice error" role="alert"><span>{policyError}</span><button type="button" disabled={policyLoading || maintenanceBusy} onClick={() => void loadBackupPolicy()}>Повторить чтение политики</button></div>}
           <div className="retention-row">
-            <label>Хранить незакреплённых копий<input disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || maintenanceBusy} type="number" min="1" max="100" value={retention} onChange={(event) => setRetention(Number(event.target.value))} /></label>
-            <label>Не дольше, дней<input disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || maintenanceBusy} type="number" min="1" max="3650" value={retentionDays} onChange={(event) => setRetentionDays(Number(event.target.value))} /></label>
+            <label>Хранить незакреплённых копий<GroupedNumberInput disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || maintenanceBusy} min="1" max="100" value={retention} onValueChange={(numberText) => setRetention(Number(numberText))} /></label>
+            <label>Не дольше, дней<GroupedNumberInput disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || maintenanceBusy} min="1" max="3650" value={retentionDays} onValueChange={(numberText) => setRetentionDays(Number(numberText))} /></label>
           </div>
           <button type="button" className="secondary" disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || !backupPolicy || maintenanceBusy} onClick={() => void saveBackupPolicy()}>Сохранить общую политику</button>
           {Boolean(backupPolicy?.policy.lastSuccessAt) && <p className="help-text">Последняя автоматическая копия создана: {new Date(backupPolicy!.policy.lastSuccessAt).toLocaleString("ru-RU")}. Целостность этим статусом не подтверждается — используйте «Проверить».</p>}
@@ -602,10 +616,14 @@ export function Settings({
         </div>
         <div className="surface-body settings-actions">
           <p>
-            Копия содержит отдельные базы всех инструментов и сохранённые
-            вложения.
+            Копия содержит базы всех инструментов и сохранённые вложения.
+            Можно проверить файл без замены данных.
           </p>
-          <div className="notice neutral" role="status"><strong>{backupLoading ? "Проверяем список копий…" : backupError ? "Состояние резервных копий не подтверждено" : latestBackup ? `Последняя копия: ${new Date(latestBackup.modifiedAt).toLocaleString("ru-RU")}` : "Резервных копий пока нет"}</strong><span>{verification ? `Проверена в этом сеансе: ${verification.path.split(/[\\/]/).pop()} · ${verification.at}` : "Целостность существующих копий в этом сеансе не проверялась."}</span></div>
+          <div className={`notice ${verificationMessage.startsWith("Ошибка") ? "error" : "neutral"}`} role="status">
+            <strong>{backupLoading ? "Проверяем список копий…" : backupError ? "Состояние резервных копий не подтверждено" : latestBackup ? `Последняя копия: ${new Date(latestBackup.modifiedAt).toLocaleString("ru-RU")}` : "Резервных копий пока нет в рабочей папке"}</strong>
+            {verification && <span>Проверена в этом сеансе: {verification.path.split(/[\\/]/).pop()} · {verification.at}</span>}
+            <span>{verificationMessage || "Целостность существующих копий в этом сеансе не проверялась."}</span>
+          </div>
           {backupError && <div className="notice error" role="alert"><span>{backupError}</span><button type="button" onClick={() => void reloadBackups()}>Повторить загрузку</button></div>}
           <fieldset disabled={maintenanceBusy} aria-busy={maintenanceBusy} className="settings-actions">
           <div className="button-row">
@@ -617,13 +635,16 @@ export function Settings({
             >
               Создать резервную копию
             </button>
+            <button className="secondary" type="button" onClick={() => void runMaintenance(() => selectBackup("verify"))}>
+              Проверить файл
+            </button>
             <button
               className="secondary"
               disabled={!workspaceAccess.editor}
               type="button"
-              onClick={() => void runMaintenance(selectRestore)}
+              onClick={() => void runMaintenance(() => selectBackup("restore"))}
             >
-              Проверить / восстановить файл
+              Восстановить из файла…
             </button>
           </div>
           <div className="retention-row">
@@ -756,9 +777,9 @@ export function Settings({
       <div id="workspace-owner-panel" ref={ownerPanelRef}><OwnerPanel key={workspace.root} workspace={workspace} expanded={ownerPanelExpanded} onExpandedChange={setOwnerPanelExpanded} /></div>
       {workspaceAccess.editor && restorePath && (
         <ConfirmDialog
-          title="Проверить и восстановить данные из копии?"
-          message="Перед изменением данных архив будет полностью проверен. Текущее состояние сохранится в страховочную копию."
-          confirmLabel="Проверить и восстановить"
+          title="Заменить данные?"
+          message={`После проверки файла «${restorePath.split(/[\\/]/).pop()}» программа заменит данные и вложения разделов из архива. Перед заменой в папке backups будет создана страховочная копия всех текущих данных без шифрования. Проверьте, кому доступна эта папка.`}
+          confirmLabel="Восстановить данные"
           onClose={() => setRestorePath("")}
           onConfirm={restore}
         />

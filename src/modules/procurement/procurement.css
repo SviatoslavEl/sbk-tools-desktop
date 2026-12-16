@@ -18,3 +18,33 @@
   .procurement-drawer .price-row { display: flex; flex-wrap: wrap; }
   .procurement-drawer .price-row > * { min-width: 0; flex: 1 1 120px; }
 }
+
+.rebid-mapping-list { display: grid; gap: 8px; }
+.rebid-mapping-row { display: grid; grid-template-columns: minmax(200px, 2fr) minmax(100px, 1fr) 84px 96px; align-items: center; gap: 8px; }
+.rebid-sheet th:first-child { width: 48px; }
+.rebid-sheet th, .rebid-sheet td { padding: 0; text-align: center; }
+.rebid-sheet td button { width: 100%; min-width: 82px; max-width: 140px; min-height: 34px; padding: 4px 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid transparent; border-radius: 0; background: var(--surface); color: var(--text); }
+.rebid-sheet td button:hover, .rebid-sheet td button:focus-visible, .rebid-sheet td button.active { border-color: var(--accent, #297452); background: var(--surface-muted); }
+.rebid-workbook-steps { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.submission-dropzone { display: grid; gap: 12px; border: 1px dashed var(--line); border-radius: 10px; padding: 14px; background: var(--surface-muted); }
+.submission-dropzone.active { outline: 2px solid var(--accent, #297452); outline-offset: 2px; }
+.submission-path, .submission-findings td { overflow-wrap: anywhere; }
+.submission-path { margin: 0; }
+.submission-findings { min-width: 540px; }
+@media (max-width: 680px) {
+  .rebid-mapping-row { grid-template-columns: minmax(0, 1fr) 76px auto; }
+  .rebid-mapping-row > label { grid-column: 1 / -1; }
+}
+
+.procurement-comparison h3, .procurement-comparison h4 { margin: 0; }
+.procurement-comparison select { width: 100%; min-width: 0; }
+.procurement-quote-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.procurement-compare-quote { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.procurement-compare-quote blockquote { margin: 8px 0; color: var(--text); overflow-wrap: anywhere; }
+.procurement-quote-source { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .procurement-quote-grid { grid-template-columns: 1fr; }
+}
+.procurement-route-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.procurement-route-options button { flex: 1 1 180px; display: grid; gap: 4px; text-align: left; }
+.procurement-route-options button.active { border-color: var(--accent, #297452); }

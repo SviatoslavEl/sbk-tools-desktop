@@ -1,3 +1,4 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { invoke as tauriInvoke, networkAccessIsPaused, useNetworkAccess } from "../../lib/networkDiagnostics";
 import { trackedOperation } from "../../lib/activity";
 import { listen } from "@tauri-apps/api/event";
@@ -39,6 +40,7 @@ import { usePreviewViewport } from "./usePreviewViewport";
 import { usePreviewPanelHeight } from "./usePreviewPanelHeight";
 import { ScannerPageControls } from "./ScannerPageControls";
 import { ScannerConverter } from "./ScannerConverter";
+import { PdfAnonymizationDialog } from "./PdfAnonymizationDialog";
 import { ScannerPreparationStatus } from "./ScannerPreparationStatus";
 import { AnnotationColorPicker } from "./AnnotationColorPicker";
 import { PreviewDebounce } from "./previewDebounce";
@@ -56,6 +58,7 @@ import {
   normalizeRect,
   pointerDelta,
   resizeRect,
+  rotatePageRect,
   rotationFromPointer,
   type NormalizedRect,
   type ResizeHandle,
@@ -163,7 +166,12 @@ export function ScannerResultActionNotice({ failure, onDismiss }: { failure: Sca
   </div>;
 }
 
-export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceOcrReady }: { active?: boolean; intelligenceOcrRequest?: IntelligenceOcrRequest; onIntelligenceOcrReady?: (result: IntelligenceOcrReturn) => void }) {
+export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceOcrReady, onDismissOcrRequest }: {
+  active?: boolean;
+  intelligenceOcrRequest?: IntelligenceOcrRequest;
+  onIntelligenceOcrReady?: (result: IntelligenceOcrReturn) => void | Promise<void>;
+  onDismissOcrRequest?: (id: string) => void;
+}) {
   const network = useNetworkAccess();
   const intelligenceOcrBridge = useRef(new IntelligenceOcrBridge());
   const intelligenceOcrRequestRef = useRef(intelligenceOcrRequest);
@@ -281,6 +289,9 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   const [ocrText, setOcrText] = useState("");
   const [lowConfidenceWords, setLowConfidenceWords] = useState<Array<{ page: number; text: string; confidence: number }>>([]);
   const [redactions, setRedactions] = useState<RedactionState[]>([]);
+  const [anonymizationOpen, setAnonymizationOpen] = useState(false);
+  const isPdfSource = /\.pdf$/iu.test(inputPath);
+  const anonymizing = isPdfSource && redactions.length > 0;
   const [annotations, setAnnotations] = useState<AnnotationState[]>([]);
   const [drawingColors, setDrawingColors] = useState({ ...DEFAULT_ANNOTATION_COLORS });
   const [selectedOverlay, setSelectedOverlay] = useState<OverlaySelection>(null);
@@ -618,7 +629,26 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     if (networkAccessIsPaused()) { setIntelligenceOcrError("Доступ к файлам приостановлен. Возобновите связь с рабочей папкой перед OCR."); return; }
     intelligenceOcrBusy.current = true; setIntelligenceOcrOpening(true); setIntelligenceOcrError("");
     try {
+      const current = () => intelligenceOcrMounted.current && !networkAccessIsPaused() && request.id === intelligenceOcrRequestRef.current?.id;
+      // A reference saved in chat might point at a newer file at the same path.
+      // Verify its digest before replacing any existing scanner work.
+      let checkedRevision: string | undefined;
+      if (request.fromChat && request.expectedSha256) {
+        checkedRevision = await invoke<string>("scanner_source_revision", { path: request.inputPath });
+        if (!current()) return;
+        const extracted = await invoke<{ sha256: string }>("scanner_run", { jobId: crypto.randomUUID(), operation: "extract",
+          config: { protocolVersion: 2, inputPath: request.inputPath } });
+        if (!current()) return;
+        if (extracted.sha256?.toLowerCase() !== request.expectedSha256.toLowerCase()
+            || checkedRevision !== await invoke<string>("scanner_source_revision", { path: request.inputPath })) {
+          throw new Error("Вложение изменилось. В чате выберите нужную версию файла на компьютере.");
+        }
+        if (!current()) return;
+      }
       const loaded = await openDocumentPath(request.inputPath, false, true);
+      if (checkedRevision && current() && checkedRevision !== await invoke<string>("scanner_source_revision", { path: request.inputPath })) {
+        throw new Error("Документ изменился при открытии. Повторите выбор файла.");
+      }
       if (!intelligenceOcrMounted.current || networkAccessIsPaused() || request.id !== intelligenceOcrRequestRef.current?.id || request.inputPath !== intelligenceOcrRequestRef.current.inputPath) return;
       if (!loaded || !intelligenceOcrBridge.current.bind(request, { inputPath: request.inputPath, sourceGeneration: previewSession.current!.sourceGeneration, sourceFingerprint: loaded.sourceFingerprint })) {
         setIntelligenceOcrError("Не удалось подтвердить версию документа. Повторите загрузку из запроса ИИ."); return;
@@ -657,7 +687,14 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
       if (!intelligenceOcrMounted.current || networkAccessIsPaused()) return;
       const current = intelligenceOcrBridge.current.candidate(intelligenceOcrRequestRef.current, currentIntelligenceOcrSource(), intelligenceOcrUi.current);
       if (!current || current.id !== candidate.id || current.outputPath !== candidate.outputPath || current.sha256 !== candidate.sha256 || activeJobRef.current) return;
-      onIntelligenceOcrReady({ id: current.id, outputPath: current.outputPath, sha256: current.sha256 });
+      try {
+        await onIntelligenceOcrReady({ id: current.id, outputPath: current.outputPath, sha256: current.sha256 });
+      } catch (reason) {
+        if (intelligenceOcrMounted.current && candidate.id === intelligenceOcrRequestRef.current?.id) {
+          setIntelligenceOcrError(`Результат не передан. ${reason instanceof Error ? reason.message : String(reason)}`);
+        }
+        return;
+      }
       intelligenceOcrBridge.current.consume(intelligenceOcrRequestRef.current, currentIntelligenceOcrSource(), intelligenceOcrUi.current);
     } catch (reason) { if (intelligenceOcrMounted.current && candidate.id === intelligenceOcrRequestRef.current?.id) { intelligenceOcrBridge.current.clearResult(); setIntelligenceOcrError(`Результат не передан в ИИ. ${String(reason)}`); } }
     finally { intelligenceOcrBusy.current = false; if (intelligenceOcrMounted.current) { setIntelligenceOcrReturning(false); refreshIntelligenceOcr((value) => value + 1); } }
@@ -1031,6 +1068,12 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   const processDocument = async () => {
     if (!documentReady || activeJob) { setError("Дождитесь загрузки актуального предпросмотра документа."); return; }
     if (!inputPath) return;
+    if (anonymizing) {
+      if (!previewSession.current?.sourceFingerprint) { setError(SOURCE_CHANGED_MESSAGE); return; }
+      setDrawingTool(null);
+      setAnonymizationOpen(true);
+      return;
+    }
     await documentSaveGate.current.run(async () => {
     try {
     setRetryOperation("save");
@@ -1304,12 +1347,30 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   };
   const addOutputBlock = () => setOutputBlocks((current) => [...current, { id: crypto.randomUUID(), name: `Блок ${current.length + 1}`, pageRange: "" }]);
   const updateOutputBlock = (id: string, update: Partial<OutputBlockDefinition>) => setOutputBlocks((current) => current.map((block) => block.id === id ? { ...block, ...update } : block));
-  const rotateCurrentPage = (degrees: -90 | 90) => setPageRotations((current) => {
-    const next = ((current[pageIndex] || 0) + degrees + 360) % 360;
-    const rotations = { ...current, [pageIndex]: next };
+  const rotateCurrentPage = (degrees: -90 | 90) => {
+    const next = ((pageRotations[pageIndex] || 0) + degrees + 360) % 360;
+    const rotations = { ...pageRotations, [pageIndex]: next };
+    setPageRotations(rotations);
+    if (redactions.length) setRedactions((items) => items.map((entry) =>
+      entry.page === pageIndex ? { ...entry, ...rotatePageRect(entry, degrees) } : entry));
     void makePreview(inputPath, preset, pageIndex, rotations);
-    return rotations;
-  });
+  };
+  const resetPageOrder = () => {
+    if (redactions.length) setRedactions((items) => items.map((entry) => ({
+      ...entry, ...rotatePageRect(entry, -(pageRotations[entry.page] || 0)),
+    })));
+    setPageOrder(Array.from({ length: pageCount }, (_, index) => index));
+    setPageRotations({});
+    void makePreview(inputPath, preset, pageIndex, {});
+  };
+  const toggleRedaction = () => {
+    if (drawingTool === "redaction") { setDrawingTool(null); return; }
+    if (preset !== "Оригинал") {
+      setPreset("Оригинал");
+      void makePreview(inputPath, "Оригинал", pageIndex);
+    }
+    setDrawingTool("redaction");
+  };
 
   const visibleOnCurrentPage = facsimile && facsimileSelection.selection
     && (facsimileSelection.selection.application === "all" || facsimileSelection.selection.pages.includes(pageIndex));
@@ -1323,6 +1384,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     .filter(({ placement }) => facsimileAppliesTo(placement, pageIndex));
   const selectedMergePage = mergePageOrder.find((entry) => entry.id === selectedMergePageId) || mergePageOrder[0];
   dropHandler.current = (paths) => {
+    if (anonymizationOpen) return;
     if (workspaceMode === "convert") { converterDrop.current(paths); return; }
     if (intelligenceOcrBusy.current || activeJob || mergeInspecting) { setError("Дождитесь завершения текущей обработки, затем перетащите файлы ещё раз."); return; }
     try {
@@ -1333,7 +1395,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     } catch (reason) { setError(String(reason)); }
   };
   return <div className={`scanner-layout ${hasWorkingFiles && workspaceMode !== "convert" ? "" : "scanner-empty-layout"}`} onKeyDown={(event) => {
-    if (workspaceMode !== "document") return;
+    if (workspaceMode !== "document" || anonymizationOpen) return;
     if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z" || (event.target instanceof HTMLElement && event.target.closest("input,textarea,[contenteditable=true]"))) return;
     event.preventDefault(); undoEdits(event.shiftKey);
   }}>
@@ -1348,7 +1410,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
       {recoverableDraft && <div className="notice warning"><span>Есть локальный черновик настроек: {recoverableDraft.inputPath.split(/[\\/]/).pop()}</span><button type="button" className="secondary small" disabled={draftRecovering} onClick={() => void recoverDraft()}>{draftRecovering ? "Восстанавливаем черновик…" : "Восстановить черновик"}</button><button type="button" className="link-button" onClick={discardDraft}>Удалить черновик</button></div>}
       {inputPath && <label className="checkbox-row"><input type="checkbox" checked={draftEnabled} onChange={(event) => { if (event.target.checked) setDraftEnabled(true); else discardDraft(); }} /> Черновик настроек в этом окне</label>}
       {draftNotice && <p className="help-text" role="status">{draftNotice} При закрытии окна черновик удаляется. При перезагрузке окна его можно восстановить.</p>}
-      <div><h3>Пресет</h3><div className="preset-grid">{presets.map(([name, description]) => <button key={name} className={preset === name ? "selected" : ""} type="button" onClick={() => { setPreset(name); void makePreview(inputPath, name, pageIndex); }}><strong>{name}</strong><small>{description}</small></button>)}</div></div>
+      <div><h3>Пресет</h3><div className="preset-grid">{presets.map(([name, description]) => <button key={name} className={preset === name ? "selected" : ""} type="button" disabled={(anonymizing || drawingTool === "redaction") && name !== "Оригинал"} onClick={() => { setPreset(name); void makePreview(inputPath, name, pageIndex); }}><strong>{name}</strong><small>{description}</small></button>)}</div></div>
       <div className="control-divider" />
       <fieldset disabled={!documentReady} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
         <div className="inline-heading"><h3>Факсимиле</h3>{facsimile && <button className="link-button danger" type="button" onClick={removeActiveFacsimile}>Удалить</button>}</div>
@@ -1396,7 +1458,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
       <button className={workspaceMode === "merge" ? "active" : ""} role="tab" aria-selected={workspaceMode === "merge"} type="button" disabled={converterBusy} onClick={() => setWorkspaceMode("merge")}>Объединение файлов</button>
       <button id="scanner-converter-tab" className={workspaceMode === "convert" ? "active" : ""} role="tab" aria-selected={workspaceMode === "convert"} aria-controls="scanner-converter" type="button" disabled={!!activeJob || mergeInspecting || intelligenceOcrOpening || finalPreviewing || batchPlanning} onClick={() => { setFullscreen(false); setWorkspaceMode("convert"); }}>Конвертер файлов</button>
     </div>{workspaceMode === "document" ? inputPath && <div className="button-row">{originalUrl && <button className="secondary small" type="button" onClick={() => setShowOriginal((value) => !value)}>{showOriginal ? "Показать обработку" : "Показать оригинал"}</button>}<button className="secondary small" type="button" disabled={previewZoom <= MIN_PREVIEW_ZOOM} aria-label="Уменьшить масштаб" onClick={() => viewport.setZoom(Number((previewZoom - .25).toFixed(3)))}>−</button><button className="secondary small zoom-value" type="button" title="Сбросить масштаб и положение листа" onClick={viewport.resetView}>{previewZoomLabel(previewZoom)}</button><button className="secondary small" type="button" disabled={previewZoom >= MAX_PREVIEW_ZOOM} aria-label="Увеличить масштаб" onClick={() => viewport.setZoom(Number((previewZoom + .25).toFixed(3)))}>+</button><button className="secondary small" type="button" disabled={!documentReady} aria-pressed={viewport.fittingPage} onClick={viewport.fitPage}>Страница целиком</button><button className="secondary small" type="button" onClick={() => setFullscreen((value) => !value)}>{fullscreen ? "Закрыть полный экран" : "На весь экран"}</button><span>{documentName} · {pageCount ? `Страница ${pageIndex + 1} из ${pageCount}` : error ? "Не удалось загрузить" : "Загружаем документ…"}{pageCount && !documentReady ? error ? " · Предпросмотр недоступен" : " · Обновляем предпросмотр…" : ""}</span></div> : workspaceMode === "merge" && mergePageOrder.length > 0 && <span>{mergePaths.length} файлов · {mergePageOrder.length} страниц</span>}</div>
-      {intelligenceOcrRequest && <div className="notice scanner-ocr-request" aria-label="Распознавание документа для ИИ"><strong>{intelligenceOcrOpening ? "Загружаем файл для OCR…" : intelligenceOcrBound ? `OCR ${ocrEnabled ? "включён" : "выключен"} · документ из ИИ` : "Ожидает распознавания"}</strong>{!intelligenceOcrBound && !intelligenceOcrOpening && <><span>{intelligenceOcrRequest.inputPath.split(/[\\/]/).pop()}</span><button className="secondary small" type="button" disabled={!!activeJob || mergeInspecting || network.phase !== "connected"} onClick={() => { setIntelligenceOcrError(""); setOcrLoadConfirmation({ ...intelligenceOcrRequest }); }}>Загрузить для OCR</button></>}{intelligenceOcrBound && <details><summary>Как вернуть результат в ИИ</summary><p>Сохраните полный PDF с OCR без диапазона и перестановки страниц, затем верните текст отдельной кнопкой. Проверьте полноту распознавания; автоматической отправки модели нет.</p></details>}{intelligenceOcrError && !ocrLoadConfirmation && <p className="notice error" role="alert">{intelligenceOcrError}</p>}</div>}
+      {intelligenceOcrRequest && <div className="notice scanner-ocr-request" aria-label="Распознавание документа для ИИ"><strong>{intelligenceOcrOpening ? "Загружаем файл для OCR…" : intelligenceOcrBound ? `OCR ${ocrEnabled ? "включён" : "выключен"} · документ из ИИ` : "Ожидает распознавания"}</strong>{!intelligenceOcrBound && !intelligenceOcrOpening && <><span>{intelligenceOcrRequest.inputPath.split(/[\\/]/).pop()}</span><button className="secondary small" type="button" disabled={!!activeJob || mergeInspecting || network.phase !== "connected"} onClick={() => { setIntelligenceOcrError(""); setOcrLoadConfirmation({ ...intelligenceOcrRequest }); }}>Загрузить для OCR</button></>}{intelligenceOcrBound && <details><summary>Как вернуть результат в ИИ</summary><p>Сохраните полный PDF с OCR без диапазона и перестановки страниц, затем верните текст отдельной кнопкой. Проверьте полноту распознавания; автоматической отправки модели нет.</p></details>}{onDismissOcrRequest && <button className="secondary small" type="button" disabled={intelligenceOcrOpening || intelligenceOcrReturning || !!activeJob} onClick={() => onDismissOcrRequest(intelligenceOcrRequest.id)}>{intelligenceOcrRequest.fromChat ? "Отвязать от чата" : "Отвязать от разбора"}</button>}{intelligenceOcrError && !ocrLoadConfirmation && <p className="notice error" role="alert">{intelligenceOcrError}</p>}</div>}
       {workspaceMode !== "convert" && !hasWorkingFiles && recoverableDraft && <div className="notice warning"><span>Есть локальный черновик: {recoverableDraft.inputPath.split(/[\\/]/).pop()}</span><button type="button" className="secondary small" disabled={draftRecovering} onClick={() => void recoverDraft()}>{draftRecovering ? "Восстанавливаем черновик…" : "Восстановить черновик"}</button><button type="button" className="link-button" onClick={discardDraft}>Удалить черновик</button></div>}
       <ScannerConverter active={active && workspaceMode === "convert"} blocked={network.phase !== "connected"} busy={converterBusy} onBusyChange={setConverterBusy} dropHandler={converterDrop} />
       {workspaceMode === "convert" ? null : workspaceMode === "merge" ? <><div className="scanner-preview-scroll">
@@ -1418,12 +1480,27 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
       {inputPath && <div className="scanner-canvas-controls">
       {inputPath && <div className="scanner-document-tools" role="toolbar" aria-label="Инструменты документа"><span>Инструменты</span>{(["marker", "stroke", "blur", "print_blur"] as const).map((kind) => <button key={kind} className={drawingTool === kind ? "selected-tool" : ""} type="button" aria-label={drawingToolLabels[kind]} title={drawingToolLabels[kind]} aria-pressed={drawingTool === kind} disabled={!documentReady || showOriginal} onClick={() => { if (effectsPanel.current) effectsPanel.current.open = false; setDrawingTool((current) => current === kind ? null : kind); }}><DrawingToolIcon kind={kind} /></button>)}{isColoredAnnotationKind(drawingTool) && <AnnotationColorPicker kind={drawingTool} value={drawingColors[drawingTool]} label={drawingTool === "marker" ? "Цвет нового маркера" : "Цвет нового штриха"} disabled={!documentReady || showOriginal} onChange={(color) => setDrawingColors((current) => ({ ...current, [drawingTool]: annotationColor(drawingTool, color) }))} />}</div>}
       {inputPath && <fieldset disabled={!documentReady} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}><details ref={effectsPanel} className="applied-effects-panel"><summary aria-disabled={!documentReady || !annotations.length} onClick={(event) => { if (!documentReady || !annotations.length) event.preventDefault(); else setDrawingTool(null); }}>Добавленные эффекты · {annotations.length}</summary><div>{annotations.map((entry) => <section className="geometry-control-card" key={entry.id}><div className="geometry-card-header"><button className="link-button" type="button" onClick={() => { setPageIndex(entry.page); setSelectedOverlay({ kind: "annotation", id: entry.id }); void makePreview(inputPath, preset, entry.page); }}><strong>Стр. {entry.page + 1} · {drawingToolLabels[entry.kind]}</strong></button><button className="icon-button danger" type="button" aria-label={`Удалить эффект ${drawingToolLabels[entry.kind]} со страницы ${entry.page + 1}`} onClick={() => { setAnnotations((items) => items.filter((item) => item.id !== entry.id)); setSelectedOverlay(null); }}>×</button></div><label className="geometry-intensity"><span>{drawingIntensityLabels[entry.kind]}</span><span><input aria-label={`${drawingIntensityLabels[entry.kind]} «${drawingToolLabels[entry.kind]}», страница ${entry.page + 1}`} type="range" min="5" max="100" value={Math.round(entry.intensity * 100)} onChange={(event) => updateAnnotationIntensity(entry.id, event.target.valueAsNumber)} /><output>{Math.round(entry.intensity * 100)}%</output></span></label>{isColoredAnnotationKind(entry.kind) && <AnnotationColorPicker kind={entry.kind} value={entry.color} label={`Цвет «${drawingToolLabels[entry.kind]}», страница ${entry.page + 1}`} onChange={(color) => setAnnotations((items) => updateAnnotationColor(items, entry.id, color))} />}</section>)}</div></details></fieldset>}
+      {isPdfSource && <div className="scanner-edit-actions" role="toolbar" aria-label="Обезличивание PDF">
+        <button className="secondary small" type="button" disabled={!documentReady || !!activeJob || showOriginal || finalPreviewing} aria-pressed={drawingTool === "redaction"}
+          onClick={toggleRedaction}>Отметить область скрытия</button>
+        {drawingTool === "redaction" && <span>Протяните рамку вокруг реквизита на странице.</span>}
+        {redactions.length > 0 && <details className="scanner-anonymization-areas"><summary>Области · {redactions.length}</summary>
+            <ul className="plain-list">{redactions.map((area, index) => <li key={area.id}>
+              <button className="link-button" type="button" disabled={!documentReady || !!activeJob} onClick={() => {
+                setDrawingTool(null); setShowOriginal(false); setPageIndex(area.page); setSelectedOverlay({ kind: "redaction", id: area.id });
+                void makePreview(inputPath, preset, area.page);
+              }}>Область {index + 1} · стр. {area.page + 1}</button>
+              <button className="icon-button danger" type="button" disabled={!!activeJob} aria-label={`Удалить область ${index + 1}`}
+                onClick={() => { setRedactions((current) => current.filter((entry) => entry.id !== area.id)); setSelectedOverlay(null); }}>×</button>
+            </li>)}</ul>
+          </details>}
+      </div>}
       {inputPath && <div className="scanner-edit-actions" role="toolbar" aria-label="История изменений документа"><button className="secondary small" type="button" disabled={!!activeJob || previewing || !(editHistory.current.canUndo || editHistory.current.hasPending(editSnapshot))} onClick={() => undoEdits()}>↶ Отменить</button><button className="secondary small" type="button" disabled={!!activeJob || previewing || !editHistory.current.canRedo} onClick={() => undoEdits(true)}>↷ Повторить</button><span role="status">{dirty ? "Есть несохранённые изменения" : resultKind === "single" || resultKind === "split" ? "Настройки сохранены в PDF" : "Исходный файл не изменяется"}</span><button className="secondary small" type="button" disabled={!documentReady || !!activeJob || finalPreviewing} onClick={() => void makeFinalPreview()}>{finalPreviewing ? "Рассчитываем итоговый вид…" : "Проверить итоговый вид"}</button></div>}
       <details className="scanner-preview-help"><summary>О предпросмотре</summary><p className="help-text scanner-preview-disclaimer">Интерактивный вид — для размещения инструментов. Размытие и качество сжатия проверяйте кнопкой «Проверить итоговый вид». Колёсико масштабирует под курсором; «Страница целиком» вписывает обе стороны листа. Перетаскивайте свободное поле или лист средней кнопкой мыши.</p></details>
       <ScannerPreparationStatus pageCount={pageCount} preparation={preparation} />
       {fullscreen && visibleOnCurrentPage && workerFacsimile && facsimile && <FacsimileFitSummary placement={workerFacsimile} pageIndex={pageIndex} pageSizeMm={pageSizeMm} imageAspect={facsimile.imageAspect} />}
       {inputPath && pageCount > 0 && <ScannerPageControls disabled={!documentReady} error={outputPageSelection.error || outputBlockSelection.error} summary={outputPageMode === "blocks" ? `${pageOrder.length} стр. · ${outputBlockSelection.blocks.length} файлов по блокам` : outputPageMode === "range" ? `${outputPageSelection.order.length} из ${pageOrder.length} стр. · выбранный диапазон` : `${pageOrder.length} стр. · один PDF`}>
-        <div className="page-editor"><span>Итоговый порядок ({pageOrder.length}):</span><div>{pageWindow.omittedBefore > 0 && <span className="page-gap">…{pageWindow.omittedBefore}…</span>}{pageWindow.pages.map((sourceIndex) => <button key={sourceIndex} className={sourceIndex === pageIndex ? "active" : ""} type="button" onClick={() => { setPageIndex(sourceIndex); void makePreview(inputPath, preset, sourceIndex); }}>{sourceIndex + 1}{pageRotations[sourceIndex] ? ` · ${pageRotations[sourceIndex]}°` : ""}</button>)}{pageWindow.omittedAfter > 0 && <span className="page-gap">…{pageWindow.omittedAfter}…</span>}</div><label className="page-jump">К странице<input type="number" min="1" max={pageCount} value={pageIndex + 1} onChange={(event) => { const selected = Math.max(0, Math.min(pageCount - 1, Number(event.target.value) - 1)); setPageIndex(selected); void makePreview(inputPath, preset, selected); }} /></label><button className="secondary small" type="button" onClick={() => moveCurrentPage(-1)}>← Раньше</button><button className="secondary small" type="button" onClick={() => moveCurrentPage(1)}>Позже →</button><button className="secondary small" type="button" onClick={() => rotateCurrentPage(-90)}>↶ 90°</button><button className="secondary small" type="button" onClick={() => rotateCurrentPage(90)}>↷ 90°</button><button className="secondary small danger" type="button" onClick={deleteCurrentPage}>Удалить страницу</button><button className="link-button" type="button" onClick={() => { const rotations = {}; setPageOrder(Array.from({ length: pageCount }, (_, index) => index)); setPageRotations(rotations); void makePreview(inputPath, preset, pageIndex, rotations); }}>Сбросить</button></div>
+        <div className="page-editor"><span>Итоговый порядок ({pageOrder.length}):</span><div>{pageWindow.omittedBefore > 0 && <span className="page-gap">…{pageWindow.omittedBefore}…</span>}{pageWindow.pages.map((sourceIndex) => <button key={sourceIndex} className={sourceIndex === pageIndex ? "active" : ""} type="button" onClick={() => { setPageIndex(sourceIndex); void makePreview(inputPath, preset, sourceIndex); }}>{sourceIndex + 1}{pageRotations[sourceIndex] ? ` · ${pageRotations[sourceIndex]}°` : ""}</button>)}{pageWindow.omittedAfter > 0 && <span className="page-gap">…{pageWindow.omittedAfter}…</span>}</div><label className="page-jump">К странице<GroupedNumberInput min="1" max={pageCount} value={pageIndex + 1} onValueChange={(numberText) => { const selected = Math.max(0, Math.min(pageCount - 1, Number(numberText) - 1)); setPageIndex(selected); void makePreview(inputPath, preset, selected); }} /></label><button className="secondary small" type="button" onClick={() => moveCurrentPage(-1)}>← Раньше</button><button className="secondary small" type="button" onClick={() => moveCurrentPage(1)}>Позже →</button><button className="secondary small" type="button" onClick={() => rotateCurrentPage(-90)}>↶ 90°</button><button className="secondary small" type="button" onClick={() => rotateCurrentPage(90)}>↷ 90°</button><button className="secondary small danger" type="button" onClick={deleteCurrentPage}>Удалить страницу</button><button className="link-button" type="button" onClick={resetPageOrder}>Сбросить</button></div>
         <div className="output-page-selection">
           <label>Сохранение страниц<select value={outputPageMode} onChange={(event) => changeOutputPageMode(event.target.value as OutputSaveMode)}><option value="all">Один PDF · все страницы</option><option value="range">Один PDF · выбранные страницы</option><option value="blocks">Несколько PDF · блоки страниц</option></select></label>
           {outputPageMode === "range" && <label>Номера страниц готового PDF<input aria-invalid={!!outputPageSelection.error} value={outputPageRange} placeholder="1-3, 5, 8-10" onChange={(event) => setOutputPageRange(event.target.value)} /></label>}
@@ -1458,12 +1535,16 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
       {ocrText && <details className="ocr-result"><summary>Распознанный текст · сомнительных слов: {lowConfidenceWords.length}</summary><textarea readOnly rows={10} value={ocrText} aria-label="Распознанный текст" />{lowConfidenceWords.length > 0 && <div className="low-confidence-list">{lowConfidenceWords.slice(0, 100).map((word, index) => <span key={`${word.page}-${index}`} title={`Страница ${word.page}`}>{word.text} · {word.confidence.toFixed(0)}%</span>)}</div>}<p className="help-text">Текст показывается только в текущем окне и не записывается в журнал обработки.</p></details>}
       </details>}
       {progress && (activeJob || !resultPath) && <div className="progress-panel"><div><strong>{progress.stage}</strong><span>{progress.totalPages ? `Страница ${progress.currentPage} из ${progress.totalPages}` : ""}</span></div><progress max="100" value={progress.percent} /><strong>{progress.percent}%</strong>{activeJob && activeJobModeRef.current === workspaceMode && <button className="secondary" type="button" onClick={() => void cancel()}>Отменить</button>}</div>}
-      {(inputPath || batchPaths.length > 0 || resultPath) && <>{resultPath ? resultKind === "batch" || resultKind === "split" ? <div className="ready-panel"><div><strong>✓ {resultKind === "split" ? splitOutcomes.every((entry) => entry.status === "done") ? "Блоки PDF готовы" : "Сохранена часть блоков" : batchPlan.every((entry) => entry.status === "done") ? "Пакет готов" : "Сохранена часть пакета"}</strong><span>{resultPath}</span></div><button className="primary" type="button" onClick={() => void openGeneratedPath(resultPath, "папку")}>Открыть папку</button><button className="secondary" type="button" onClick={() => { if (resultKind === "batch") setBatchPaths([]); setResultPath(""); setResultKind(""); setProgress(null); }}>{resultKind === "split" ? "Изменить блоки" : "Другой пакет"}</button></div> : <div className="ready-panel"><div><strong>✓ PDF готов</strong><span>{resultPath}</span></div><button className="secondary" type="button" onClick={() => void openGeneratedPath(resultPath, "PDF")}>Открыть PDF</button><button className="secondary" type="button" onClick={() => void revealGeneratedFile(resultPath)}>Открыть папку</button><button className="primary" disabled={!documentReady || !!activeJob || !!facsimileSelection.error || !!outputPageSelection.error || !!outputBlockSelection.error} type="button" onClick={() => void processDocument()}>Сохранить ещё одну версию</button><button className="secondary" type="button" disabled={!!activeJob || mergeInspecting} onClick={clearDocument}>Другой файл</button></div> : <div className="actionbar"><span>{facsimileSelection.error || outputPageSelection.error || outputBlockSelection.error || (facsimile ? "Факсимиле перемещается и поворачивается мгновенно, без повторной загрузки документа" : outputPageMode === "blocks" ? "Настройте блоки и сохраните несколько PDF" : "Выберите пресет и сохраните новый PDF")}</span><button className="primary" disabled={!documentReady || !!activeJob || !!facsimileSelection.error || !!outputPageSelection.error || !!outputBlockSelection.error} type="button" onClick={() => void processDocument()}>{outputPageMode === "blocks" ? "Сохранить блоки PDF" : "Сохранить PDF"}</button></div>}</>}
-      {intelligenceOcrCandidate && onIntelligenceOcrReady && <div className="notice scanner-ocr-return" aria-label="Готовый результат OCR для ИИ"><button className="secondary" type="button" disabled={!!activeJob || intelligenceOcrReturning || network.phase !== "connected"} onClick={() => void returnIntelligenceOcr()}>{intelligenceOcrReturning ? "Проверяем сохранённый PDF…" : "Вернуть распознанный текст в ИИ"}</button><details><summary>О передаче результата</summary><p>Полный PDF с текстом OCR сохранён. В окне ИИ он добавится в текущую задачу; автоматическая отправка модели не выполняется.</p></details></div>}
+      {(inputPath || batchPaths.length > 0 || resultPath) && <>{resultPath ? resultKind === "batch" || resultKind === "split" ? <div className="ready-panel"><div><strong>✓ {resultKind === "split" ? splitOutcomes.every((entry) => entry.status === "done") ? "Блоки PDF готовы" : "Сохранена часть блоков" : batchPlan.every((entry) => entry.status === "done") ? "Пакет готов" : "Сохранена часть пакета"}</strong><span>{resultPath}</span></div><button className="primary" type="button" onClick={() => void openGeneratedPath(resultPath, "папку")}>Открыть папку</button><button className="secondary" type="button" onClick={() => { if (resultKind === "batch") setBatchPaths([]); setResultPath(""); setResultKind(""); setProgress(null); }}>{resultKind === "split" ? "Изменить блоки" : "Другой пакет"}</button></div> : <div className="ready-panel"><div><strong>✓ PDF готов</strong><span>{resultPath}</span></div><button className="secondary" type="button" onClick={() => void openGeneratedPath(resultPath, "PDF")}>Открыть PDF</button><button className="secondary" type="button" onClick={() => void revealGeneratedFile(resultPath)}>Открыть папку</button><button className="primary" disabled={!documentReady || !!activeJob || (!anonymizing && (!!facsimileSelection.error || !!outputPageSelection.error || !!outputBlockSelection.error))} type="button" onClick={() => void processDocument()}>{anonymizing ? "Проверить и сохранить копию" : "Сохранить ещё одну версию"}</button><button className="secondary" type="button" disabled={!!activeJob || mergeInspecting} onClick={clearDocument}>Другой файл</button></div> : <div className="actionbar"><span>{anonymizing ? "Все страницы исходного PDF · проверка реквизитов после обработки" : facsimileSelection.error || outputPageSelection.error || outputBlockSelection.error || (facsimile ? "Факсимиле перемещается и поворачивается мгновенно, без повторной загрузки документа" : outputPageMode === "blocks" ? "Настройте блоки и сохраните несколько PDF" : "Выберите пресет и сохраните новый PDF")}</span><button className="primary" disabled={!documentReady || !!activeJob || (!anonymizing && (!!facsimileSelection.error || !!outputPageSelection.error || !!outputBlockSelection.error))} type="button" onClick={() => void processDocument()}>{anonymizing ? "Проверить и сохранить копию" : outputPageMode === "blocks" ? "Сохранить блоки PDF" : "Сохранить PDF"}</button></div>}</>}
+      {intelligenceOcrCandidate && onIntelligenceOcrReady && <div className="notice scanner-ocr-return" aria-label="Готовый результат OCR для ИИ"><button className="secondary" type="button" disabled={!!activeJob || intelligenceOcrReturning || network.phase !== "connected"} onClick={() => void returnIntelligenceOcr()}>{intelligenceOcrReturning ? "Проверяем сохранённый PDF…" : intelligenceOcrRequest?.fromChat ? "Прикрепить PDF к исходному чату" : "Вернуть распознанный текст в ИИ"}</button><details><summary>О передаче результата</summary><p>Полный PDF с текстом OCR сохранён. {intelligenceOcrRequest?.fromChat ? "Он появится в черновике сообщения в исходном чате." : "В окне ИИ он добавится в текущую задачу."} Отправка модели выполняется отдельно.</p></details></div>}
       {resultActionError && belongsToScannerResult(resultActionError, workspaceMode, resultPath) && <ScannerResultActionNotice failure={resultActionError} onDismiss={() => { resultActionGeneration.current += 1; setResultActionError(null); }} />}
       </div>
       </>}
       {workspaceMode === "merge" && resultActionError && belongsToScannerResult(resultActionError, workspaceMode, resultPath) && <ScannerResultActionNotice failure={resultActionError} onDismiss={() => { resultActionGeneration.current += 1; setResultActionError(null); }} />}
     </section>
+    {anonymizationOpen && inputPath && previewSession.current?.sourceFingerprint && <PdfAnonymizationDialog
+      inputPath={inputPath} fingerprint={previewSession.current.sourceFingerprint} rotations={pageRotations}
+      masks={redactions.map(({ id: _id, page, ...area }) => ({ ...area, pages: [page] }))}
+      onClose={() => setAnonymizationOpen(false)} />}
   </div>;
 }

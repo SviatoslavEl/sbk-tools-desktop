@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { drawnRect, facsimileHeight, moveRect, normalizeFacsimile, normalizeRect, pointerDelta, resizeRect, rotatedSize, rotationFromPointer, updateRect } from "./interactiveGeometry";
+import { drawnRect, facsimileHeight, moveRect, normalizeFacsimile, normalizeRect, pointerDelta, resizeRect, rotatePageRect, rotatedSize, rotationFromPointer, updateRect } from "./interactiveGeometry";
 
 describe("interactive scanner geometry", () => {
   it("normalizes invalid and overflowing rectangles before they reach the worker", () => {
@@ -45,6 +45,15 @@ describe("interactive scanner geometry", () => {
     expect(centerY - bounds.height / 2).toBeGreaterThanOrEqual(-1e-12);
     expect(centerX + bounds.width / 2).toBeLessThanOrEqual(1 + 1e-12);
     expect(centerY + bounds.height / 2).toBeLessThanOrEqual(1 + 1e-12);
+  });
+
+  it("keeps a mask aligned with the page through rotation and reset", () => {
+    const source = { x: .1, y: .2, width: .5, height: .1 };
+    const rotated = rotatePageRect(source, 90);
+    expect(rotated.x).toBeCloseTo(.7);
+    expect(rotated).toMatchObject({ y: .1, width: .1, height: .5 });
+    const restored = rotatePageRect(rotated, -90);
+    for (const key of ["x", "y", "width", "height"] as const) expect(restored[key]).toBeCloseTo(source[key]);
   });
 
   it("calculates rotation around the facsimile centre", () => {

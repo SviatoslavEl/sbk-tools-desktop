@@ -5,6 +5,7 @@ import { NetworkDiagnosticsPanel, NetworkOfflineNotice } from "./modules/setting
 import { networkAccessIsPaused, networkDiagnosticsShortcutLabel, networkPausedMessage, openNetworkDiagnosticsEvent, startNetworkAccessMonitor, subscribeNetworkDiagnosticsShortcut, useNetworkAccess } from "./lib/networkDiagnostics";
 import { AdministrationNotice } from "./components/AdministrationNotice";
 import { ToolIcon } from "./components/ToolIcon";
+import { ChatToolContext, type ChatScan } from "./modules/intelligence/chatToolBridge";
 import { GlobalSearch } from "./modules/search/GlobalSearch";
 import { StatusCenter } from "./modules/status/StatusCenter";
 import { StatusIndicator } from "./modules/status/StatusIndicator";
@@ -16,6 +17,7 @@ import type { IntelligenceHandoff } from "./modules/intelligence/workbenchTypes"
 import type { ProposalData } from "./modules/proposals/types";
 import { clearActivities } from "./lib/activity";
 import { setViewStateWorkspace } from "./hooks/useViewState";
+import { isScheduledWorkspaceRefresh, scheduledWorkspaceRefresh } from "./lib/workspaceRefresh";
 import { useAutomaticBackup } from "./hooks/useAutomaticBackup";
 import { editorStatus, unavailableWorkspaceInfo } from "./lib/editorStatus";
 import { Archive } from "./modules/archive/Archive";
@@ -114,6 +116,10 @@ const toolTitles: Record<ToolId, [string, string]> = {
   about: ["О программе", "Версия, приватность и лицензии компонентов"],
 };
 
+const chatTools = (Object.keys(toolTitles) as ToolId[])
+  .filter((id) => id !== "intelligence")
+  .map((id) => ({ id, label: toolTitles[id][0] }));
+
 const helpText: Record<ToolId, string> = {
   dashboard:
     "Главная показывает ближайшие сроки и риски из локальных реестров. Данные не отправляются в сеть.",
@@ -164,6 +170,7 @@ function App() {
   });
   const [workspaceError, setWorkspaceError] = useState("");
   const [workspaceReady, setWorkspaceReady] = useState("");
+  const accessMonitorActive = useRef(false);
   const [accessTimers, setAccessTimers] =
     useState<AccessTimers>(readAccessTimers);
   useEffect(() => {
@@ -172,13 +179,16 @@ function App() {
   useEffect(() => {
     let stopped = false;
     let timer = 0;
-    const refreshWorkspace = () => {
+    const refreshWorkspace = (event?: Event) => {
+      // Once started, the access monitor already checks this folder every
+      // three seconds. A slow list refresh must not enqueue another check.
+      if (accessMonitorActive.current && isScheduledWorkspaceRefresh(event)) return;
       window.clearTimeout(timer);
       if (networkAccessIsPaused()) return;
       if (!installedFastStart) {
         void getWorkspaceInfo()
           .then((value) => {
-            if (!stopped && !networkAccessIsPaused()) setWorkspace(value);
+            if (!stopped && !networkAccessIsPaused()) { setWorkspace(value); setWorkspaceError(""); }
           })
           .catch((reason) => {
             if (!stopped) setWorkspaceError(String(reason));
@@ -233,6 +243,7 @@ function App() {
         const next = await getWorkspaceInfo();
         if (!stopped && !networkAccessIsPaused()) {
           setWorkspace(next);
+          setWorkspaceError("");
         }
       } catch {
         if (!stopped) setWorkspace((current) => current ? unavailableWorkspaceInfo(current) : current);
@@ -240,10 +251,12 @@ function App() {
         running = false;
       }
     };
+    accessMonitorActive.current = true;
     const timer = window.setInterval(() => void refreshAccess(), 3000);
     window.addEventListener("focus", refreshAccess);
     return () => {
       stopped = true;
+      accessMonitorActive.current = false;
       window.clearInterval(timer);
       window.removeEventListener("focus", refreshAccess);
     };
@@ -262,7 +275,7 @@ function App() {
   useEffect(() => {
     if (accessTimers.refreshSeconds <= 0 || networkPaused) return;
     const timer = window.setInterval(
-      () => window.dispatchEvent(new Event("sbk-workspace-refresh")),
+      () => window.dispatchEvent(scheduledWorkspaceRefresh()),
       accessTimers.refreshSeconds * 1000,
     );
     return () => window.clearInterval(timer);
@@ -314,7 +327,16 @@ function App() {
   const [calculatorOpened, setCalculatorOpened] = useState(activeTool === "calculator");
   const [proposalsOpened, setProposalsOpened] = useState(activeTool === "proposals");
   const [intelligenceOpened, setIntelligenceOpened] = useState(activeTool === "intelligence");
+  const [chatDocked, setChatDocked] = useState(false);
+  const [narrowPane, setNarrowPane] = useState<"chat" | "tool">("tool");
   const [intelligenceHandoff, setIntelligenceHandoff] = useState<IntelligenceHandoff | undefined>();
+  const [chatScan, setChatScan] = useState<(ChatScan & { id: string; workspaceRoot: string })>();
+  const currentChatScan = !networkPaused && chatScan?.workspaceRoot === workspace?.root ? chatScan : undefined;
+  const chatScanId = useRef<string | undefined>(undefined);
+  chatScanId.current = currentChatScan?.id;
+  useEffect(() => {
+    if (chatScan && !currentChatScan) setChatScan(undefined);
+  }, [chatScan, currentChatScan]);
   const intelligenceOcrRouter = useRef(new IntelligenceOcrRouter());
   const intelligenceOcrRoot = useRef(workspace?.root || "");
   intelligenceOcrRoot.current = workspace?.root || "";
@@ -326,18 +348,21 @@ function App() {
   const [taskPane, setTaskPane] = useState(() => createTaskPaneState(workspace?.root || null));
   const taskPaneView = projectTaskPaneState(taskPane);
   const taskDocumentVisible = activeTool === "intelligence" && taskPane.workspaceRoot === workspace?.root && taskPaneView.visibility === "document";
+  const intelligenceOnly = activeTool === "intelligence" && !taskDocumentVisible;
+  const chatBesideTool = chatDocked && !intelligenceOnly;
   const [showHelp, setShowHelp] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [openRecord, setOpenRecord] = useState<{ tool: ToolId; id: string } | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const layoutRef = useRef<HTMLDivElement>(null);
   const taskDocumentRef = useRef<HTMLDivElement>(null);
   const previouslyShowingTaskDocument = useRef(false);
   useEffect(() => {
     if (taskDocumentVisible) taskDocumentRef.current?.focus({ preventScroll: true });
-    else if (previouslyShowingTaskDocument.current && activeTool === "intelligence") contentRef.current?.focus({ preventScroll: true });
+    else if (previouslyShowingTaskDocument.current && activeTool === "intelligence") layoutRef.current?.focus({ preventScroll: true });
     previouslyShowingTaskDocument.current = taskDocumentVisible;
   }, [taskDocumentVisible, activeTool]);
-  useEffect(() => { setOpenRecord(null); setShowSearch(false); setProposalHandoff(undefined); setIntelligenceHandoff(undefined); setTaskPane((current) => reduceTaskPaneState(current, { type: "workspace-changed", workspaceRoot: workspace?.root || null })); clearActivities(); setViewStateWorkspace(workspace?.root || ""); }, [workspace?.root]);
+  useEffect(() => { setChatDocked(false); setNarrowPane("tool"); setOpenRecord(null); setShowSearch(false); setProposalHandoff(undefined); setIntelligenceHandoff(undefined); setTaskPane((current) => reduceTaskPaneState(current, { type: "workspace-changed", workspaceRoot: workspace?.root || null })); clearActivities(); setViewStateWorkspace(workspace?.root || ""); }, [workspace?.root]);
   useEffect(() => {
     const openSearch = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !document.querySelector('[role="dialog"]')) { event.preventDefault(); setShowSearch(true); }
@@ -358,6 +383,42 @@ function App() {
     setOpenRecord(recordId ? { tool, id: recordId } : null);
     setActiveTool(tool);
     localStorage.setItem("sbk-tools:last-tool", tool);
+  };
+  const openChatTool = (id: string) => {
+    const target = chatTools.find((tool) => tool.id === id);
+    if (!target) return;
+    setChatDocked(true);
+    setNarrowPane("tool");
+    selectTool(target.id);
+    layoutRef.current?.focus({ preventScroll: true });
+  };
+  const openChatScanner = (request: ChatScan) => {
+    if (!workspace?.root || intelligenceOcrRoot.current !== workspace.root || networkAccessIsPaused()) {
+      throw new Error("Рабочая папка недоступна. Проверьте подключение и повторите.");
+    }
+    if (chatScanId.current || intelligenceOcrRouter.current.request) {
+      throw new Error("В сканере уже есть запрос. Завершите его или отвяжите документ в сканере.");
+    }
+    if (intelligenceOcrRouter.current.result) throw new Error("Дождитесь загрузки результата в разборе документов.");
+    setChatScan({ ...request, workspaceRoot: workspace.root, id: crypto.randomUUID() });
+    openChatTool("scanner");
+  };
+  const returnChatScan = async (result: IntelligenceOcrReturn) => {
+    const current = () => currentChatScan && result.id === currentChatScan.id && result.id === chatScanId.current
+      && currentChatScan.workspaceRoot === intelligenceOcrRoot.current && !networkAccessIsPaused();
+    if (!currentChatScan || !current()) throw new Error("Запрос из чата устарел. Откройте исходный документ заново.");
+    await currentChatScan.onReturnFile(currentChatScan.threadId, {
+      name: result.outputPath.split(/[\\/]/u).pop() || "Документ.pdf", path: result.outputPath, sha256: result.sha256,
+    });
+    if (!current()) return;
+    setChatScan(undefined);
+    selectTool("intelligence");
+  };
+  const openChatAnalysis = () => {
+    setChatDocked(true);
+    setNarrowPane("tool");
+    setTaskPane((current) => reduceTaskPaneState(current, { type: "return-results" }));
+    selectTool("intelligence");
   };
   const updateCollapsed = (value: boolean) => {
     setCollapsed(value);
@@ -402,6 +463,7 @@ function App() {
   const recognizeIntelligenceFile = (request: IntelligenceOcrRequest) => {
     if (intelligenceOcrRoot.current !== workspace?.root) throw new Error("Рабочая папка изменилась. Повторите запрос OCR в окне ИИ.");
     intelligenceOcrRouter.current.updateContext(intelligenceOcrRoot.current, networkAccessIsPaused());
+    if (chatScanId.current) throw new Error("Завершите распознавание в сканере или отвяжите документ от чата.");
     intelligenceOcrRouter.current.begin(request);
     refreshIntelligenceOcr((value) => value + 1);
     selectTool("scanner");
@@ -697,6 +759,11 @@ function App() {
               <p>{subtitle}</p>
             </div>
             <div className="topbar-actions">
+            {!intelligenceOnly && <button className="secondary workspace-chat-button" type="button" aria-expanded={chatBesideTool} onClick={() => {
+              setIntelligenceOpened(true);
+              setNarrowPane("chat");
+              setChatDocked(!chatBesideTool);
+            }}><ToolIcon name="intelligence" />{chatBesideTool ? "Свернуть чат" : "Чат с ИИ"}</button>}
             <button className="secondary network-diagnostics-button" type="button" title={`Связь с общей базой и локальная диагностика (${networkDiagnosticsShortcutLabel})`} aria-keyshortcuts="Control+Shift+D Meta+Shift+D" onClick={(event) => {
               event.currentTarget.focus({ preventScroll: true });
               setShowNetworkDiagnostics(true);
@@ -723,19 +790,47 @@ function App() {
             </button>
             </div>
           </header>
-          <div ref={contentRef} id="main-content" tabIndex={-1} className={`tool-content ${["contracts", "staff", "counterparties", "procurement"].includes(activeTool) ? "registry-content" : ""}`}>
-            <NetworkOfflineNotice />
-            <AdministrationNotice key={`notice-${workspace.root}`} message={workspace.administrationNotice} />
-            {intelligenceOpened && <div hidden={activeTool !== "intelligence" || taskDocumentVisible} key={`intelligence-${workspace.root}`}>
+          <div ref={layoutRef} id="main-content" tabIndex={-1}
+            className={`workspace-content-layout${intelligenceOnly ? " is-chat-only" : ""}${chatBesideTool ? " has-chat" : ""}`}
+            data-narrow-pane={narrowPane}>
+            {chatBesideTool && <div className="workspace-chat-switch" role="group" aria-label="Область работы">
+              <button type="button" className="secondary" aria-pressed={narrowPane === "tool"} onClick={() => setNarrowPane("tool")}>Инструмент</button>
+              <button type="button" className="secondary" aria-pressed={narrowPane === "chat"} onClick={() => setNarrowPane("chat")}>Чат с ИИ</button>
+            </div>}
+            {intelligenceOpened && <div className="workspace-chat-pane" hidden={!intelligenceOnly && !chatBesideTool} key={`intelligence-${workspace.root}`}>
               <ReadOnlyWorkspaceBoundary allowMutations>
                 <Suspense fallback={<p className="notice" role="status">Открываем рабочее окно ИИ…</p>}>
-                  <IntelligenceWorkbench active={activeTool === "intelligence" && !taskDocumentVisible} workspaceRoot={workspace.root} onTransfer={transferIntelligence} onRecognizeFile={recognizeIntelligenceFile} ocrReturn={intelligenceOcrReturn} onOcrReturnConsumed={consumeIntelligenceOcr} taskDocumentSessions={taskPane.receivers.map((entry) => entry.session)} />
+                  <ChatToolContext.Provider value={{
+                    openScanner: openChatScanner,
+                    openRecord: (tool, id) => {
+                      if (networkAccessIsPaused() || workspace.root !== intelligenceOcrRoot.current) return;
+                      setChatDocked(true);
+                      setNarrowPane("tool");
+                      selectTool(tool, id);
+                    },
+                  }}>
+                  <IntelligenceWorkbench active={intelligenceOnly || chatBesideTool} workspaceRoot={workspace.root} onTransfer={transferIntelligence}
+                    onRecognizeFile={recognizeIntelligenceFile} ocrReturn={intelligenceOcrReturn} onOcrReturnConsumed={consumeIntelligenceOcr}
+                    onSettings={() => selectTool("settings")} taskDocumentSessions={taskPane.receivers.map((entry) => entry.session)}
+                    chat={{ docked: chatBesideTool, tools: chatTools, onOpenTool: openChatTool, onOpenAnalysis: openChatAnalysis }} />
+                  </ChatToolContext.Provider>
                 </Suspense>
               </ReadOnlyWorkspaceBoundary>
             </div>}
+            <div ref={contentRef} className={`tool-content workspace-tool-pane ${["contracts", "staff", "counterparties", "procurement"].includes(activeTool) ? "registry-content" : ""}`} hidden={intelligenceOnly}>
+            <NetworkOfflineNotice />
             {scannerOpened && <div hidden={activeTool !== "scanner"} key={`scanner-${workspace.root}`}>
               <ReadOnlyWorkspaceBoundary allowMutations>
-                <Scanner active={activeTool === "scanner"} intelligenceOcrRequest={intelligenceOcrRequest} onIntelligenceOcrReady={returnIntelligenceOcr} />
+                <Scanner active={activeTool === "scanner"}
+                  intelligenceOcrRequest={currentChatScan ? { id: currentChatScan.id, inputPath: currentChatScan.inputPath, fromChat: true, expectedSha256: currentChatScan.expectedSha256 } : intelligenceOcrRequest}
+                  onIntelligenceOcrReady={currentChatScan ? returnChatScan : returnIntelligenceOcr}
+                  onDismissOcrRequest={(id) => {
+                    if (chatScanId.current === id) setChatScan(undefined);
+                    else if (intelligenceOcrRouter.current.request?.id === id) {
+                      intelligenceOcrRouter.current.consume();
+                      refreshIntelligenceOcr((value) => value + 1);
+                    }
+                  }} />
               </ReadOnlyWorkspaceBoundary>
             </div>}
             <ReadOnlyWorkspaceBoundary>
@@ -756,8 +851,10 @@ function App() {
               )}
               {activeTool === "about" && <About />}
             </ReadOnlyWorkspaceBoundary>
+            </div>
           </div>
         </main>
+        <AdministrationNotice key={`notice-${workspace.root}`} message={workspace.administrationNotice} />
         {showNetworkDiagnostics && <div data-network-offline-allowed><Dialog title="Связь и диагностика" width="620px" onClose={() => setShowNetworkDiagnostics(false)}><div className="dialog-body" data-network-offline-allowed><NetworkDiagnosticsPanel ownerConfigured={workspace.ownerConfigured} /></div></Dialog></div>}
         {showSearch && <GlobalSearch key={`search-${workspace.root}`} onClose={() => setShowSearch(false)} onNavigate={selectTool} />}
         {showHelp && (

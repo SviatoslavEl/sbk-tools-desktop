@@ -7,3 +7,10 @@
 .search-result-kind { color: #54675d; font-size: 12px; }
 .global-search-button { display: flex; align-items: center; gap: 8px; }
 @media (max-width: 850px) { .global-search-button span { display: none; } }
+.global-search-filters > label { min-width: 0; max-width: 100%; }
+.global-search-filters select { max-width: 100%; }
+.global-search-results .search-result-row small { max-width: 18ch; }
+@media (max-width: 580px) {
+  .global-search-results .search-result-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .global-search-results .search-result-row small { max-width: 100%; }
+}

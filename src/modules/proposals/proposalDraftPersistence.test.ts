@@ -1,10 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { queueProposalDraftMutation, resetProposalDraftPersistenceForTests, settleProposalDraftPersistence } from "./proposalDraftPersistence";
+import { queueProposalDraftMutation, releaseProposalDraftOwnership, resetProposalDraftPersistenceForTests, settleProposalDraftPersistence } from "./proposalDraftPersistence";
 
 function deferred() { let resolve!: () => void; const promise = new Promise<void>((done) => { resolve = done; }); return { promise, resolve }; }
 beforeEach(resetProposalDraftPersistenceForTests);
 
 describe("proposal draft mutation lanes", () => {
+  it("retires failed cleanup only in the workspace whose editor session ended", async () => {
+    for (const root of ["root-a", "root-b"]) {
+      await expect(queueProposalDraftMutation(root, "proposal:new", "cleanup", async () => { throw new Error("offline"); })).rejects.toThrow("offline");
+    }
+    releaseProposalDraftOwnership("root-a");
+    const cleanup = vi.fn(async () => undefined);
+    await settleProposalDraftPersistence("root-a", "proposal:new", cleanup);
+    expect(cleanup).not.toHaveBeenCalled();
+    await settleProposalDraftPersistence("root-b", "proposal:new", cleanup);
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
   it("cleans only after a previous in-flight write finishes", async () => {
     const writing = deferred(), events: string[] = [];
     const write = queueProposalDraftMutation("root-a", "proposal:a", "write", async () => { events.push("write-start"); await writing.promise; events.push("write-end"); });

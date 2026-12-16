@@ -16,13 +16,21 @@
 .registry-display-options details { margin-left: auto; }
 .registry-display-options summary, .registry-export-menu summary { cursor: pointer; }
 .registry-display-options .column-options { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 8px; }
-.registry-export-menu { flex: 1 1 160px; }
-.registry-export-menu > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 0; }
-.registry-export-menu p { flex-basis: 100%; margin: 0; font-size: 12px; }
-.registry-export-contents { flex-basis: 100%; }
-.registry-export-contents ul { max-height: 220px; overflow: auto; margin: 8px 0; padding-left: 22px; }
-.registry-export-contents li { overflow-wrap: anywhere; margin-bottom: 8px; }
-.registry-export-contents li > span { display: block; font-size: 12px; }
+.dialog:has(> .registry-export-menu) > .dialog-header > .icon-button { order: 1; }
+.dialog:has(> .registry-export-menu) > .dialog-header > div:first-child { margin-right: auto; }
+.registry-export-menu { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.registry-export-menu details { margin: 0; }
+.registry-export-menu summary { color: var(--text-secondary); font-weight: 600; }
+.registry-export-menu summary:hover { color: var(--primary); }
+.registry-export-menu .button-row > button { flex: 1 1 auto; }
+.registry-export-contents summary span { display: inline-block; margin-left: 8px; padding: 2px 6px; border-radius: 6px; background: var(--warning-soft); color: var(--warning); font-size: 12px; }
+.registry-export-contents ul { max-height: min(22vh, 180px); overflow: auto; overscroll-behavior: contain; margin: 8px 0 0; padding: 8px 12px; background: var(--surface-muted); border: 1px solid var(--line); border-radius: 8px; list-style: none; }
+.registry-export-contents li { overflow-wrap: anywhere; }
+.registry-export-contents li + li { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.registry-export-contents li small { display: block; color: var(--text-secondary); font-size: 12px; }
+.registry-export-warning { color: var(--warning); }
+.registry-export-transfer { border-top: 1px solid var(--line); padding-top: 10px; }
+.registry-export-transfer p { margin: 6px 0 10px; font-size: 12px; }
 .registry-module .registry-compact-table td { padding-top: 7px; padding-bottom: 7px; }
 .registry-module .registry-compact-table .row-actions { gap: 3px; }
 .registry-extra-filters { min-width: 0; }

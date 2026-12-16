@@ -1,3 +1,5 @@
+import type { ParticipationCoverage } from "./participationCoverage";
+
 export const procurementStatuses = ["Черновик", "Подготовка", "Подана", "Переторжка", "Победа", "Проигрыш", "Отменена"] as const;
 export const evidenceKinds = ["Компания", "Партнёр", "Опыт", "Сотрудник", "Лицензия", "Документ"] as const;
 export const complianceStatuses = ["Подтверждено", "Частично подтверждено", "Не подтверждено", "Требует уточнения", "Истечёт до подачи", "Истечёт до завершения работ", "Неприменимо"] as const;
@@ -9,8 +11,21 @@ export interface EvidenceReference { id: string; kind: typeof evidenceKinds[numb
 export interface RequirementHistoryEntry { id: string; changedAt: string; changedBy: string; fromStatus: typeof complianceStatuses[number]; toStatus: typeof complianceStatuses[number]; comment: string; }
 export interface ProcurementRequirement { id: string; category: string; text: string; mandatory: boolean; evidenceKind: typeof evidenceKinds[number]; evidence: string; status: typeof complianceStatuses[number]; statusBasis: string; source: string; responsible: string; internalDeadline: string; expiresDate: string; question: string; comments: string; evidenceLinks: EvidenceReference[]; history: RequirementHistoryEntry[]; }
 
-export interface DocumentTextFragment { id: string; locator: string; text: string; page?: number; section?: string; sheet?: string; cellRange?: string; }
+export interface DocumentTextFragment { id: string; locator: string; text: string; page?: number; section?: string; sheet?: string; cellRange?: string; pdfGrid?: boolean; }
 export interface ProcurementDocumentVersion { documentId: string; versionId: string; fileName: string; mimeType: string; sizeBytes: number; sha256: string; source: string; relativePath?: string; addedAt: string; extractionEngineVersion: string; processingStatus: "Ожидает обработки" | "Обработан" | "С предупреждениями" | "Ошибка"; warnings: string[]; extractedText: string; fragments: DocumentTextFragment[]; supersedesVersionId?: string; }
+export interface SubmissionOrigin {
+  checkedAt: string;
+  findingsCount: number;
+  files: { role: "proposal" | "technical"; packagePath: string; sha256: string }[];
+}
+export interface SentProcurementPackage {
+  id: string;
+  sentDate: string;
+  recordedAt: string;
+  proposalVersionId: string;
+  technicalVersionId?: string;
+  origin?: SubmissionOrigin;
+}
 export interface GoNoGoCriterion { id: string; code: string; title: string; weight: number; status: typeof goNoGoStatuses[number]; comment: string; source: string; blocking: boolean; }
 export interface GoNoGoDecision { calculated: typeof decisionStatuses[number]; confirmed: typeof decisionStatuses[number]; author: string; decidedAt: string; comment: string; inputRevision: number; requiresReview: boolean; }
 export interface ProcurementPartner { id: string; name: string; role: string; workShare: number; responsibility: string; }
@@ -27,6 +42,9 @@ export interface ProcedureResult { outcome: "Не завершена" | "Поб�
 
 export interface ProcurementData {
   schemaVersion: 2; revision: number; name: string; customer: string; subject: string; nmc: number; platform: string; publishedDate: string; questionDeadline: string; submissionDeadline: string; executionStartDate: string; executionEndDate: string; responsible: string; status: typeof procurementStatuses[number];
+  nmcNotRequired?: boolean;
+  sentPackages?: SentProcurementPackage[];
+  participationCoverage?: ParticipationCoverage;
   requirements: ProcurementRequirement[]; calculations: SnapshotLink[]; experience: SnapshotLink[]; team: SnapshotLink[]; licenses: string[]; documents: string[]; documentVersions: ProcurementDocumentVersion[]; partners: ProcurementPartner[]; checklist: ChecklistItem[]; priceHistory: PriceRound[];
   goNoGoCriteria: GoNoGoCriterion[]; goNoGoDecision: GoNoGoDecision; questions: CustomerQuestion[]; contractRisks: ContractRisk[]; resourcePlan: ResourceAllocation[]; participationScenarios: ParticipationScenario[]; cashFlow: CashFlowEvent[]; resultDetails: ProcedureResult; result: string; notes: string;
 }

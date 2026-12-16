@@ -1,6 +1,6 @@
 param(
     [string]$Target = "x86_64-pc-windows-msvc",
-    [string]$Version = "2.8.6"
+    [string]$Version
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,6 +20,11 @@ $InspectionRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::G
 $BuildLog = Join-Path $InspectionRoot "sbk-fast-installed-build.log"
 
 if (-not $IsWindows -and $env:OS -ne "Windows_NT") { throw "Installed Windows package must be built on Windows" }
+$ApplicationVersion = (Get-Content -LiteralPath (Join-Path $Root "package.json") -Raw | ConvertFrom-Json).version
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = $ApplicationVersion }
+if ($Version -notmatch ('^v?' + [regex]::Escape($ApplicationVersion) + '(?:-[0-9A-Za-z][0-9A-Za-z._-]*)?$')) {
+    throw "Installer version $Version does not match application $ApplicationVersion"
+}
 if ($Version -notmatch '^v?[0-9A-Za-z][0-9A-Za-z._-]*$') { throw "Invalid artifact version: $Version" }
 if (-not (Test-Path $Config -PathType Leaf)) { throw "Installed Windows Tauri config is missing" }
 if (-not (Test-Path $Worker -PathType Leaf)) { throw "Scanner sidecar is missing: $Worker" }

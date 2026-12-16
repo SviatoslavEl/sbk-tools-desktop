@@ -64,6 +64,13 @@ describe("network diagnostics native contract and UI gate", () => {
     expect(nativeInvoke).toHaveBeenCalledExactlyOnceWith("reconnect_workspace_network");
     expect(refreshed).toHaveBeenCalledOnce();
   });
+  it("allows model checks and a text chat while the shared workspace is paused", async () => {
+    applyNetworkAccessStatus(status("disconnected"));
+    await invoke("test_intelligence_connection");
+    await invoke("run_intelligence_chat");
+    expect(nativeInvoke).toHaveBeenCalledTimes(2);
+    await expect(invoke("scanner_run")).rejects.toThrow("приостановлена");
+  });
   it.each(["disconnecting", "disconnected", "disconnectFailed", "reconnecting"] as const)("blocks ordinary calls and source-file dialogs in %s", async (phase) => {
     applyNetworkAccessStatus(status(phase));
     for (const command of ["workspace_info", "workspace_owner_info", "workspace_health", "list_records", "read_draft", "upsert_record", "scanner_run", "proposal_render", "create_registry_archive"]) {

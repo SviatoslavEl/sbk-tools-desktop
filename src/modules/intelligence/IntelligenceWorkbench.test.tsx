@@ -1,9 +1,12 @@
+import { GroupedNumberInput, canonicalNumberText } from "../../components/GroupedNumberInput";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmDialog } from "../../components/Dialog";
+import { IntelligenceChat } from "./IntelligenceChat";
 import { IntelligenceWorkbench, evidenceAuditTimeoutMilliseconds } from "./IntelligenceWorkbench";
 import { destinationLabels, fieldDefinitions } from "./workbenchModel";
 import { SourceFactsDesk } from "./SourceFactsDesk";
+import { EvidenceQuotes, ResultReview } from "./ResultReview";
 import { TaskGoalPicker, type TaskGoalPickerProps } from "./TaskGoalPicker";
 import { TASK_GOAL_OPTIONS } from "./taskGoalSelection";
 import { repairDateFromSource } from "./sourceRepairs";
@@ -22,7 +25,7 @@ import { createTaskDocumentSession, reduceTaskDocumentSession, taskDocumentOrigi
 // inference are mocked boundaries; the response schema and handoff model are real.
 const runtime = vi.hoisted(() => ({ cursor: 0, changed: false,
   slots: [] as Array<{ value?: unknown; deps?: readonly unknown[]; cleanup?: () => void }>, effects: [] as Array<() => void>,
-  editor: true, phase: "connected", chooseOpen: vi.fn(), invoke: vi.fn(), workspace: vi.fn(), testConnection: vi.fn(), analyze: vi.fn(), cancel: vi.fn(), sourceKey: vi.fn(),
+  editor: true, phase: "connected", chooseOpen: vi.fn(), invoke: vi.fn(), workspace: vi.fn(), testConnection: vi.fn(), probe: vi.fn(), analyze: vi.fn(), cancel: vi.fn(), sourceKey: vi.fn(),
 }));
 vi.mock("react", async (original) => {
   const same = (a?: readonly unknown[], b?: readonly unknown[]) => a && b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
@@ -37,20 +40,23 @@ vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ edito
 vi.mock("../../lib/networkDiagnostics", () => ({ useNetworkAccess: () => ({ phase: runtime.phase }), networkAccessIsPaused: () => runtime.phase !== "connected", invoke: runtime.invoke }));
 vi.mock("../../lib/files", () => ({ chooseOpenPath: runtime.chooseOpen }));
 vi.mock("../../lib/storage", () => ({ getWorkspaceInfo: runtime.workspace }));
-vi.mock("./connectionApi", async (original) => ({ ...await original<typeof import("./connectionApi")>(), testIntelligenceConnection: runtime.testConnection, runIntelligenceAnalysis: runtime.analyze, runContractFactAnalysis: runtime.analyze, cancelIntelligenceRequest: runtime.cancel }));
+// Exercise the parent side of the chat handoff without mounting a second
+// component tree or opening the browser's local history database.
+vi.mock("./IntelligenceChat", () => ({ IntelligenceChat: () => null }));
+vi.mock("./connectionApi", async (original) => ({ ...await original<typeof import("./connectionApi")>(), testIntelligenceConnection: runtime.testConnection, runIntelligenceChat: runtime.probe, runIntelligenceAnalysis: runtime.analyze, runContractFactAnalysis: runtime.analyze, cancelIntelligenceRequest: runtime.cancel }));
 // The real SHA-256 implementation has its own actual-WebCrypto tests. Keep this
 // async boundary controllable without running child components or native IO.
 vi.mock("./taskSourceIdentity", () => ({ taskSourceSnapshotKey: runtime.sourceKey }));
 
-interface NodeProps { children?: ReactNode; value?: unknown; checked?: boolean; id?: string; title?: string; type?: string; disabled?: boolean; className?: string; open?: boolean; hidden?: boolean; readOnly?: boolean; ref?: { current: { focus: () => void } | null }; "aria-label"?: string; onClick?: (event?: { currentTarget: Pick<HTMLElement, "focus"> }) => unknown; onChange?: (event: { target: { value: string; checked: boolean } }) => unknown; onConfirm?: () => unknown; onClose?: () => void; }
+interface NodeProps { onValueChange?: (value: string) => unknown; children?: ReactNode; value?: unknown; checked?: boolean; id?: string; title?: string; type?: string; disabled?: boolean; className?: string; open?: boolean; hidden?: boolean; readOnly?: boolean; ref?: { current: { focus: () => void } | null }; "aria-label"?: string; onClick?: (event?: { currentTarget: Pick<HTMLElement, "focus"> }) => unknown; onChange?: (event: { target: { value: string; checked: boolean } }) => unknown; onConfirm?: () => unknown; onClose?: () => void; }
 let tree: ReactNode;
 let props: Parameters<typeof IntelligenceWorkbench>[0];
 let localValues: Map<string, string>;
 let transfer: ReturnType<typeof vi.fn<(handoff: IntelligenceHandoff) => void>>;
 function render(next = props) { props = next; runtime.cursor = 0; runtime.changed = false; tree = IntelligenceWorkbench(props); for (const effect of runtime.effects.splice(0)) effect(); }
 async function flush() { for (let i = 0; i < 30; i++) { await Promise.resolve(); if (runtime.changed) render(); } }
-function nodes(node: ReactNode = tree): ReactElement<NodeProps>[] { if (Array.isArray(node)) return node.flatMap((child) => nodes(child ?? null)); if (!isValidElement<NodeProps>(node)) return []; return [node, ...nodes(node.props.children ?? null)]; }
-function text(node: ReactNode = tree): string { if (Array.isArray(node)) return node.map((child) => text(child ?? null)).join(""); if (isValidElement<NodeProps>(node)) return text(node.props.children ?? null); return typeof node === "string" || typeof node === "number" ? String(node) : ""; }
+function nodes(node: ReactNode = tree): ReactElement<NodeProps>[] { if (Array.isArray(node)) return node.flatMap((child) => nodes(child ?? null)); if (isValidElement<Parameters<typeof ResultReview>[0]>(node) && node.type === ResultReview) return nodes(ResultReview(node.props)); if (isValidElement<Parameters<typeof EvidenceQuotes>[0]>(node) && node.type === EvidenceQuotes) return nodes(EvidenceQuotes(node.props)); if (!isValidElement<NodeProps>(node)) return []; return [node, ...nodes(node.props.children ?? null)]; }
+function text(node: ReactNode = tree): string { if (Array.isArray(node)) return node.map((child) => text(child ?? null)).join(""); if (isValidElement<Parameters<typeof ResultReview>[0]>(node) && node.type === ResultReview) return text(ResultReview(node.props)); if (isValidElement<Parameters<typeof EvidenceQuotes>[0]>(node) && node.type === EvidenceQuotes) return text(EvidenceQuotes(node.props)); if (isValidElement<NodeProps>(node)) return text(node.props.children ?? null); return typeof node === "string" || typeof node === "number" ? String(node) : ""; }
 function button(label: string) { const found = nodes().find((node) => node.type === "button" && text(node.props.children) === label); if (!found) throw new Error(`Кнопка не найдена: ${label}`); return found; }
 function incompleteButton(destination: string) {
   const card = nodes().find((node) => node.props.className === "iw-card" && (node.props as unknown as { 'data-destination'?: string })['data-destination'] === Object.entries(destinationLabels).find(([, label]) => label === destination)?.[0]);
@@ -67,9 +73,15 @@ async function click(label: string) { if (label === "Подготовить по
 function goalPicker(): TaskGoalPickerProps { return nodes().find((node) => node.type === TaskGoalPicker)!.props as unknown as TaskGoalPickerProps; }
 async function selectGoals(...selected: IntelligenceDestination[]) { goalPicker().onChange(selected); await flush(); }
 function preparationButton() { const task = nodes().find((node) => node.props.className === "surface iw-task")!; return nodes(task).find((node) => node.type === "button" && node.props.className === "primary")!; }
+function chatProps() { return nodes().find(node => node.type === IntelligenceChat)!.props as unknown as Parameters<typeof IntelligenceChat>[0]; }
 function taskTools() { return nodes().find((node) => node.props.className === "iw-task-tools")!; }
 async function prepare() { await selectPreparationMethod("model"); preparationButton().props.onClick!(); await flush(); }
-async function edit(id: string, value: string) { control(id).props.onChange!({ target: { value, checked: false } }); await flush(); }
+async function edit(id: string, value: string) {
+  const { props: field } = control(id);
+  if (field.onValueChange) field.onValueChange(canonicalNumberText(value));
+  else field.onChange!({ target: { value, checked: false } });
+  await flush();
+}
 async function editLabeled(label: string, value: string) { labeled(label).props.onChange!({ target: { value, checked: false } }); await flush(); }
 async function toggle(label: string, checked: boolean) { const found = nodes().find((node) => node.props["aria-label"] === label); if (!found) throw new Error(`Чекбокс не найден: ${label}`); found.props.onChange!({ target: { value: "", checked } }); await flush(); }
 async function reviewVisibleFindings(resultIndex?: number) { const checks = nodes().filter((node) => /^Проверено замечание /.test(node.props["aria-label"] || "") && (resultIndex === undefined || node.props["aria-label"]?.endsWith(`результата ${resultIndex}`))); for (const check of checks) check.props.onChange!({ target: { value: "", checked: true } }); await flush(); }
@@ -141,10 +153,11 @@ function holdAudits() {
 
 beforeEach(() => {
   runtime.cursor = 0; runtime.changed = false; runtime.slots = []; runtime.effects = []; runtime.editor = true; runtime.phase = "connected";
-  for (const mock of [runtime.chooseOpen, runtime.invoke, runtime.workspace, runtime.testConnection, runtime.analyze, runtime.cancel, runtime.sourceKey]) mock.mockReset();
+  for (const mock of [runtime.chooseOpen, runtime.invoke, runtime.workspace, runtime.testConnection, runtime.probe, runtime.analyze, runtime.cancel, runtime.sourceKey]) mock.mockReset();
   runtime.sourceKey.mockResolvedValue(`sha256:${"a".repeat(64)}`);
   runtime.workspace.mockResolvedValue({ root: "/qa-workspace", editor: true }); runtime.cancel.mockResolvedValue(undefined); runtime.chooseOpen.mockResolvedValue("/qa/source.pdf");
   runtime.invoke.mockResolvedValue({ fileName: "ТЗ.pdf", extractedText: "Документ закупки", sha256: "a".repeat(64), fragments: [{ locator: "Страница 1", text: "Документ закупки" }], warnings: [] });
+  runtime.probe.mockResolvedValue({ text: "ОК", truncated: false });
   runtime.testConnection.mockResolvedValue({ models: ["qa-model"], message: "Соединение установлено" }); runtime.analyze.mockResolvedValue({ text: result([procurement]), model: "qa-model" });
   localValues = new Map();
   vi.stubGlobal("window", { __TAURI_INTERNALS__: {}, localStorage: { getItem: (key: string) => localValues.get(key) ?? null, setItem: (key: string, value: string) => localValues.set(key, value) } });
@@ -192,7 +205,7 @@ describe("explicit local proposal preparation from a complete contract", () => {
   async function addContract(input = contract()) {
     runtime.chooseOpen.mockResolvedValueOnce("/qa/contract.docx");
     runtime.invoke.mockResolvedValueOnce({ fileName: input.name, extractedText: input.text, sha256: "b".repeat(64), fragments: input.fragments, coverage: input.coverage, warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX");
+    await click("Добавить PDF, DOC, DOCX или XLSX");
     // Explicit method choice is scenario setup, not a default in the real UI.
     await selectPreparationMethod("source-contract");
   }
@@ -390,7 +403,7 @@ describe("typed-fact whole proposal route — synthetic callback integration, no
       fragments: [{ id: "whole-owner", locator: "Учебный абзац", text: "SOURCE_ONLY_NEVER_APPEND", ...(options.excluded ? { includedByUser: false } : {}), ...(options.hidden ? { sheetState: "hidden" } : {}), ...(options.native === false ? {} : { structure: {
         version: 1, format: "docx", method: "ooxml", part: "word/document.xml", kind: "paragraph", containerId: "body", order: 0, physicalSection: 0,
       } }) }] });
-    await click("Добавить PDF, DOCX или XLSX"); await edit("iw-response", previousRaw);
+    await click("Добавить PDF, DOC, DOCX или XLSX"); await edit("iw-response", previousRaw);
   }
   function reply(schema: Record<string, unknown>, badReview = false) {
     const properties = schema.properties as Record<string, { enum?: unknown[] }>, review = "reviewPlanKey" in properties;
@@ -584,7 +597,7 @@ describe("production whole-quote proposal callbacks with a MOCK provider, not ac
     await configureModel(); await selectGoals("proposals");
     runtime.chooseOpen.mockResolvedValueOnce("/qa/mock-quote-contract.docx");
     runtime.invoke.mockResolvedValueOnce({ fileName: input.name, extractedText: input.text, sha256: "b".repeat(64), fragments: input.fragments, coverage: input.coverage, warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX"); await edit("iw-response", previousRaw);
+    await click("Добавить PDF, DOC, DOCX или XLSX"); await edit("iw-response", previousRaw);
   }
   function quotePayload(prompt: string): QuotePayload { return JSON.parse(prompt.split("sourceUnits (данные): ")[1]); }
   function mockQuoteReply(prompt: string, commercial = true) {
@@ -1150,7 +1163,7 @@ describe("unified intelligence workflow", () => {
   });
   it("inflects source, character and fragment counters without changing the counts", async () => {
     runtime.invoke.mockResolvedValueOnce({ fileName: "QA.pdf", extractedText: "a", sha256: "a".repeat(64), fragments: [{ id: "page-1", locator: "Страница 1", text: "a" }], warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX");
+    await click("Добавить PDF, DOC, DOCX или XLSX");
     expect(text()).toContain("1 символ · 1 фрагмент");
     expect(text()).toContain("К отправке: 1 источник · 1 символ");
     await addText("Заметка", "b");
@@ -1362,7 +1375,7 @@ describe("unified intelligence workflow", () => {
   it("checks source preparation bounds before copying a request for another model", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined); vi.stubGlobal("navigator", { clipboard: { writeText } });
     runtime.invoke.mockResolvedValueOnce({ fileName: "Большая таблица QA.xlsx", extractedText: "Ячейка QA", sha256: "a".repeat(64), fragments: [{ id: "cell-1", locator: "Лист QA", text: "Ячейка QA" }], warnings: Array.from({ length: 1001 }, () => "Ограничение извлечения QA") });
-    await click("Добавить PDF, DOCX или XLSX");
+    await click("Добавить PDF, DOC, DOCX или XLSX");
     await click("Скопировать запрос для другой модели");
     expect(writeText).not.toHaveBeenCalled(); expect(runtime.analyze).not.toHaveBeenCalled();
     expect(text()).toContain("Большая таблица QA.xlsx"); expect(text()).toContain("1001 предупреждений");
@@ -1381,7 +1394,7 @@ describe("unified intelligence workflow", () => {
   });
   it("keeps extraction limitations visible as a short warning and retains every full warning in details", async () => {
     runtime.invoke.mockResolvedValueOnce({ fileName: "Скан.pdf", extractedText: "Распознанный текст", sha256: "a".repeat(64), fragments: [], warnings: ["OCR выполнялся. Проверьте полноту распознавания.", "Пропущена страница 3: нет извлечённого текста."] });
-    await click("Добавить PDF, DOCX или XLSX");
+    await click("Добавить PDF, DOC, DOCX или XLSX");
     const warning = nodes().find((node) => node.type === "details" && node.props.className === "iw-source-warning")!;
     expect(warning.props.open).not.toBe(true);
     expect(text(warning)).toContain("Есть ограничения OCR и извлечения · проверьте полноту текста (2)");
@@ -1477,9 +1490,9 @@ describe("unified intelligence workflow", () => {
   });
   it("keeps inference usable with RAM texts while paused, but blocks file IO and transfer", async () => {
     await configureModel(); await addText(); runtime.phase = "disconnected"; render(); await flush();
-    expect(button("Добавить PDF, DOCX или XLSX").props.disabled).toBe(true); expect(button("Проверить подключение").props.disabled).toBe(false);
+    expect(button("Добавить PDF, DOC, DOCX или XLSX").props.disabled).toBe(true); expect(button("Проверить подключение").props.disabled).toBe(false);
     await prepare(); await reviewVisibleFindings(); expect(runtime.analyze).toHaveBeenCalledTimes(1); expect(button("Открыть черновик: Закупки").props.disabled).toBe(true);
-    button("Добавить PDF, DOCX или XLSX").props.onClick!(); await flush(); expect(runtime.chooseOpen).not.toHaveBeenCalled();
+    button("Добавить PDF, DOC, DOCX или XLSX").props.onClick!(); await flush(); expect(runtime.chooseOpen).not.toHaveBeenCalled();
   });
   it("rechecks real access and workspace root before transfer and serializes a double click", async () => {
     await addText(); await paste(); await reviewVisibleFindings(); const read = deferred<{ root: string; editor: boolean }>(); runtime.workspace.mockReturnValueOnce(read.promise);
@@ -1504,7 +1517,7 @@ describe("unified intelligence workflow", () => {
   });
   it("invalidates an inference reply after source/task edits and sends a real cancellation", async () => {
     await configureModel(); await addText(); const answer = deferred<{ text: string; model: string }>(); runtime.analyze.mockReturnValueOnce(answer.promise);
-    await prepare(); expect(button("Модель готовит ответ…").props.disabled).toBe(true);
+    await prepare(); expect(preparationButton().props.disabled).toBe(true); expect(text()).toContain("Ждём ответ модели");
     await edit("iw-instruction", "Новая задача"); expect(runtime.cancel).toHaveBeenCalledWith(runtime.analyze.mock.calls[0][3]);
     answer.resolve({ text: result([procurement]), model: "qa-model" }); await flush(); expect(text()).not.toContain("Получено черновиков: 1"); expect(control("iw-response").props.value).toBe("");
   });
@@ -1524,11 +1537,23 @@ describe("unified intelligence workflow", () => {
     await toggle("Передать поле Почта результата 1", false); await reviewVisibleFindings(); expect(button("Открыть черновик: Кадры").props.disabled).toBe(false); await click("Открыть черновик: Кадры");
     const handoff = transfer.mock.calls[0][0]; expect(handoff.destination === "staff" && handoff.data.email).toBe("");
   });
+  it("allows classic Word documents and uses the selected DOC as a source", async () => {
+    runtime.chooseOpen.mockResolvedValueOnce("/qa/Форма.doc");
+    runtime.invoke.mockResolvedValueOnce({ fileName: "Форма.doc", extractedText: "Поставка по форме", warnings: [] });
+    await click("Добавить PDF, DOC, DOCX или XLSX");
+    expect(runtime.chooseOpen).toHaveBeenCalledWith(expect.stringContaining("DOC,"), ["pdf", "doc", "docx", "xlsx"]);
+    expect(runtime.invoke).toHaveBeenCalledWith("scanner_run", expect.objectContaining({ config: { protocolVersion: 2, inputPath: "/qa/Форма.doc" } }));
+    expect(labeled("Текст источника Форма.doc").props.value).toBe("Поставка по форме");
+  });
   it("loads a document without attachment writes; ignores cancelled extraction and explains scans without text", async () => {
-    const extraction = deferred<unknown>(); runtime.invoke.mockReturnValueOnce(extraction.promise); await click("Добавить PDF, DOCX или XLSX");
-    expect(runtime.invoke.mock.calls[0][0]).toBe("scanner_run"); expect(runtime.invoke.mock.calls[0][1].operation).toBe("extract"); await click("Отмена");
+    const extraction = deferred<unknown>(); runtime.invoke.mockReturnValueOnce(extraction.promise); await click("Добавить PDF, DOC, DOCX или XLSX");
+    expect(runtime.invoke.mock.calls[0][0]).toBe("scanner_run"); expect(runtime.invoke.mock.calls[0][1].operation).toBe("extract");
+    expect(text()).toContain("Читаем документ");
+    await click("Отмена");
+    expect(runtime.invoke).toHaveBeenCalledWith("scanner_cancel", { jobId: runtime.invoke.mock.calls[0][1].jobId });
+    expect(text()).not.toContain("Читаем документ");
     extraction.resolve({ fileName: "Поздний.pdf", extractedText: "text", sha256: "a", fragments: [], warnings: [] }); await flush(); expect(text()).not.toContain("Поздний.pdf");
-    runtime.invoke.mockResolvedValueOnce({ fileName: "Скан.pdf", extractedText: "", sha256: "a", fragments: [], warnings: [] }); await click("Добавить PDF, DOCX или XLSX");
+    runtime.invoke.mockResolvedValueOnce({ fileName: "Скан.pdf", extractedText: "", sha256: "a", fragments: [], warnings: [] }); await click("Добавить PDF, DOC, DOCX или XLSX");
     expect(text()).toContain("Текст не найден"); expect(text()).toContain("Как работает распознавание"); expect(runtime.workspace).not.toHaveBeenCalled();
   });
   it("stores several public connection profiles but never the key, text, or credential-bearing URL", async () => {
@@ -1562,6 +1587,36 @@ describe("unified intelligence workflow", () => {
     await click("Перейти к задаче");
     expect(focus).toHaveBeenCalledOnce();
     expect(nodes().some(node => node.props.id === "iw-model")).toBe(false);
+    expect(runtime.analyze).not.toHaveBeenCalled();
+  });
+  it("configures Qwen locally and in Alibaba Cloud and waits for verification before showing the tools", async () => {
+    await click("Настроить подключение");
+    await click("Qwen через Ollama");
+    expect(control("iw-model").props.value).toBe("qwen3:4b");
+    expect(control("iw-output-mode").props.value).toBe("schema");
+    expect(taskTools().props.hidden).toBe(true);
+    runtime.testConnection.mockResolvedValueOnce({ models: ["qwen2.5:3b", "qwen3:4b"], message: "Проверено" });
+    await click("Проверить подключение");
+    expect(runtime.testConnection).toHaveBeenLastCalledWith(expect.objectContaining({
+      protocol: "ollama", endpoint: "http://127.0.0.1:11434", model: "qwen3:4b",
+    }), undefined);
+    expect(taskTools().props.hidden).toBe(false);
+
+    await click("Qwen в Alibaba Cloud");
+    expect(taskTools().props.hidden).toBe(true);
+    expect(control("iw-model").props.value).toBe("qwen-plus");
+    expect(control("iw-output-mode").props.value).toBe("json");
+    await edit("iw-endpoint", "https://workspace.example.test/compatible-mode/v1");
+    await edit("iw-api-key", "SYNTHETIC_SESSION_ONLY");
+    runtime.testConnection.mockResolvedValueOnce({ models: ["qwen-plus"], message: "Проверено" });
+    await click("Проверить подключение");
+    expect(runtime.testConnection).toHaveBeenLastCalledWith(expect.objectContaining({
+      scope: "external", protocol: "dashscope", endpoint: "https://workspace.example.test/compatible-mode/v1",
+    }), "SYNTHETIC_SESSION_ONLY");
+    expect(taskTools().props.hidden).toBe(false);
+    await click("Сохранить подключение");
+    expect(localValues.get("sbk-intelligence-connections-v1")).toContain("dashscope");
+    expect(localValues.get("sbk-intelligence-connections-v1")).not.toContain("SYNTHETIC_SESSION_ONLY");
     expect(runtime.analyze).not.toHaveBeenCalled();
   });
   it("lets the user choose from several models and clears the previous check when credentials change", async () => {
@@ -1635,11 +1690,11 @@ describe("unified intelligence workflow", () => {
   }, 20000);
   it("keeps malformed numeric and dated values visible until explicitly corrected or deselected", async () => {
     await addText(); await paste([{ destination: "procurement", title: "Тендер с исправлениями", fields: { name: "Реальная закупка", subject: procurementSubject, nmc: "0,00", submissionDeadline: "2026-10-31T12:30:00+03:00", publishedDate: null } }]);
-    expect(field("nmc").props.type).toBe("text"); expect(field("nmc").props.value).toBe("0,00");
+    expect(field("nmc").type).toBe(GroupedNumberInput); expect(field("nmc").props.value).toBe("0,00");
     expect(field("submissionDeadline").props.type).toBe("text"); expect(field("submissionDeadline").props.value).toBe("2026-10-31T12:30:00+03:00");
     expect(field("publishedDate").props.value).toBe(""); expect(button("Открыть черновик: Закупки").props.disabled).toBe(true);
     await click("Скопировать значение в примечания"); expect(field("notes").props.value).toContain("2026-10-31T12:30:00+03:00"); expect(field("submissionDeadline").props.value).toBe("2026-10-31T12:30:00+03:00");
-    field("nmc").props.onChange!({ target: { value: "1500,50", checked: false } }); await flush(); expect(field("nmc").props.value).toBe("1500.5");
+    field("nmc").props.onValueChange!("1500.50"); await flush(); expect(field("nmc").props.value).toBe("1500.5");
     field("submissionDeadline").props.onChange!({ target: { value: "2026-10-31", checked: false } }); await flush(); expect(field("submissionDeadline").props.type).toBe("text"); expect(field("submissionDeadline").props.value).toBe("2026-10-31");
     await reviewVisibleFindings(); expect(button("Открыть черновик: Закупки").props.disabled).toBe(false); await click("Открыть черновик: Закупки");
     const handoff = transfer.mock.calls[0][0]; expect(handoff.destination).toBe("procurement");
@@ -1649,7 +1704,7 @@ describe("unified intelligence workflow", () => {
     await addText(); await paste([{ destination: "procurement", title: "Без НМЦ", fields: { name: "Закупка", subject: procurementSubject, nmc: "0,00" } }]);
     expect(field("nmc").props.value).toBe("0,00"); expect(button("Открыть черновик: Закупки").props.disabled).toBe(true);
     await toggle("Передать поле Начальная цена, ₽ результата 1", false); await reviewVisibleFindings(); expect(field("nmc").props.value).toBe("0,00"); expect(button("Открыть черновик: Закупки").props.disabled).toBe(false);
-    await toggle("Передать поле Начальная цена, ₽ результата 1", true); field("nmc").props.onChange!({ target: { value: "0,00", checked: false } }); await flush();
+    await toggle("Передать поле Начальная цена, ₽ результата 1", true); field("nmc").props.onValueChange!("0.00"); await flush();
     expect(field("nmc").props.value).toBe("0"); expect(text()).toContain("нулевая цена строки спецификации не подтверждает");
   });
   it("treats empty answers as warnings and preserves existing corrected cards and raw answer", async () => {
@@ -1734,19 +1789,35 @@ describe("unified intelligence workflow", () => {
     expect(text()).toContain("Карточка изменилась"); expect(runtime.workspace).not.toHaveBeenCalled();
     expect(nodes().filter((node) => /^Проверено замечание /.test(node.props["aria-label"] || "")).every((node) => !node.props.checked)).toBe(true);
   });
-  it("distinguishes a manually confirmed risk without hiding its warning or changing its yellow risk class", async () => {
+  it("groups reviews in collapsed rows and keeps each decision reversible", async () => {
     await addText(); await paste();
     const checks = nodes().filter((node) => /^Проверено замечание /.test(node.props["aria-label"] || ""));
     const label = checks[0].props["aria-label"]!;
     const findingRow = () => nodes().find((node) => node.props.className?.split(" ").includes("iw-evidence-finding") && nodes(node).some((child) => child.props["aria-label"] === label))!;
     const originalMessage = text(nodes(findingRow()).find((node) => node.type === "p")!.props.children);
-    expect(text(findingRow())).toContain("Требует решения");
+    const groups = nodes().filter((node) => node.props.className === "iw-review-group");
+    expect(groups.length).toBeGreaterThan(0);
+    expect(groups.every((group) => !group.props.open)).toBe(true);
+    expect(text(labeled("Проверка результата"))).toContain(`${checks.length} к проверке`);
     await toggle(label, true);
-    expect(text(findingRow())).toContain("Перенос подтверждён вручную"); expect(text(findingRow())).toContain(originalMessage); expect(findingRow().props.className).toContain("blocking");
-    const summary = nodes().find((node) => node.type === "summary" && text(node.props.children).startsWith("Проверка результата:"))!;
-    expect(text(summary)).toContain(`нерешённых — ${checks.length - 1}`); expect(text(summary)).toContain("подтверждено вручную — 1");
-    await toggle(label, false); expect(text(findingRow())).toContain("Требует решения"); expect(findingRow().props.className).toContain("blocking");
+    expect(labeled(label).props.checked).toBe(true);
+    expect(text(findingRow())).toContain(originalMessage);
+    expect(findingRow().props.className).toContain("blocking");
+    expect(text(labeled("Проверка результата"))).toContain(checks.length > 1 ? `${checks.length - 1} к проверке` : "Обязательных замечаний нет");
+    await toggle(label, false);
+    expect(labeled(label).props.checked).toBe(false);
     expect(button("Открыть черновик: Закупки").props.disabled).toBe(true);
+  });
+  it("excludes a field from the review while preserving the value in the editor", async () => {
+    await addText(); await paste();
+    const value = field("customer").props.value;
+    labeled("Исключить поле «Заказчик» из переноса").props.onClick!();
+    await flush();
+    expect(labeled("Передать поле Заказчик результата 1").props.checked).toBe(false);
+    expect(field("customer").props.value).toBe(value);
+    expect(nodes().some((node) => node.props["aria-label"] === "Исключить поле «Заказчик» из переноса")).toBe(false);
+    await toggle("Передать поле Заказчик результата 1", true);
+    expect(labeled("Исключить поле «Заказчик» из переноса")).toBeDefined();
   });
   it("warns with the reset count before source edits and never restores cleared acknowledgements automatically", async () => {
     await addText(); await paste(); const count = nodes().filter((node) => /^Проверено замечание /.test(node.props["aria-label"] || "")).length;
@@ -1804,7 +1875,7 @@ describe("unified intelligence workflow", () => {
     await addText("Сохранённый материал", "Полезная заметка");
     expect(text()).toContain("Текст добавлен");
     runtime.invoke.mockResolvedValueOnce({ fileName: "Скан без текста.pdf", extractedText: "", sha256: "a", fragments: [], warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX");
+    await click("Добавить PDF, DOC, DOCX или XLSX");
     expect(text()).toContain("Скан без текста.pdf"); expect(text()).toContain("Текст не найден");
     expect(text()).not.toContain("Текст добавлен"); expect(text()).toContain("Сохранённый материал");
     expect(nodes().some((node) => node.props.className === "notice success")).toBe(false);
@@ -1815,7 +1886,7 @@ describe("unified intelligence workflow", () => {
     await addText("Заметка до OCR", "Оставить в задаче");
     runtime.chooseOpen.mockResolvedValueOnce(`/qa/source.${extension}`);
     runtime.invoke.mockResolvedValueOnce({ fileName: `Скан.${extension}`, extractedText: "", sha256: "a", fragments: [], warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX");
+    await click("Добавить PDF, DOC, DOCX или XLSX");
     const noTextStatus = labeled("Текст не найден");
     expect(text(noTextStatus)).toContain(`Текст не найден · Скан.${extension}`);
     expect(nodes(noTextStatus).find((node) => node.type === "details")?.props.open).toBeUndefined();
@@ -1835,7 +1906,7 @@ describe("unified intelligence workflow", () => {
     render({ ...props, onRecognizeFile: recognize }); await flush();
     runtime.chooseOpen.mockResolvedValueOnce("/qa/source.docx");
     runtime.invoke.mockResolvedValueOnce({ fileName: "Скан.docx", extractedText: "", fragments: [], warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX"); await click("Распознать этот файл");
+    await click("Добавить PDF, DOC, DOCX или XLSX"); await click("Распознать этот файл");
     expect(text(labeled("Текст не найден"))).toContain("Скан.docx");
     expect(nodes().find((node) => node.props.className === "notice error")?.props.children).toBe("Сканер временно недоступен");
     expect(runtime.analyze).not.toHaveBeenCalled();
@@ -1849,7 +1920,7 @@ describe("unified intelligence workflow", () => {
   it("ignores late OCR results after a new task and ignores foreign request ids", async () => {
     const recognize = vi.fn(); const consumed = vi.fn(); render({ ...props, onRecognizeFile: recognize, onOcrReturnConsumed: consumed }); await flush();
     runtime.invoke.mockResolvedValueOnce({ fileName: "Скан.pdf", extractedText: "", fragments: [], warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX"); await click("Распознать этот файл");
+    await click("Добавить PDF, DOC, DOCX или XLSX"); await click("Распознать этот файл");
     const request = recognize.mock.calls[0][0];
     render({ ...props, ocrReturn: { id: "unrelated-request", outputPath: "/qa/unrelated.pdf", sha256: "b".repeat(64) } }); await flush(); expect(runtime.invoke).toHaveBeenCalledTimes(1);
     await click("Новая задача");
@@ -1859,7 +1930,7 @@ describe("unified intelligence workflow", () => {
   it("does not read OCR output while file IO is paused", async () => {
     const recognize = vi.fn(); render({ ...props, onRecognizeFile: recognize }); await flush();
     runtime.invoke.mockResolvedValueOnce({ fileName: "Скан.pdf", extractedText: "", fragments: [], warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX"); await click("Распознать этот файл");
+    await click("Добавить PDF, DOC, DOCX или XLSX"); await click("Распознать этот файл");
     runtime.phase = "disconnected";
     render({ ...props, ocrReturn: { id: recognize.mock.calls[0][0].id, outputPath: "/qa/output.pdf", sha256: "b".repeat(64) } }); await flush();
     expect(runtime.invoke).toHaveBeenCalledTimes(1); expect(runtime.analyze).not.toHaveBeenCalled();
@@ -1868,7 +1939,7 @@ describe("unified intelligence workflow", () => {
     const recognize = vi.fn(); render({ ...props, onRecognizeFile: recognize }); await flush();
     await addText("Неприкосновенный материал", "Предыдущая заметка");
     runtime.invoke.mockResolvedValueOnce({ fileName: "Скан.pdf", extractedText: "", fragments: [], warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX"); await click("Распознать этот файл");
+    await click("Добавить PDF, DOC, DOCX или XLSX"); await click("Распознать этот файл");
     runtime.invoke.mockResolvedValueOnce({ fileName: "Подменённый.pdf", extractedText: "Чужой текст не должен добавиться", sha256: "c".repeat(64), fragments: [], warnings: [] });
     render({ ...props, ocrReturn: { id: recognize.mock.calls[0][0].id, outputPath: "/qa/output.pdf", sha256: "b".repeat(64) } }); await flush();
     expect(text()).toContain("Результат OCR изменился"); expect(text()).toContain("Неприкосновенный материал");
@@ -1917,8 +1988,9 @@ describe("unified intelligence workflow", () => {
   });
   it("shows quoted missing conditions and adds the exact source text only on user action", async () => {
     runtime.invoke.mockResolvedValueOnce({ fileName: "Условия.pdf", sha256: "a".repeat(64), extractedText: "Закупка QA\nOSCP — не менее 5 специалистов", fragments: [{ id: "f1", locator: "Страница 1", text: "Закупка QA\nOSCP — не менее 5 специалистов" }], warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX"); await paste([{ destination: "procurement", title: "Закупка QA", fields: { name: "Закупка QA", requirements: [] }, sourceIds: [] }]);
-    expect(field("requirements").props.value).toBe(""); expect(text()).toContain("Страница 1"); expect(text()).toContain("OSCP — не менее 5 специалистов"); expect(text()).toContain("Не найдено в переносимых данных");
+    await click("Добавить PDF, DOC, DOCX или XLSX"); await paste([{ destination: "procurement", title: "Закупка QA", fields: { name: "Закупка QA", requirements: [] }, sourceIds: [] }]);
+    expect(field("requirements").props.value).toBe(""); expect(text()).toContain("Страница 1"); expect(text()).toContain("OSCP — не менее 5 специалистов"); expect(text()).toContain("Обязательное условие из выбранного текста не найдено");
+    expect(nodes().filter((node) => node.type === "button" && text(node.props.children) === "Добавить точное условие в требования")).toHaveLength(1);
     await click("Добавить точное условие в требования"); expect(field("requirements").props.value).toBe("OSCP — не менее 5 специалистов");
     expect(labeled("Источник Условия.pdf для результата 1").props.checked).toBe(true); expect(text()).toContain("Сопоставление обязательных условий: 1 из 1 найдено");
     // A repaired literal condition is not independent coverage of the whole
@@ -1941,7 +2013,7 @@ describe("unified intelligence workflow", () => {
     const deadline = "Приём предложений до 21.10.2026, 16:00.";
     runtime.invoke.mockResolvedValueOnce({ fileName: "Извещение QA.docx", sha256: "a".repeat(64), extractedText: `Закупка QA\n${zone}\n${deadline}`,
       fragments: [{ id: "intro", locator: "Абзац 1", text: `Закупка QA\n${zone}` }, { id: "deadline", locator: "Абзац 8", text: deadline }], warnings: [] });
-    await click("Добавить PDF, DOCX или XLSX"); await paste([{ destination: "procurement", title: "Закупка QA", fields: { name: "Закупка QA", submissionDeadline: "2026-10-21" } }]);
+    await click("Добавить PDF, DOC, DOCX или XLSX"); await paste([{ destination: "procurement", title: "Закупка QA", fields: { name: "Закупка QA", submissionDeadline: "2026-10-21" } }]);
     expect(field("notes").props.value).toContain(zone); expect(text()).toContain("Абзац 1"); expect(text()).toContain("Абзац 8");
     field("notes").props.onChange!({ target: { value: "", checked: false } }); await flush();
     const add = button("Добавить время в примечания").props.onClick!; add(); add(); await flush();
@@ -2006,7 +2078,7 @@ describe("unified intelligence workflow", () => {
     const note = String(field("notes").props.value);
     expect(note).toContain(deadline); expect(note).toContain("Время в настоящем документе указано в MSK."); expect(note).toContain("Время в настоящем документе указано в UTC.");
     const label = note.split("\n").find((line) => line.startsWith("Подача:")); expect(label).toContain("часовой пояс требует уточнения"); expect(label).not.toMatch(/MSK|МСК|UTC/u);
-    expect(text()).toContain("Нужна проверка"); expect(button("Открыть черновик: Закупки").props.disabled).toBe(true);
+    expect(text()).toContain("Источник содержит противоречивые указания часового пояса"); expect(button("Открыть черновик: Закупки").props.disabled).toBe(true);
   });
   it("does not duplicate a numbered condition or overwrite later manual requirements through a retained action", async () => {
     const existing = "КНД 1120101 об отсутствии налоговой задолженности";
@@ -2064,12 +2136,12 @@ describe("unified intelligence workflow", () => {
   });
   it("keeps hidden worksheets excluded by default and transmits warnings with selected material", async () => {
     await configureModel(); runtime.invoke.mockResolvedValueOnce({ fileName: "Расчёт.xlsx", sha256: "a".repeat(64), extractedText: "Текущая закупка", fragments: [{ id: "visible", locator: "Текущий лист", sheetId: "v", sheetState: "visible", text: "Текущая закупка" }], sheets: [{ id: "v", name: "Текущий", state: "visible", included: true }, { id: "h", name: "История", state: "hidden", included: false }], warnings: ["Скрытый лист исключён по умолчанию"] });
-    await click("Добавить PDF, DOCX или XLSX"); expect(labeled("Лист История источника Расчёт.xlsx").props.checked).toBe(false);
+    await click("Добавить PDF, DOC, DOCX или XLSX"); expect(labeled("Лист История источника Расчёт.xlsx").props.checked).toBe(false);
     await prepare(); const prompt = runtime.analyze.mock.calls[0][1] as string; expect(prompt).toContain("Скрытый лист исключён по умолчанию"); expect(prompt).toContain("Текущая закупка"); expect(prompt).not.toContain("Старый заказчик");
   });
   it("includes hidden worksheets only after explicit selection and ignores a late reread after manual text edits", async () => {
     const initial = { fileName: "Расчёт.xlsx", sha256: "a".repeat(64), extractedText: "Текущая закупка", fragments: [{ id: "visible", locator: "Текущий лист", sheetId: "v", sheetState: "visible", text: "Текущая закупка" }], sheets: [{ id: "v", name: "Текущий", state: "visible", included: true }, { id: "h", name: "История", state: "hidden", included: false }], warnings: [] };
-    runtime.invoke.mockResolvedValueOnce(initial); await click("Добавить PDF, DOCX или XLSX");
+    runtime.invoke.mockResolvedValueOnce(initial); await click("Добавить PDF, DOC, DOCX или XLSX");
     runtime.invoke.mockResolvedValueOnce({ ...initial, extractedText: "Текущая закупка\nСтарый заказчик", sheets: initial.sheets.map((sheet) => ({ ...sheet, included: true })), fragments: [...initial.fragments, { id: "history", locator: "История", sheetId: "h", sheetState: "hidden", includedByUser: true, text: "Старый заказчик" }], warnings: ["Скрытый лист включён пользователем"] });
     await toggle("Лист История источника Расчёт.xlsx", true);
     expect(runtime.invoke.mock.calls[1][1].config).toMatchObject({ selectedSheets: ["v", "h"], includeHiddenSheets: true }); expect(labeled("Текст источника Расчёт.xlsx").props.value).toContain("Старый заказчик");
@@ -2077,5 +2149,215 @@ describe("unified intelligence workflow", () => {
     await editLabeled("Текст источника Расчёт.xlsx", "Ручной текст"); late.resolve({ ...initial, extractedText: "Поздний ответ", sha256: "b".repeat(64) }); await flush();
     expect(labeled("Текст источника Расчёт.xlsx").props.value).toBe("Ручной текст"); expect(text()).not.toContain("Поздний ответ");
     expect(nodes().some((node) => node.props["aria-label"] === "Лист История источника Расчёт.xlsx")).toBe(false);
+  });
+});
+
+describe("model readiness and chat handoff", () => {
+  const requestChat = async (docked = false) => {
+    const onOpenAnalysis = vi.fn();
+    render({ ...props, chat: { tools: [], docked, onOpenTool: vi.fn(), onOpenAnalysis } });
+    await click("Настроить подключение");
+    await click("Проверить подключение");
+    await click(docked ? "Перейти в чат" : "Чат");
+    return onOpenAnalysis;
+  };
+  it("waits for generation, sends no user material, cancels and ignores late replies", async () => {
+    const pending = deferred<{ text: string; truncated: boolean }>();
+    runtime.probe.mockReturnValueOnce(pending.promise);
+    await addText("private-record", "do-not-send");
+    await configureModel();
+    await edit("iw-timeout", "120");
+    await click("Проверить подключение");
+    expect(taskTools().props.hidden).toBe(true);
+    expect(text()).toContain("Жду пробный ответ");
+    expect(text()).not.toContain("Модель подключена");
+    const [profile, turns, , requestId] = runtime.probe.mock.calls[0];
+    expect(profile.timeoutSeconds).toBeGreaterThanOrEqual(300);
+    expect(turns).toEqual([{ role: "user", content: "Проверка связи. Ответь только словом ОК." }]);
+    expect(control("iw-timeout").props.value).toBe(120);
+    await click("Остановить проверку");
+    expect(runtime.cancel).toHaveBeenCalledWith(requestId);
+    pending.resolve({ text: "ОК", truncated: false });
+    await flush();
+    expect(taskTools().props.hidden).toBe(true);
+    expect(text()).toContain("Проверка остановлена");
+    await click("Проверить подключение");
+    expect(taskTools().props.hidden).toBe(false);
+    expect(text()).toContain("private-record");
+  });
+  it("rejects empty or interrupted probe replies and allows a retry with the same model", async () => {
+    await configureModel();
+    runtime.probe.mockResolvedValueOnce({ text: " ", truncated: false })
+      .mockResolvedValueOnce({ text: "О", truncated: true }).mockRejectedValueOnce(new Error("Идёт загрузка"));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await click("Проверить подключение");
+      expect(taskTools().props.hidden).toBe(true);
+      expect(text()).toContain("модель ещё не готова");
+      expect(labeled("Доступные модели").props.value).toBe("qa-model");
+    }
+    await click("Проверить подключение");
+    expect(taskTools().props.hidden).toBe(false);
+  });
+  it("does not grant access using the old model or API key", async () => {
+    const pending = deferred<{ text: string; truncated: boolean }>();
+    runtime.probe.mockReturnValueOnce(pending.promise);
+    await configureModel();
+    await click("Проверить подключение");
+    await edit("iw-api-key", "fake-test-key");
+    pending.resolve({ text: "ОК", truncated: false });
+    await flush();
+    expect(taskTools().props.hidden).toBe(true);
+    await click("Проверить подключение");
+    expect(runtime.probe.mock.calls[1][2]).toBe("fake-test-key");
+    expect(taskTools().props.hidden).toBe(false);
+    await edit("iw-model", "another");
+    await edit("iw-model", "qa-model");
+    expect(taskTools().props.hidden).toBe(true);
+  });
+  it("starts a proposal directly from text and explains view-only access in the chat", async () => {
+    runtime.editor = false;
+    await requestChat();
+    const question = "Подготовь КП для ООО Тест на 20 кабелей по 200 рублей, доставка 5 дней.";
+    runtime.analyze.mockResolvedValueOnce({ text: result([{ destination: "proposals", title: "Кабели",
+      fields: { title: "Кабели", recipientName: "ООО Тест", deliveryTerms: "доставка 5 дней" },
+      positions: [{ name: "Кабели", description: "20 кабелей" }] }]), model: "qa-model" });
+    chatProps().onPrepareDraft("thread-1", "proposals", question, [], [question]);
+    await flush();
+    expect(runtime.analyze.mock.calls[0][1]).toContain(question);
+    expect(runtime.analyze.mock.calls[0][1]).toContain("message-1");
+    expect(chatProps().task?.threadId).toBe("thread-1");
+    expect(text(chatProps().task?.content)).toContain("режиме просмотра");
+    await click("Разбор документов");
+    expect(chatProps().task?.content).toBe(false);
+    expect(nodes().filter(node => node.props.id === "iw-results")).toHaveLength(1);
+    await click("Чат");
+    expect(text(chatProps().task?.content)).toContain("режиме просмотра");
+    expect(transfer).not.toHaveBeenCalled();
+  });
+  it("passes corrections and documents together, keeps unrelated sources out and stops a pending run from a different thread", async () => {
+    await addText("Чужой источник", "PRIVATE-MATERIAL");
+    await requestChat();
+    const pending = deferred<{ text: string; model: string }>();
+    runtime.analyze.mockReturnValueOnce(pending.promise);
+    const messages = ["Проверь закупку", "Количество изменилось, нужно 30 кабелей.", "Подготовь карточку."];
+    chatProps().onPrepareDraft("thread-2", "procurement", messages[2], [{
+      fileName: "Техническое задание.pdf", inputPath: "/private/Техническое задание.pdf", sha256: "a".repeat(64),
+      extractedText: "Указано 20 кабелей.", warnings: [], fragments: undefined,
+    }], messages);
+    await flush();
+    const [, prompt, , requestId] = runtime.analyze.mock.calls[0];
+    expect(prompt).not.toContain("PRIVATE-MATERIAL");
+    expect(prompt).not.toContain("/private/");
+    for (const phrase of [...messages, "Указано 20 кабелей.", "имеет приоритет"]) expect(prompt).toContain(phrase);
+    expect(chatProps().taskBusy).toBe(true);
+    chatProps().task?.onCancel?.();
+    await flush();
+    expect(runtime.cancel).toHaveBeenCalledWith(requestId);
+    expect(chatProps().taskBusy).toBe(false);
+    expect(text(chatProps().task?.content)).toContain("остановлена");
+    pending.resolve({ text: result([procurement]), model: "qa-model" });
+    await flush();
+    expect(text(chatProps().task?.content)).toContain("остановлена");
+    chatProps().task?.onDismiss?.();
+    await flush();
+    expect(chatProps().task).toBeUndefined();
+    expect(text()).toContain("Чужой источник");
+    expect(text()).not.toContain("Техническое задание.pdf");
+  });
+  it("retries the same approved snapshot after stopping, isolating the new job from old responses and actions", async () => {
+    await addText("Личный текст", "OTHER-MATERIAL");
+    await requestChat();
+    const question = "Подготовь карточку закупки ламп";
+    const first = deferred<{ text: string; model: string }>(), second = deferred<{ text: string; model: string }>();
+    runtime.analyze.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    chatProps().onPrepareDraft("thread-1", "procurement", question, [], [question]);
+    await flush();
+    const original = chatProps().task!;
+    expect(text(original.content)).toContain("Ждём ответ модели");
+    expect(text(original.content)).not.toContain("из 1");
+    await click("Разбор документов");
+    expect(text()).toContain("Ждём ответ модели");
+    await click("Остановить запрос");
+    await click("Чат");
+    const retry = nodes(chatProps().task?.content).find(node => text(node) === "Повторить разбор")!;
+    retry.props.onClick!(); await flush();
+    const calls = runtime.analyze.mock.calls;
+    expect(calls[0][1]).toBe(calls[1][1]);
+    expect(calls[1][1]).toContain(question);
+    expect(calls[1][1]).not.toContain("OTHER-MATERIAL");
+    expect(calls[0][3]).not.toBe(calls[1][3]);
+    original.onCancel!();
+    first.resolve({ text: "Старый ответ", model: "qa-model" });
+    await flush();
+    expect(chatProps().taskBusy).toBe(true);
+    expect(runtime.cancel).toHaveBeenCalledTimes(1);
+    const jobs = holdPreparations();
+    second.resolve({ text: result([procurement]), model: "qa-model" });
+    await flush();
+    expect(text(chatProps().task?.content)).toContain("Подготавливаем результат");
+    expect(text(chatProps().task?.content)).not.toContain("Ждём ответ модели");
+    jobs[0].onmessage!({ data: runResponsePreparation(jobs[0].request) });
+    await flush();
+    expect(chatProps().taskBusy).toBe(false);
+    expect(text(chatProps().task?.content)).toContain("Проверка и распределение");
+    expect(text(chatProps().task?.content)).not.toContain("Повторить разбор");
+    retry.props.onClick!(); await flush();
+    expect(runtime.analyze).toHaveBeenCalledTimes(2);
+  });
+  it("invalidates retry after an edit and never sends changed sources from a stale chat button", async () => {
+    await requestChat();
+    runtime.analyze.mockRejectedValueOnce(new Error("Нет связи с моделью"));
+    chatProps().onPrepareDraft("thread-1", "procurement", "Закупка ламп", [], ["Закупка ламп"]);
+    await flush();
+    expect(text(chatProps().task?.content)).toContain("Нет связи с моделью");
+    const retry = nodes(chatProps().task?.content).find(node => text(node) === "Повторить разбор")!;
+    await click("Разбор документов");
+    await editLabeled("Текст источника Ваши сообщения", "Другой текст");
+    await click("Чат");
+    expect(text(chatProps().task?.content)).not.toContain("Повторить разбор");
+    retry.props.onClick!(); await flush();
+    expect(runtime.analyze).toHaveBeenCalledTimes(1);
+  });
+  it("a delayed dismissal only belongs to the original chat and never clears another result", async () => {
+    await requestChat();
+    const first = "Закупка расходных материалов для ООО Альфа";
+    const second = "Закупка оборудования для ООО Бета";
+    runtime.analyze.mockResolvedValueOnce({ text: result([procurement]), model: "qa-model" });
+    chatProps().onPrepareDraft("thread-1", "procurement", first, [], [first]);
+    await flush();
+    const oldTask = chatProps().task!;
+    runtime.analyze.mockResolvedValueOnce({ text: result([{ ...procurement, fields: { ...procurement.fields, name: "Оборудование" } }]), model: "qa-model" });
+    chatProps().onPrepareDraft("thread-2", "procurement", second, [], [second]);
+    await flush();
+    await confirm();
+    oldTask.onDismiss?.();
+    await flush();
+    expect(chatProps().task?.threadId).toBe("thread-2");
+    await click("Разбор документов");
+    expect(field("name").props.value).toBe("Оборудование");
+    expect(labeled("Текст источника Ваши сообщения").props.value).toBe(second);
+    await click("Чат");
+    chatProps().task?.onDismiss?.();
+    await flush();
+    await click("Разбор документов");
+    expect(chatProps().task).toBeUndefined();
+    expect(control("iw-response").props.value).toBe("");
+    expect(text()).not.toContain("Ваши сообщения");
+  });
+  it("opens manual review for large attachments from the dock and sends nothing automatically", async () => {
+    const open = await requestChat(true);
+    chatProps().onAnalyzeDocuments!([{
+      fileName: "Техническое задание.pdf", inputPath: "/private/document.pdf", sha256: "a".repeat(64),
+      extractedText: "Текст".repeat(12000), warnings: [], fragments: undefined,
+    }], ["Сверь сроки"]);
+    await flush();
+    expect(open).toHaveBeenCalledOnce();
+    render({ ...props, chat: { ...props.chat!, docked: false } });
+    await flush();
+    expect(taskTools().props.hidden).toBe(false);
+    expect(labeled("Отправить источник Техническое задание.pdf · часть 1 из 2").props.checked).toBe(true);
+    expect(labeled("Отправить источник Техническое задание.pdf · часть 2 из 2").props.checked).toBe(false);
+    expect(labeled("Отправить источник Ваши сообщения").props.checked).toBe(true);
+    expect(runtime.analyze).not.toHaveBeenCalled();
   });
 });

@@ -74,3 +74,46 @@ def test_xlsx_extraction_keeps_sheet_and_cell_range_and_reports_hidden_sheet(tmp
     assert included["fragments"][0]["sheetState"] == "hidden"
     assert included["fragments"][0]["includedByUser"] is True
     assert included["fragments"][0]["cellRange"] == "A1:B1"
+
+
+def test_chat_cache_only_skips_unchanged_default_extraction(tmp_path: Path):
+    original = FIXTURES / "simple.docx"
+    path = tmp_path / "source.docx"
+    path.write_bytes(original.read_bytes())
+    original_hash = extract_document(path)["sha256"]
+    assert extract_document(path, known_sha256=original_hash)["unchanged"]
+    assert extract_document(path, known_sha256=original_hash, include_hidden_sheets=True)["extractedText"]
+    path.write_bytes((FIXTURES / "simple.pdf").read_bytes())
+    refreshed = extract_document(path, known_sha256=original_hash)
+    assert refreshed["sha256"] != original_hash and refreshed["fragments"]
+    path.unlink()
+    with pytest.raises(ValueError, match="не найден"):
+        extract_document(path, known_sha256=original_hash)
+
+
+@pytest.mark.parametrize("entry", ["Workbook", "WordDocument\0Macros", "WordDocument\0ObjectPool"])
+def test_doc_excludes_other_containers_and_active_content(tmp_path: Path, entry):
+    source = tmp_path / "source.doc"
+    source.write_bytes(bytes.fromhex("d0cf11e0a1b11ae1") + (entry + "\0").encode("utf-16le"))
+    with pytest.raises(ValueError, match="Word DOC|встроенными"):
+        extract_document(source)
+
+
+def test_doc_uses_word_conversion_and_retains_source_identity(tmp_path: Path):
+    import hashlib
+    from scandocument.resources import find_soffice
+    from scandocument.office_engine import run_office_conversion
+
+    office = find_soffice()
+    if not office:
+        pytest.skip("Office engine is not installed")
+    original = FIXTURES / "simple.docx"
+    source = run_office_conversion(office, tmp_path, [original], "doc:MS Word 97") / "simple.doc"
+    before = source.read_bytes()
+    result = extract_document(source)
+    assert result["originalMimeType"] == "application/msword"
+    assert result["fileName"] == "simple.doc" and result["fragments"]
+    assert result["sha256"] == hashlib.sha256(before).hexdigest()
+    assert result["sizeBytes"] == len(before)
+    assert extract_document(source, known_sha256=result["sha256"])["unchanged"]
+    assert before == source.read_bytes()

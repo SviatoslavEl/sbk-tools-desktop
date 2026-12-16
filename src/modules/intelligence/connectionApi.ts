@@ -1,10 +1,10 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 export interface ConnectionProfile {
   id: string;
   name: string;
   scope: "local" | "network" | "external";
-  protocol: "ollama" | "openai-compatible";
+  protocol: "ollama" | "openai-compatible" | "dashscope";
   endpoint: string;
   model: string;
   timeoutSeconds: number;
@@ -60,7 +60,7 @@ export function validateConnectionProfile(profile: ConnectionProfile, requireMod
     throw new Error("Укажите название подключения.");
   }
   if (!["local", "network", "external"].includes(profile.scope)
-    || !["ollama", "openai-compatible"].includes(profile.protocol)) throw new Error("Выберите тип подключения.");
+    || !["ollama", "openai-compatible", "dashscope"].includes(profile.protocol)) throw new Error("Выберите тип подключения.");
   if (profile.outputMode !== undefined && !["schema", "json"].includes(profile.outputMode)) {
     throw new Error("Выберите формат ответа: схема или JSON.");
   }
@@ -79,6 +79,9 @@ export function validateConnectionProfile(profile: ConnectionProfile, requireMod
   if (profile.scope === "local" && !local) throw new Error("Для этого компьютера используйте localhost, 127.0.0.1 или [::1].");
   if (endpoint.protocol === "http:" && (profile.scope !== "local" || !local)) {
     throw new Error("Для сети и внешнего сервиса используйте HTTPS.");
+  }
+  if (profile.protocol === "dashscope" && !/\/compatible-mode\/v1\/?$/u.test(endpoint.pathname)) {
+    throw new Error("Укажите базовый адрес Alibaba Cloud Model Studio с окончанием /compatible-mode/v1.");
   }
   if (profile.model.length > 200 || /[\x00-\x1f\x7f]/u.test(profile.model)
     || (requireModel && !profile.model.trim())) throw new Error("Укажите название модели.");
@@ -135,4 +138,24 @@ export async function runContractFactAnalysis(profile: ConnectionProfile, prompt
     profile: publicConnectionProfile(profile), prompt, apiKey: apiKey || null, requestId,
     ...(profile.outputMode === 'schema' ? { responseSchema } : {}),
   });
+}
+
+export interface IntelligenceChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export async function runIntelligenceChat(
+  profile: ConnectionProfile, turns: IntelligenceChatTurn[], apiKey: string | undefined, requestId: string,
+  onChunk?: (chunk: string) => void,
+): Promise<{ text: string; truncated: boolean }> {
+  validateConnectionProfile(profile, true);
+  requireDesktop();
+  // The desktop Magnitude relay only accepts complete responses. The readiness
+  // probe also stays synchronous and uses the same validated profile.
+  const endpoint = new URL(profile.endpoint);
+  const localRelay = profile.scope === "local" && endpoint.port === "10102";
+  const channel = onChunk && !localRelay && profile.protocol !== "dashscope" ? new Channel<string>(onChunk) : undefined;
+  return invoke("run_intelligence_chat", { profile: publicConnectionProfile(profile), turns, apiKey: apiKey || null,
+    requestId, ...(channel ? { onChunk: channel } : {}) });
 }

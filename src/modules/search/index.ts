@@ -1,9 +1,17 @@
 import { listRecords, readDraft, type ModuleId, type StoredRecord } from "../../lib/storage";
-import { buildCompanyDirectoryMigration, emptyCompanyDirectory, type CompanyDirectoryData } from "../contracts/companies";
+import { buildCompanyDirectoryMigration, emptyCompanyDirectory, normalizeCompanyName, type CompanyDirectoryData } from "../contracts/companies";
 import type { ContractData } from "../contracts/types";
+import type { StaffData } from "../staff/types";
+import type { RegistryField } from "./registryQuery";
 
 export type SearchTool = "procurement" | "calculator" | "contracts" | "staff" | "counterparties" | "proposals";
-export interface SearchEntry { id: string; tool: SearchTool; title: string; archived: boolean; fields: string[]; updatedAt: string; }
+interface IndexedCertificate { text: string; issued: string; expires: string; unlimited: boolean; }
+export interface SearchEntry {
+  restricted?: boolean; id: string; tool: SearchTool; title: string; archived: boolean; fields: string[]; updatedAt: string;
+  certificates?: IndexedCertificate[];
+  contractNumber?: string;
+  inn?: string;
+}
 export interface SearchHit extends SearchEntry { snippet: string; score: number; }
 export const searchLabels: Record<SearchTool, string> = { procurement: "Закупки", calculator: "Расчёты", contracts: "Договоры", staff: "Кадры", counterparties: "Контрагенты", proposals: "Коммерческие предложения" };
 const modules: Array<[ModuleId, SearchTool]> = [["procurement", "procurement"], ["calculator", "calculator"], ["contract-experience", "contracts"], ["staff", "staff"], ["commercial-proposals", "proposals"]];
@@ -18,16 +26,78 @@ export function searchableFields(value: unknown, depth = 0): string[] {
   if (typeof value !== "object") return [];
   return Object.entries(value).flatMap(([key, item]) => excluded.test(key) ? [] : searchableFields(item, depth + 1));
 }
+function contractRestricted(contract?: Partial<ContractData>) {
+  return contract?.disclosureAllowed !== true || contract.discloseCustomer !== true || contract.discloseAmount !== true
+    || contract.discloseNumber !== true || contract.discloseSubject !== true;
+}
+
+function indexCertificates(staff?: Partial<StaffData>): IndexedCertificate[] {
+  if (!Array.isArray(staff?.documents)) return [];
+  return staff.documents.filter((doc) => doc?.category === "certificate").map((doc) => ({
+    text: [...new Set([doc.name, doc.type, doc.seriesNumber, doc.issuer].filter(Boolean))].join(" · "),
+    issued: doc.issuedDate || "", expires: doc.expiresDate || "", unlimited: doc.unlimited === true,
+  })).filter((cert) => cert.text.trim());
+}
+
 export function recordEntry(record: StoredRecord, tool: SearchTool): SearchEntry {
   const documents = tool === "procurement" ? (record.payload as {documentVersions?: Array<{fileName?:string;fragments?:Array<{text:string;locator?:string;page?:number}>}>})?.documentVersions || [] : [];
   const fragments = documents.flatMap((document) => (document.fragments || []).map((fragment) => `[${document.fileName || "Документ"} · ${fragment.locator || (fragment.page ? `стр. ${fragment.page}` : "извлечённый текст")}] ${fragment.text}`));
-  return { id: record.id, tool, title: record.title || "Без названия", archived: record.archived, updatedAt: record.updatedAt, fields: [...fragments, ...searchableFields(record.payload)] };
+  // The text shown locally may contain fields that are not cleared for
+  // disclosure. Keep search available while disabling insertion in AI drafts.
+  const privacy = record.payload as Partial<ContractData> | undefined;
+  const restricted = tool === "staff" ? privacy?.disclosureAllowed !== true : tool === "contracts" && contractRestricted(privacy);
+  return {
+    restricted, id: record.id, tool, title: record.title || "Без названия", archived: record.archived,
+    updatedAt: record.updatedAt, fields: [...fragments, ...searchableFields(record.payload)],
+    certificates: tool === "staff" ? indexCertificates(record.payload as Partial<StaffData>) : undefined,
+    contractNumber: tool === "contracts" ? privacy?.number : undefined,
+    inn: tool === "counterparties" ? (record.payload as { inn?: string })?.inn : undefined,
+  };
 }
-export function searchEntries(entries: SearchEntry[], query: string, tool: SearchTool | "all" = "all", includeArchived = false): SearchHit[] {
-  const terms = normalizeSearch(query).split(" ").filter(Boolean);
-  if (!terms.length) return [];
+
+const contractKey = (text: string) => normalizeSearch(String(text).replace(/^\s*[№#]/u, "")).replace(/\s+/gu, "").replace(/[‐‑–—]/gu, "-");
+const dateLabel = (iso: string) => iso.split("-").reverse().join(".");
+const knownDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/u.test(value) && !Number.isNaN(Date.parse(value))
+  && new Date(value).toISOString().slice(0, 10) === value;
+
+function certificateSnippet(certificates: IndexedCertificate[], terms: string[], validOnly: boolean, today: string) {
+  for (const cert of certificates) {
+    const expired = knownDate(cert.expires) && cert.expires < today;
+    const pending = knownDate(cert.issued) && cert.issued > today;
+    if (validOnly && (pending || (!!cert.issued && !knownDate(cert.issued))
+      || (!cert.unlimited && (expired || !knownDate(cert.expires))))) continue;
+    const text = normalizeSearch(cert.text);
+    // Keep an acronym such as CISA distinct from CISAX and match all terms on one document.
+    const tokens = text.split(/[^\p{L}\d]+/u);
+    if (!terms.every((term) => /^[a-z\d]+$/u.test(term) ? tokens.includes(term) : text.includes(term))) continue;
+    const validity = pending ? "с " + dateLabel(cert.issued) : cert.unlimited ? "бессрочно"
+      : !knownDate(cert.expires) ? "срок не указан" : (expired ? "срок истёк " : "до ") + dateLabel(cert.expires);
+    const parts = cert.text.split(" · ").filter(part => !/^сертификат$/iu.test(part.trim()));
+    return ["Сертификат", ...parts, validity].join(" · ");
+  }
+}
+
+export function searchEntries(entries: SearchEntry[], query: string, tool: SearchTool | "all" = "all", includeArchived = false,
+  fieldFilter: RegistryField = "all", today = new Date().toLocaleDateString("sv-SE")): SearchHit[] {
+  const normalizedQuery = normalizeSearch(query);
+  const terms = normalizedQuery.split(" ").filter(Boolean);
+  const certificate = fieldFilter === "certificate" || fieldFilter === "active-certificate";
+  if (!terms.length && !certificate) return [];
+  const inn = normalizedQuery.replace(/\s+/gu, "");
+  const number = contractKey(query);
   return entries.flatMap((entry): SearchHit[] => {
     if ((!includeArchived && entry.archived) || (tool !== "all" && entry.tool !== tool)) return [];
+    if (fieldFilter !== "all") {
+      let snippet: string | undefined;
+      if (fieldFilter === "inn" && entry.tool === "counterparties" && /^\d{10}(?:\d{2})?$/u.test(inn)
+        && String(entry.inn ?? "").replace(/\s+/gu, "") === inn) snippet = "ИНН " + inn;
+      if (fieldFilter === "contract-number" && number && entry.tool === "contracts" && entry.contractNumber
+        && contractKey(entry.contractNumber) === number) snippet = "Договор № " + String(entry.contractNumber).replace(/^\s*[№#]\s*/u, "");
+      if (certificate && entry.tool === "staff") {
+        snippet = certificateSnippet(entry.certificates || [], terms, fieldFilter === "active-certificate", today);
+      }
+      return snippet ? [{ ...entry, snippet, score: 100 }] : [];
+    }
     const title = normalizeSearch(entry.title);
     const normalizedFields = entry.fields.map(normalizeSearch);
     if (!terms.every((term) => title.includes(term) || normalizedFields.some((field) => field.includes(term)))) return [];
@@ -37,24 +107,48 @@ export function searchEntries(entries: SearchEntry[], query: string, tool: Searc
     const start = Math.max(0, position - 65);
     const source = start > 0 && field.startsWith("[") ? field.slice(0, field.indexOf("]") + 1) + " " : "";
     const snippet = `${source}${start ? "…" : ""}${field.slice(start, start + 230)}${field.length > start + 230 ? "…" : ""}`;
-    const score = (title === normalizeSearch(query) ? 100 : 0) + terms.filter((term) => title.includes(term)).length * 10;
+    const score = (title === normalizedQuery ? 100 : 0) + terms.filter((term) => title.includes(term)).length * 10;
     return [{ ...entry, snippet, score }];
   }).sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt) || a.title.localeCompare(b.title, "ru"));
 }
-export async function loadSearchIndex(): Promise<{ entries: SearchEntry[]; errors: string[] }> {
-  const results = await Promise.allSettled(modules.map(([module]) => listRecords(module, true)));
+/** Only the visible excerpt can be copied to the draft. Never pass the complete index entry or hidden metadata. */
+export function chatExcerpt(hit: SearchHit): string | undefined {
+  if (hit.restricted || ((hit.tool === "staff" || hit.tool === "contracts") && hit.restricted !== false)) return;
+  return [searchLabels[hit.tool] + " · " + hit.title, hit.snippet === hit.title ? "" : hit.snippet].filter(Boolean).join("\n");
+}
+
+export async function loadSearchIndex(scope: SearchTool | "all" = "all"): Promise<{ entries: SearchEntry[]; errors: string[] }> {
+  const withDirectory = scope === "all" || scope === "counterparties";
+  const selected = modules.filter(([, tool]) => scope === "all" || tool === scope || (withDirectory && tool === "contracts"));
+  const results = await Promise.allSettled(selected.map(([module]) => listRecords(module, true)));
   const entries: SearchEntry[] = [];
   const errors: string[] = [];
   results.forEach((result, index) => {
-    const [, tool] = modules[index];
-    if (result.status === "fulfilled") entries.push(...result.value.filter((record) => tool !== "proposals" || (record.payload as {kind?:string})?.kind !== "template").map((record) => recordEntry(record, tool)));
-    else errors.push(`${searchLabels[tool]}: ${String(result.reason)}`);
+    const [, tool] = selected[index];
+    if (result.status === "rejected") errors.push(searchLabels[tool] + ": " + String(result.reason));
+    else if (tool === scope || scope === "all") entries.push(...result.value.filter((record) =>
+      tool !== "proposals" || (record.payload as {kind?:string})?.kind !== "template").map((record) => recordEntry(record, tool)));
   });
+  if (!withDirectory) return { entries, errors };
   try {
     const stored = await readDraft<CompanyDirectoryData>("contract-experience", "company-directory-v1");
-    const contracts = results[2].status === "fulfilled" ? results[2].value as StoredRecord<ContractData>[] : [];
+    const contractResult = results[selected.findIndex(([, tool]) => tool === "contracts")];
+    const contracts = contractResult.status === "fulfilled" ? contractResult.value as StoredRecord<ContractData>[] : [];
     const { directory } = buildCompanyDirectoryMigration(stored || emptyCompanyDirectory(), contracts);
-    entries.push(...directory.companies.map((company) => ({ id: company.id, tool: "counterparties" as const, title: company.name, archived: company.archived, fields: searchableFields(company), updatedAt: company.updatedAt })));
+    // Imported directory entries can include names and contacts copied from restricted contracts.
+    const restrictedCompanies = new Set<string>();
+    for (const { payload } of contracts) {
+      if (!contractRestricted(payload)) continue;
+      for (const key of [payload.customerCompanyId, payload.performingLegalEntityId, normalizeCompanyName(payload.customer), normalizeCompanyName(payload.performingLegalEntity)]) {
+        if (key) restrictedCompanies.add(key);
+      }
+    }
+    entries.push(...directory.companies.map((company) => ({
+      id: company.id, tool: "counterparties" as const, title: company.name, inn: company.inn,
+      archived: company.archived, fields: searchableFields(company), updatedAt: company.updatedAt,
+      restricted: company.source === "contracts" && (contractResult.status === "rejected"
+        || restrictedCompanies.has(company.id) || restrictedCompanies.has(normalizeCompanyName(company.name))),
+    })));
   } catch (error) { errors.push(`Контрагенты: ${String(error)}`); }
   return { entries, errors };
 }

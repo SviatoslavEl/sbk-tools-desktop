@@ -6,6 +6,7 @@ import { getWorkspaceInfo, type ModuleId, type StoredRecord } from "../../lib/st
 import { WorkspaceAccessProvider } from "../../lib/workspaceAccess";
 import type { ContractData } from "./types";
 import type { CompanyCard } from "./companies";
+import { contractAmountText } from "./contractAmount";
 import "./registry.css";
 
 export function ReadFields({ fields }: { fields: Array<[string, unknown]> }) {
@@ -43,7 +44,10 @@ export function ContractReadCard({ record, onClose }: { record: StoredRecord<Con
   };
   return <RegistryReadCard title={`Договор ${item.number}`} module="contract-experience" record={record} onClose={onClose}>
     {!item.disclosureAllowed && <p className="notice warning">Запрещено раскрывать информацию. Справочная отметка — все сведения доступны внутри программы.</p>}
-    <ReadFields fields={Object.entries(labels).map(([key, label]) => [label, item[key as keyof ContractData]])} />
+    <ReadFields fields={Object.entries(labels).map(([key, label]) => {
+      const value = item[key as keyof ContractData];
+      return [label, key === "amount" || key === "ourShareAmount" || key === "paidAmount" ? contractAmountText(value) : value];
+    })} />
     <h3>Документы ({item.documents.length})</h3>{!item.documents.length && <p>Документы не добавлены.</p>}{item.documents.map((document) => <section className="registry-read-document" key={document.id}><ReadFields fields={[["Вид", document.type], ["Название", document.name], ["Комментарий", document.comment]]} /><ReadAttachment {...document} /></section>)}
   </RegistryReadCard>;
 }

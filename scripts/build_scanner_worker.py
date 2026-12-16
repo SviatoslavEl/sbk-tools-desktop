@@ -31,6 +31,25 @@ def package_data_arguments(worker: Path) -> list[str]:
     ]
 
 
+def stage_runtime_resources(worker: Path, staged_resources: Path, python: str) -> None:
+    """Stage only this checkout's complete resource tree, including proposal assets."""
+    shutil.copytree(worker / "resources", staged_resources)
+    heif_notice_paths = subprocess.check_output([
+        python, "-c",
+        "from importlib.metadata import distribution\n"
+        "package = distribution('pi-heif')\n"
+        "for entry in package.files:\n"
+        "    if entry.name in ('LICENSE.txt', 'LICENSES_bundled.txt') and entry.parent.name == 'licenses':\n"
+        "        print(package.locate_file(entry))\n",
+    ], encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}).splitlines()
+    if len(heif_notice_paths) != 2:
+        raise FileNotFoundError("Missing pi-heif license notices")
+    heif_licenses = staged_resources / "heif-licenses"
+    heif_licenses.mkdir()
+    for license_path in heif_notice_paths:
+        shutil.copy2(license_path, heif_licenses)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the offline scanner sidecar")
     parser.add_argument("--target", help="Rust target triple used by Tauri")
@@ -65,7 +84,6 @@ def main() -> None:
     ]
     if platform.system() == "Windows":
         command.append("--windows-console-mode=disable")
-    resources = worker / "resources"
     command.append(str(worker / "src/scandocument/worker_cli.py"))
     subprocess.run(command, cwd=root, check=True)
     target = args.target or TARGET_NAMES.get((platform.system(), platform.machine()))
@@ -79,21 +97,7 @@ def main() -> None:
     staged_resources = root / "src-tauri/runtime-resources/resources"
     if staged_resources.exists():
         shutil.rmtree(staged_resources)
-    shutil.copytree(resources, staged_resources)
-    heif_notice_paths = subprocess.check_output([
-        args.python, "-c",
-        "from importlib.metadata import distribution\n"
-        "package = distribution('pi-heif')\n"
-        "for entry in package.files:\n"
-        "    if entry.name in ('LICENSE.txt', 'LICENSES_bundled.txt') and entry.parent.name == 'licenses':\n"
-        "        print(package.locate_file(entry))\n",
-    ], encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}).splitlines()
-    if len(heif_notice_paths) != 2:
-        raise FileNotFoundError("Missing pi-heif license notices")
-    heif_licenses = staged_resources / "heif-licenses"
-    heif_licenses.mkdir()
-    for license_path in heif_notice_paths:
-        shutil.copy2(license_path, heif_licenses)
+    stage_runtime_resources(worker, staged_resources, args.python)
     print(destination)
 
 

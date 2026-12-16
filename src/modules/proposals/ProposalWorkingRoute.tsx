@@ -3,6 +3,7 @@ import { invoke, useNetworkAccess } from '../../lib/networkDiagnostics';
 import { chooseSavePath } from '../../lib/files';
 import { getWorkspaceInfo } from '../../lib/storage';
 import { useWorkspaceAccess } from '../../lib/workspaceAccess';
+import { isScheduledWorkspaceRefresh, watchWorkspaceRead } from '../../lib/workspaceRefresh';
 import { ProposalWholeDraftWorkspace } from '../intelligence/ProposalWholeDraftWorkspace';
 import type { ProposalDraftEditorHandoff } from '../intelligence/proposalDraftEditorAdapter';
 import { ProposalWorkingWorkspace, type ProposalWorkingContext, type ProposalWorkingRecovery } from './ProposalWorkingWorkspace';
@@ -28,16 +29,17 @@ export function ProposalWorkingHost({ seed, root, taskKey, stale = false, onClos
     access: access.editor && native?.root === root && native.canWrite ? 'editor' : 'viewer', stale: stale || network.phase !== 'connected' || native?.root !== root };
   const current = useRef({ context, sessionKey: seed.sessionKey }); current.current = { context, sessionKey: seed.sessionKey };
   useEffect(() => {
-    const controller = new AbortController(); let alive = true; setNative(null); setFailure('');
-    if (network.phase === 'connected') void getWorkingStorageContext(io, root, controller.signal, () => alive).then(value => {
-      if (alive && !controller.signal.aborted) setNative(value);
-    }).catch(error => { if (alive && !controller.signal.aborted) setFailure(reason(error)); });
-    return () => { alive = false; controller.abort(); };
+    const invalidate = () => { setNative(null); setFailure(''); };
+    if (network.phase !== 'connected') { invalidate(); return; }
+    const controller = new AbortController();
+    const stop = watchWorkspaceRead(
+      current => getWorkingStorageContext(io, root, controller.signal, current),
+      value => { setNative(value); setFailure(''); },
+      error => { setNative(null); setFailure(reason(error)); },
+      invalidate,
+    );
+    return () => { stop(); controller.abort(); };
   }, [root, access.editor, network.phase, refresh]);
-  useEffect(() => {
-    const update = () => setRefresh(value => value + 1); window.addEventListener('sbk-workspace-refresh', update);
-    return () => window.removeEventListener('sbk-workspace-refresh', update);
-  }, []);
   const services = useMemo(() => createWorkingStorageServices(io, {
     current: binding => {
       const value = current.current;
@@ -95,7 +97,10 @@ export function ProposalWorkingLibrary({ active = true }: { active?: boolean }) 
   useEffect(() => { alive.current = true; return () => { alive.current = false; pending.current?.abort(); }; }, []);
   useEffect(() => { epoch.current++; pending.current?.abort(); pending.current = null; setBusy(false); setOwner(null); setItems(null); setSelection(null); }, [access.editor, network.phase]);
   useEffect(() => {
-    const refresh = () => { epoch.current++; pending.current?.abort(); pending.current = null; setBusy(false); setOwner(null); setItems(null); setSelection(null); };
+    const refresh = (event: Event) => {
+      if (isScheduledWorkspaceRefresh(event)) return;
+      epoch.current++; pending.current?.abort(); pending.current = null; setBusy(false); setOwner(null); setItems(null); setSelection(null);
+    };
     window.addEventListener('sbk-workspace-refresh', refresh); return () => window.removeEventListener('sbk-workspace-refresh', refresh);
   }, []);
   async function load(more = false) {

@@ -66,7 +66,15 @@ export function completeSourceDates(items: readonly IntelligenceItem[], sources:
       const noteQuotes = proofs.map((proof) => proof.quote);
       const originalNote = current.fields[notesField];
       if (originalNote !== undefined && typeof originalNote !== "string") continue;
-      const note = [...(typeof originalNote === "string" && originalNote.trim() ? [originalNote] : []), ...noteQuotes.filter((quote) => typeof originalNote !== "string" || !originalNote.replace(/\s+/gu, " ").includes(quote.replace(/\s+/gu, " ")))].join("\n");
+      const comparable = (value: string) => value.trim().replace(/\s+/gu, " ")
+        .replace(/(Срок подачи заявок|Дата подачи заявок|Срок выполнения работ)\s*:\s*/giu, "$1 ");
+      const existing = typeof originalNote === "string" ? comparable(originalNote) : "";
+      const lines = new Set(typeof originalNote === "string" ? originalNote.split("\n").map(comparable) : []);
+      const additions = noteQuotes.filter(quote => {
+        const literal = comparable(quote);
+        return !existing.includes(literal) && !(literal.endsWith(".") && lines.has(literal.slice(0, -1)));
+      });
+      const note = [...(typeof originalNote === "string" && originalNote.trim() ? [originalNote] : []), ...additions].join("\n");
       // Preserve the complete event (including printed clock/timezone and its
       // supporting declaration), not just an ISO day stripped of qualifiers.
       if (note.length > 20_000) { result.skipped.push({ itemId: item.id, field, reason: "date-context-limit", message: "Полный контекст даты не помещается в примечания. Дата и контекст не усечены и не дополнены частично.", requiresReview: true }); continue; }

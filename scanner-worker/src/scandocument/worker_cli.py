@@ -492,7 +492,7 @@ def main() -> int:
     cleanup_stale_onefile_dirs()
     SecureWorkspace.cleanup_stale()
     parser = argparse.ArgumentParser(prog="sbk-scanner-worker")
-    parser.add_argument("command", choices=("preview", "preparePreview", "process", "merge", "convert", "extract", "info", "proposal"))
+    parser.add_argument("command", choices=("preview", "preparePreview", "process", "merge", "convert", "extract", "inspectRebidWorkbook", "generateRebidWorkbooks", "checkSubmission", "captureSubmission", "anonymizePdf", "info", "proposal"))
     parser.add_argument("--config")
     args = parser.parse_args()
     try:
@@ -508,8 +508,42 @@ def main() -> int:
             return 0
         if args.command == "extract":
             validate_protocol(config)
+            cache = {"known_sha256": config["knownSha256"]} if config.get("knownSha256") else {}
             emit(extract_document(Path(config["inputPath"]), include_hidden_sheets=config.get("includeHiddenSheets", False),
-                                  selected_sheets=config.get("selectedSheets")))
+                                  selected_sheets=config.get("selectedSheets"), **cache))
+            return 0
+        if args.command in {"inspectRebidWorkbook", "generateRebidWorkbooks", "checkSubmission", "captureSubmission"}:
+            from scandocument.rebid_workbook import generate_workbooks, inspect_workbook
+            from scandocument.submission_check import capture_submission, check_submission
+
+            validate_protocol(config)
+            source = Path(config["inputPath"])
+            if not source.is_absolute():
+                raise ValueError("Выберите файл или папку.")
+            def progress(stage: str, done: int, total: int):
+                emit({"type": "progress", "stage": stage, "currentPage": done, "totalPages": total})
+            if args.command == "inspectRebidWorkbook":
+                result = inspect_workbook(source)
+            elif args.command == "generateRebidWorkbooks":
+                result = generate_workbooks(source, config, progress)
+            elif args.command == "captureSubmission":
+                result = capture_submission(source, Path(config["captureDirectory"]), config.get("selected"), progress)
+            else:
+                result = check_submission(source, config, progress)
+            emit({"type": "complete", "protocolVersion": 2, **result})
+            return 0
+        if args.command == "anonymizePdf":
+            from scandocument.pdf_anonymization import anonymize_pdf
+
+            validate_protocol(config)
+            result = anonymize_pdf(
+                Path(config["inputPath"]), Path(config["outputPath"]), config.get("expectedSourceFingerprint"),
+                redactions_from(config), {int(key): int(value) for key, value in config.get("pageRotations", {}).items()},
+                config.get("sensitiveTerms"),
+                lambda stage, current, total, percent: emit({"type": "progress", "stage": stage,
+                    "currentPage": current, "totalPages": total, "percent": percent}),
+            )
+            emit({"type": "complete", "protocolVersion": 2, **result})
             return 0
         if args.command == "preview":
             return preview(config)

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRecords } from "../../hooks/useRecords";
 import { getWorkspaceInfo, readDraft, type WorkspaceInfo } from "../../lib/storage";
+import { watchWorkspaceRead } from "../../lib/workspaceRefresh";
 import { calculate } from "../calculator/engine";
 import type { CalculatorData } from "../calculator/types";
 import type { ContractData } from "../contracts/types";
@@ -22,16 +23,15 @@ export function Dashboard({ onNavigate }: { onNavigate?: (tool: DashboardTool, r
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [hasDraft, setHasDraft] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
+  const [draftError, setDraftError] = useState("");
   useEffect(() => {
-    let generation = 0;
-    const refresh = () => {
-      const current = ++generation;
-      void getWorkspaceInfo().then((value) => { if (current === generation) { setWorkspace(value); setWorkspaceError(""); } }).catch(() => { if (current === generation) setWorkspaceError("Не удалось обновить сведения о рабочей папке."); });
-      void readDraft<CalculatorData>("calculator", "new").then((draft) => { if (current === generation) setHasDraft(Boolean(draft)); }).catch(() => { if (current === generation) setWorkspaceError("Не удалось проверить локальный черновик расчёта."); });
-    };
-    refresh();
-    window.addEventListener("sbk-workspace-refresh", refresh);
-    return () => { generation += 1; window.removeEventListener("sbk-workspace-refresh", refresh); };
+    const stopWorkspace = watchWorkspaceRead(getWorkspaceInfo,
+      value => { setWorkspace(value); setWorkspaceError(""); },
+      () => setWorkspaceError("Не удалось обновить сведения о рабочей папке."));
+    const stopDraft = watchWorkspaceRead(() => readDraft<CalculatorData>("calculator", "new"),
+      draft => { setHasDraft(Boolean(draft)); setDraftError(""); },
+      () => setDraftError("Не удалось проверить локальный черновик расчёта."));
+    return () => { stopWorkspace(); stopDraft(); };
   }, []);
   const [today, setToday] = useState(() => new Date());
   useEffect(() => {
@@ -59,7 +59,7 @@ export function Dashboard({ onNavigate }: { onNavigate?: (tool: DashboardTool, r
     { title: "Черновик расчёта", count: hasDraft ? 1 : 0, tool: "calculator", rows: hasDraft ? [{ title: "Продолжить локальный черновик калькулятора" }] : [] },
   ];
   const loading = [procurements, contracts, staff, calculations].some((store) => store.loading);
-  const errors = [workspaceError, procurements.error, contracts.error, staff.error, calculations.error].filter(Boolean);
+  const errors = [workspaceError, draftError, procurements.error, contracts.error, staff.error, calculations.error].filter(Boolean);
   const stats = [
     { tool: "procurement", label: "Закупки", store: procurements },
     { tool: "contracts", label: "Договоры", store: contracts },

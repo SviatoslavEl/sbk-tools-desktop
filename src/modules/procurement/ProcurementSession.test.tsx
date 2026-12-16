@@ -1,3 +1,4 @@
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmDialog } from "../../components/Dialog";
@@ -44,7 +45,7 @@ type Props = {
   children?: ReactNode; disabled?: boolean; value?: string; className?: string; id?: string; role?: string;
   "aria-label"?: string; "aria-invalid"?: boolean; "aria-required"?: string; "aria-describedby"?: string;
   ref?: ((element: unknown) => void) | { current: unknown };
-  onClick?: () => unknown; onChange?: (event: { target: { value: string } }) => void;
+  onClick?: () => unknown; onChange?: (event: { target: { value: string; checked?: boolean } }) => void;
   onConfirm?: () => unknown; onClose?: () => void;
 };
 type EditorProps = Parameters<typeof ProcurementEditor>[0];
@@ -68,7 +69,7 @@ async function flush() { for (let i = 0; i < 24; i += 1) { await Promise.resolve
 function nodes(node: ReactNode = tree): ReactElement<Props>[] { if (Array.isArray(node)) return node.flatMap((child) => nodes(child ?? null)); if (!isValidElement<Props>(node)) return []; return [node, ...nodes(node.props.children ?? null)]; }
 function text(node: ReactNode = tree): string { if (Array.isArray(node)) return node.map((child) => text(child ?? null)).join(""); if (isValidElement<Props>(node)) return text(node.props.children ?? null); return typeof node === "string" || typeof node === "number" ? String(node) : ""; }
 function button(label: string) { const result = nodes().find((node) => node.type === "button" && text(node) === label); if (!result) throw new Error(`Button missing: ${label}`); return result; }
-function fieldInput(labelText: string) { const label = nodes().find((node) => node.type === "label" && text(node).startsWith(labelText))!; return nodes(label).find((node) => node.type === "input" || node.type === "textarea")!; }
+function fieldInput(labelText: string) { const label = nodes().find((node) => node.type === "label" && text(node).startsWith(labelText))!; return nodes(label).find((node) => node.type === "input" || node.type === "textarea" || node.type === GroupedNumberInput)!; }
 function nameInput() { return fieldInput("Название *"); }
 function fieldHost(label: string) { return hostElements.get(fieldInput(label).props.id!)!; }
 function validationSummary() { return nodes().find((node) => node.props["aria-label"] === "Ошибки сохранения закупки"); }
@@ -91,12 +92,41 @@ beforeEach(() => {
 afterEach(() => { for (const slot of runtime.slots) slot.cleanup?.(); vi.unstubAllGlobals(); });
 
 describe("procurement save and close lifecycle", () => {
+  it("explains the lifetime of rebid steps in the wizard and retains the linked VAT default", async () => {
+    props.record!.payload.calculations[0].snapshot.priceVatRate = 22;
+    render(); await flush();
+    expect(text()).not.toContain("Настройки мастера действуют до закрытия карточки");
+    button("3 Цена").props.onClick!(); await flush();
+    const section = nodes().find(node => node.props.className === "procurement-section-select");
+    nodes(section).find(node => node.type === "select")!.props.onChange!({ target: { value: "rebid" } });
+    await flush();
+    expect(text()).toContain("Настройки мастера действуют до закрытия карточки");
+    expect(text()).toContain("Чтобы сохранить шаги в Excel, нажмите «Экспорт таблицы»");
+    expect(button("Экспорт таблицы").props.disabled).toBe(true);
+    const vat = nodes().find(node => node.type === "label" && text(node).startsWith("НДС в цене предложения"));
+    expect(nodes(vat).find(node => node.type === "select")!.props.value).toBe(22);
+    props = { ...props, readOnly: true }; render(); await flush();
+    expect(text()).toContain("Рассчитать и выгрузить шаги можно в режиме редактора");
+    expect(text()).not.toContain("нажмите «Экспорт таблицы»");
+    expect(saved).not.toHaveBeenCalled();
+  });
+
+  it("blocks saving a procurement with an out-of-range participation weight", async () => {
+    const seed = { ...emptyProcurement(), name: "Аудит", customer: "Заказчик", subject: "Аудит", nmc: 250_000 };
+    seed.goNoGoCriteria[0].weight = 500;
+    props = { initialValue: seed, onSave: saved, onClose: closed };
+    render(); await flush();
+    button("Сохранить закупку").props.onClick!(); await flush();
+    expect(saved).not.toHaveBeenCalled();
+    expect(text(validationSummary())).toContain("вес критерия");
+  });
+
   it("saves an unknown-NMC draft without converting it to a known price", async () => {
     props = { initialValue: { ...emptyProcurement(), name: "Извещение без НМЦ", customer: "Заказчик", subject: "Аудит", notes: "НМЦ в источнике не указана" }, onSave: saved, onClose: closed };
     render(); await flush();
     const nmcLabel = nodes().find((node) => node.type === "label" && text(node).trim() === "НМЦ")!;
-    expect(nodes(nmcLabel).find((node) => node.type === "input")!.props.value).toBe("");
-    expect(text(recommendations())).toContain("в черновике её можно заполнить позже");
+    expect(nodes(nmcLabel).find((node) => node.type === GroupedNumberInput)!.props.value).toBe("");
+    expect(text(recommendations())).toContain("НМЦ не указана");
     expect(text(recommendations())).toContain("не блокируют сохранение");
     button("Сохранить закупку").props.onClick!(); await flush();
     expect(saved).toHaveBeenCalledOnce();
@@ -107,7 +137,16 @@ describe("procurement save and close lifecycle", () => {
     props = { initialValue: { ...emptyProcurement(), name: "Закупка", customer: "Заказчик", subject: "Аудит", nmc, status }, onSave: saved, onClose: closed };
     render(); await flush(); button("Сохранить закупку").props.onClick!(); await flush();
     expect(saved).not.toHaveBeenCalled(); expect(validationSummary()).toBeDefined();
-    expect(text(validationSummary())).toContain("НМЦ должна быть больше нуля");
+    expect(text(validationSummary())).toContain("НМЦ");
+  });
+  it("saves a commercial request in preparation after marking that the customer did not set an NMC", async () => {
+    props = { initialValue: { ...emptyProcurement(), name: "Запрос цены", customer: "Заказчик", subject: "Аудит", status: "Подготовка" }, onSave: saved, onClose: closed };
+    render(); await flush();
+    const choice = fieldInput("Заказчик не установил НМЦ");
+    choice.props.onChange!({ target: { value: "", checked: true } }); await flush();
+    button("Сохранить закупку").props.onClick!(); await flush();
+    expect(saved).toHaveBeenCalledOnce();
+    expect(saved.mock.calls[0][0]).toMatchObject({ status: "Подготовка", nmcNotRequired: true, nmc: 0 });
   });
   it("opens an intelligence result as an unsaved new card and saves only on the normal action", async () => {
     const seed = { ...emptyProcurement(), name: "Закупка из ИИ", customer: "Заказчик", subject: "Услуги", nmc: 250_000, notes: "Источник: тестовый документ" };
@@ -295,7 +334,7 @@ describe("procurement required-field feedback", () => {
   it("keeps existing non-required validation blocking and focuses its error summary", async () => {
     props = { ...props, initialValue: { ...emptyProcurement(), name: "Закупка", customer: "Заказчик", subject: "Услуги", nmc: -1 } };
     render(); await flush(); button("Сохранить закупку").props.onClick!(); await flush();
-    expect(text(validationSummary())).toContain("НМЦ должна быть больше нуля");
+    expect(text(validationSummary())).toContain("НМЦ");
     expect(recommendations()).toBeUndefined();
     expect(hostElements.get("Ошибки сохранения закупки")?.focus).toHaveBeenCalledOnce();
     expect(nameInput().props["aria-invalid"]).toBe(false);

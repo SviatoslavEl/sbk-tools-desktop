@@ -30,7 +30,10 @@ class OcrWord:
     line: int = 0
 
 
-def recognize_words(image: Image.Image, languages: str, workdir: Path) -> list[OcrWord]:
+def recognize_words(
+    image: Image.Image, languages: str, workdir: Path, *, minimum_confidence: float = 20,
+    sparse_text: bool = False,
+) -> list[OcrWord]:
     executable = find_tesseract()
     if not executable:
         raise OcrUnavailableError("В сборку не включён локальный OCR-модуль.") from FileNotFoundError(
@@ -45,7 +48,7 @@ def recognize_words(image: Image.Image, languages: str, workdir: Path) -> list[O
     if tessdata:
         env["TESSDATA_PREFIX"] = str(tessdata)
     command = [
-        str(executable), str(image_path), "stdout", "-l", languages, "--psm", "3",
+        str(executable), str(image_path), "stdout", "-l", languages, "--psm", "11" if sparse_text else "3",
         "-c", "tessedit_create_tsv=1",
     ]
     try:
@@ -64,7 +67,7 @@ def recognize_words(image: Image.Image, languages: str, workdir: Path) -> list[O
         text = (row.get("text") or "").strip()
         try:
             confidence = float(row.get("conf") or -1)
-            if text and confidence >= 20:
+            if text and confidence >= minimum_confidence:
                 words.append(OcrWord(
                     text, int(row["left"]), int(row["top"]), int(row["width"]),
                     int(row["height"]), confidence, int(row.get("block_num") or 0),

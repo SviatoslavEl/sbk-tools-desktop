@@ -1,6 +1,6 @@
 import type { ScannerWorkspaceMode } from "./scannerOperationState";
 
-export interface IntelligenceOcrRequest { id: string; inputPath: string }
+export interface IntelligenceOcrRequest { id: string; inputPath: string; fromChat?: boolean; expectedSha256?: string }
 export interface IntelligenceOcrReturn { id: string; outputPath: string; sha256: string }
 export interface IntelligenceOcrSource { inputPath: string; sourceGeneration: number; sourceFingerprint?: string }
 export interface IntelligenceOcrSaveTicket extends IntelligenceOcrSource { id: string; epoch: number }
@@ -28,7 +28,8 @@ export interface IntelligenceOcrCurrent {
 function validRequest(value: IntelligenceOcrRequest | undefined): value is IntelligenceOcrRequest {
   return !!value && typeof value.id === "string" && !!value.id.trim() && value.id.length <= 200
     && typeof value.inputPath === "string" && !!value.inputPath.trim() && value.inputPath.length <= 32_768
-    && !value.inputPath.includes("\0") && /\.(?:pdf|docx)$/iu.test(value.inputPath);
+    && !value.inputPath.includes("\0") && (!value.expectedSha256 || isIntelligenceOcrSha256(value.expectedSha256))
+    && (/\.(?:pdf|docx)$/iu.test(value.inputPath) || value.fromChat === true && /\.(?:jpeg|jpg|png)$/iu.test(value.inputPath));
 }
 function sameSource(left: IntelligenceOcrSource, right: IntelligenceOcrSource) {
   return left.inputPath === right.inputPath && left.sourceGeneration === right.sourceGeneration
@@ -100,7 +101,7 @@ export class IntelligenceOcrRouter {
   get request() { return this.requestValue ? { ...this.requestValue } : undefined; }
   get result() { return this.returnValue ? { ...this.returnValue } : undefined; }
   begin(request: IntelligenceOcrRequest) {
-    if (!this.root || this.paused || !validRequest(request)) throw new Error("Подключите рабочую папку и выберите доступный PDF или DOCX для OCR.");
+    if (!this.root || this.paused || !validRequest(request) || request.fromChat) throw new Error("Подключите рабочую папку и выберите доступный PDF или DOCX для OCR.");
     this.requestValue = { ...request }; this.returnValue = undefined;
   }
   finish(result: IntelligenceOcrReturn) {

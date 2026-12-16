@@ -405,3 +405,6 @@
 .scanner-ocr-return > details { flex: 0 1 auto; }
 .scanner-ocr-return > details[open] { flex-basis: 100%; }
 .scanner-ocr-return p { margin: 6px 0 0; }
+
+.scanner-anonymization-areas { min-width: 0; }
+.scanner-anonymization-areas li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

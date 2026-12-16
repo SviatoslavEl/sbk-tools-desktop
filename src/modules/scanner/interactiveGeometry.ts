@@ -21,6 +21,17 @@ export function normalizeRect(rect: NormalizedRect, minimumSize = 0.01): Normali
   };
 }
 
+/** Rotate a region with the page around its center, in normalized coordinates. */
+export function rotatePageRect(rect: NormalizedRect, degrees: number): NormalizedRect {
+  const { x, y, width, height } = rect;
+  switch ((degrees + 360) % 360) {
+    case 90: return normalizeRect({ x: 1 - y - height, y: x, width: height, height: width });
+    case 180: return normalizeRect({ x: 1 - x - width, y: 1 - y - height, width, height });
+    case 270: return normalizeRect({ x: y, y: 1 - x - width, width: height, height: width });
+    default: return rect;
+  }
+}
+
 export function updateRect(rect: NormalizedRect, update: Partial<NormalizedRect>, minimumSize = 0.01): NormalizedRect {
   const finiteUpdate = Object.fromEntries(Object.entries(update).filter(([, value]) => Number.isFinite(value))) as Partial<NormalizedRect>;
   return normalizeRect({ ...rect, ...finiteUpdate }, minimumSize);
