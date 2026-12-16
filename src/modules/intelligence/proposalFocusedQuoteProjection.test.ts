@@ -217,7 +217,8 @@ describe('offline model unit selection and distinct local whole-fragment materia
     expect(work.receipt.parts[0].raw).toBe(workInput.parts[0].raw); expect(deliverables.receipt.parts[0].raw).toBe(resultInput.parts[0].raw);
   });
 
-  it.each(['field', 'evidence'] as const)('rejects the entire selected projection at the %s cap, without partial public fields', async variant => {
+  // The evidence fixture validates 501 fragments across batches on shared CI runners.
+  it.each(['field', 'evidence'] as const)('rejects the entire selected projection at the %s cap, without partial public fields', { timeout: 20_000 }, async variant => {
     const sources = [source()], selected: string[] = [];
     for (let index = 0; index < (variant === 'field' ? 4 : 501); index++) {
       const id = `extra-${index}`; selected.push(id); sources[0].fragments!.push({ id, locator: `Дополнение ${index}`, text: variant === 'field' ? `${index}: ${'a'.repeat(5500)}` : `Целое условие ${index}.` });

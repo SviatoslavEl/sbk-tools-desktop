@@ -960,11 +960,11 @@ pub(crate) struct ChatResponse {
 fn chat_body(profile: &ConnectionProfile, turns: &[ChatTurn]) -> Result<Value, String> {
     if turns.is_empty()
         || turns.len() > 25
-        || turns.len() % 2 == 0
+        || turns.len().is_multiple_of(2)
         || turns.iter().enumerate().any(|(index, turn)| {
             turn.content.trim().is_empty()
                 || turn.role
-                    != if index % 2 == 0 {
+                    != if index.is_multiple_of(2) {
                         ChatRole::User
                     } else {
                         ChatRole::Assistant

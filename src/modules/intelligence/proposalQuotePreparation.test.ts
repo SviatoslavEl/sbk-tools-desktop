@@ -108,7 +108,8 @@ describe('actual quote-selection projection before local source completion', () 
     const normal = (await prepareProposalQuoteSelection(await request())).provenance;
     normal.parts[0].raw = '\n'.repeat(1_048_000); expect(validProposalQuoteProvenance(normal)).toBe(false);
   });
-  it.each(['field', 'evidence'] as const)('fails the complete projection when the %s budget is exceeded, without truncating quotes', async variant => {
+  // The evidence fixture validates 501 fragments across batches on shared CI runners.
+  it.each(['field', 'evidence'] as const)('fails the complete projection when the %s budget is exceeded, without truncating quotes', { timeout: 20_000 }, async variant => {
     const sources = [source()], options = { maxUnitsPerBatch: variant === 'field' ? 1 : 20 };
     for (let index = 0; index < (variant === 'field' ? 4 : 501); index++) {
       sources[0].fragments!.push({ id: `extra-${index}`, locator: `Дополнение ${index}`, text: variant === 'field' ? `Оплата ${index}: ${'a'.repeat(5500)}` : `Целое условие ${index}.` });
