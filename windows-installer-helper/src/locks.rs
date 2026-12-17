@@ -336,6 +336,19 @@ mod tests {
     }
 
     #[test]
+    fn sharing_violations_show_normal_local_and_network_paths() {
+        for (input, expected) in [
+            (r"\\?\C:\СБК\sc.mo", r"C:\СБК\sc.mo"),
+            (r"\\?\UNC\server\folder\sc.mo", r"\\server\folder\sc.mo"),
+        ] {
+            let message = replacement_error(Path::new(input), 32, "busy", "");
+            assert_eq!(message.lines().nth(1), Some(expected));
+            assert!(message.contains("LibreOffice"));
+            assert!(!message.contains("права на изменение"));
+        }
+    }
+
+    #[test]
     fn failure_keeps_path_code_and_uncertain_diagnosis() {
         let path = Path::new(r"C:\СБК Инструменты\scanner-runtime\worker.dll");
         let message = replacement_error(path, 32, "Sharing violation", "Владелец не определён.");

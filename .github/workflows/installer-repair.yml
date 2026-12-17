@@ -3,29 +3,27 @@ name: Repair Windows installer without rebuilding application
 on:
   workflow_dispatch:
   push:
-    branches: ["codex/v2.8.7-installer-update"]
-    tags: ["installer-v*"]
-    paths:
-      - ".github/workflows/installer-repair.yml"
-      - "scripts/repackage_windows_installer.ps1"
-      - "scripts/extract_installed_smoke_step.py"
-      - "scripts/test_windows_installer_regressions.ps1"
-      - "scripts/create_installer_smoke_payload.py"
-      - "scripts/windows-installed.nsi"
-      - "windows-installer-helper/**"
+    tags: ["installer-v3.1.1-r2", "installer-test-3.1.1-*"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: installer-repair-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   repair:
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
     env:
-      TARGET: x86_64-pc-windows-msvc
-      ARTIFACT_VERSION: 2.8.6-r2
+      PYTHONUTF8: '1'
+    outputs:
+      artifact_name: SBK-Windows-Installer-Repair-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -33,32 +31,36 @@ jobs:
       - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: windows-installer-helper
-      - name: Verify revision and install small test dependencies
+      - name: Verify the exact installed smoke step and all offline test dependencies
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF.StartsWith('refs/tags/') -and $env:GITHUB_REF_NAME -ne 'installer-v2.8.6-r2') {
-            throw 'This installer-only repair is pinned to tag installer-v2.8.6-r2'
+          if ($env:GITHUB_REF.StartsWith('refs/tags/') -and
+              $env:GITHUB_REF_NAME -cne 'installer-v3.1.1-r2' -and
+              $env:GITHUB_REF_NAME -cnotlike 'installer-test-3.1.1-?*') {
+            throw 'Unexpected installer repair tag'
           }
-          python -m pip install zstandard==0.23.0 PyYAML==6.0.2
-          if ($LASTEXITCODE -ne 0) { throw 'Fixture/YAML dependencies failed' }
+          # Only fixture / validation libraries. The worker and application both come from v3.1.1.
+          python -m pip install zstandard==0.23.0 PyYAML==6.0.2 python-docx==1.2.0 Pillow==11.2.1 pypdf==5.6.0 reportlab==4.4.1
+          if ($LASTEXITCODE -ne 0) { throw 'Installed scanner QA dependencies failed' }
+          python -m unittest discover -s scripts/tests -p test_installer_repair.py
+          if ($LASTEXITCODE -ne 0) { throw 'Repair contract tests failed' }
+          New-Item -ItemType Directory -Force scanner-worker/tests/output | Out-Null
+          python scripts/extract_installed_smoke_step.py --output (Join-Path $env:RUNNER_TEMP 'sbk-installed-repair-smoke.ps1')
+          if ($LASTEXITCODE -ne 0) { throw 'Exact installed smoke extraction failed' }
+          python scripts/check_windows_installed_contract.py
+          if ($LASTEXITCODE -ne 0) { throw 'Installed package contract failed' }
           cargo test --locked --manifest-path windows-installer-helper/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Extractor regressions failed' }
           cargo build --locked --release --manifest-path windows-installer-helper/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw 'Extractor build failed' }
-      - name: Run lightweight real NSIS sharing-violation regressions first
+      - name: Run real NSIS sharing-violation regressions first
         shell: pwsh
         run: ./scripts/test_windows_installer_regressions.ps1
-      - name: Repackage the immutable released 2.8.6 payload
+      - name: Repackage the immutable released 3.1.1 payload
         shell: pwsh
         run: ./scripts/repackage_windows_installer.ps1
-      - name: Extract the exact existing release smoke step
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force scanner-worker/tests/output | Out-Null
-          python scripts/extract_installed_smoke_step.py --output (Join-Path $env:RUNNER_TEMP 'sbk-installed-repair-smoke.ps1')
-          if ($LASTEXITCODE -ne 0) { throw 'Exact installed smoke extraction failed' }
       - name: Install, launch twice, verify shared locking and uninstall safely
-        timeout-minutes: 35
+        timeout-minutes: 45
         shell: pwsh
         run: |
           & (Join-Path $env:RUNNER_TEMP 'sbk-installed-repair-smoke.ps1')
@@ -66,11 +68,12 @@ jobs:
       - name: Upload repair artifacts only after all real installation checks pass
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: SBK-Windows-Installer-Repair
+          name: SBK-Windows-Installer-Repair-${{ github.run_attempt }}
+          compression-level: 0
           path: |
-            release-artifacts/SBK-Tools-Fast-Setup-2.8.6-r2-x64.exe
-            release-artifacts/SBK-Tools-Fast-Setup-2.8.6-r2-x64.exe.sha256
-            release-artifacts/SBK-Tools-Fast-Setup-2.8.6-r2-x64.provenance.json
+            release-artifacts/SBK-Tools-Fast-Setup-3.1.1-r2-x64.exe
+            release-artifacts/SBK-Tools-Fast-Setup-3.1.1-r2-x64.exe.sha256
+            release-artifacts/SBK-Tools-Fast-Setup-3.1.1-r2-x64.provenance.json
           if-no-files-found: error
       - name: Preserve test and packaging evidence
         if: always()
@@ -82,40 +85,75 @@ jobs:
             ${{ runner.temp }}/SBK-Windows-Installer-Repair-Packaging.log
             ${{ runner.temp }}/SBK-Tools-Fast-Smoke.log
             ${{ runner.temp }}/SBK-Tools-Fast-Install-Error.log
+            scanner-worker/tests/output/preview-preparation-installed/**/report.json
+            scanner-worker/tests/output/proposals-installed/**/report.json
+            scanner-worker/tests/output/intelligence-extraction-installed/report.json
           if-no-files-found: warn
 
   publish-installer-only:
     needs: repair
-    if: github.ref == 'refs/tags/installer-v2.8.6-r2'
+    if: github.repository == 'SviatoslavEl/sbk-tools-desktop' && github.ref == 'refs/tags/installer-v3.1.1-r2'
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARTIFACT_NAME: ${{ needs.repair.outputs.artifact_name }}
+      RELEASE_TAG: installer-v3.1.1-r2
+      BASE: SBK-Tools-Fast-Setup-3.1.1-r2-x64
     steps:
-      - name: Download only this successful repair and verify provenance
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RUN_ID: ${{ github.run_id }}
+      - name: Verify the tested Windows repair and publish only its three assets
+        shell: bash
         run: |
           set -euo pipefail
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name SBK-Windows-Installer-Repair --dir release-artifacts
-          cd release-artifacts
-          sha256sum --check SBK-Tools-Fast-Setup-2.8.6-r2-x64.exe.sha256
-          jq -e --arg commit "$GITHUB_SHA" '
-            .buildCommit == $commit and .applicationVersion == "2.8.6" and
-            .installerVersion == "2.8.6-r2" and .installerVersionQuad == "2.8.6.2" and
-            .sourceInstaller.sha256 == "20e6e803b5b7ed42eb9f06a013e1ef849bb963fefce0ccc41267ff40d86e2a0f" and
-            .rebuiltPayload.unchanged == true and .sourcePayload.sha256 == .rebuiltPayload.sha256 and
-            .sourcePayload.sizeBytes == .rebuiltPayload.sizeBytes
-          ' SBK-Tools-Fast-Setup-2.8.6-r2-x64.provenance.json
-      - name: Publish a separate installer revision without replacing application release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh release create installer-v2.8.6-r2 --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
-            --title 'СБК Инструменты 2.8.6 — исправленный установщик r2' \
-            --notes 'Исправлена только оболочка установщика Windows и механизм безопасного обновления. Версия приложения остаётся 2.8.6; приложение, сканер и встроенные компоненты побайтно сохранены из исходного релиза. Проверены установка, обновление, блокировки файлов и сохранность ProductData. macOS не менялась: https://github.com/SviatoslavEl/sbk-tools-desktop/releases/tag/v2.8.6 . Исходный релиз v2.8.6 не перезаписывается. Происхождение и контрольные суммы — в provenance.json и .sha256.' \
-            release-artifacts/SBK-Tools-Fast-Setup-2.8.6-r2-x64.exe \
-            release-artifacts/SBK-Tools-Fast-Setup-2.8.6-r2-x64.exe.sha256 \
-            release-artifacts/SBK-Tools-Fast-Setup-2.8.6-r2-x64.provenance.json
+          test "$GITHUB_REF_NAME" = "$RELEASE_TAG"
+          repo="$GITHUB_REPOSITORY"
+          verify_assets() (
+            cd "$1"
+            test "$(find . -mindepth 1 | wc -l)" -eq 3
+            test -s "$BASE.exe"
+            hash="$(sha256sum "$BASE.exe" | cut -d' ' -f1)"
+            printf '%s  %s\n' "$hash" "$BASE.exe" | cmp - "$BASE.exe.sha256"
+            jq -e --arg commit "$GITHUB_SHA" --arg name "$BASE.exe" --arg hash "$hash" \
+              --argjson size "$(stat -c %s "$BASE.exe")" '
+              .buildCommit == $commit and .applicationVersion == "3.1.1" and
+              .installerVersion == "3.1.1-r2" and .installerVersionQuad == "3.1.1.2" and
+              .sourceInstaller.url == "https://github.com/SviatoslavEl/sbk-tools-desktop/releases/download/v3.1.1/SBK-Tools-Fast-Setup-3.1.1-x64.exe" and
+              .sourceInstaller.sha256 == "9c1b7b510cb3c3efceb0938900a18998abf0e08c657f361cd67eb2abee171c19" and
+              .sourceInstaller.sizeBytes == 666252723 and
+              .sourcePayload.sha256 == "ca4efc70086d680e86e5c06951cf73b67ca8f8751930a39aa8b739e3dba70a9b" and
+              .sourcePayload.sizeBytes == 665607956 and
+              .rebuiltPayload.unchanged == true and .sourcePayload.sha256 == .rebuiltPayload.sha256 and
+              .sourcePayload.sizeBytes == .rebuiltPayload.sizeBytes and
+              .repairedInstaller.fileName == $name and .repairedInstaller.sha256 == $hash and
+              .repairedInstaller.sizeBytes == $size
+            ' "$BASE.provenance.json" >/dev/null
+          )
+          gh run download "$GITHUB_RUN_ID" --repo "$repo" --name "$ARTIFACT_NAME" --dir release-artifacts
+          verify_assets release-artifacts
+
+          # A new attempt can finish its own partial draft. A published repair
+          # is immutable even if a rebuild has different packaging timestamps.
+          if gh release view "$RELEASE_TAG" --repo "$repo" --json tagName,isDraft,assets > release.json; then
+            jq -e --arg tag "$RELEASE_TAG" --arg b "$BASE" '
+              .tagName == $tag and (.assets | all(.name == ($b + ".exe") or
+                .name == ($b + ".exe.sha256") or .name == ($b + ".provenance.json")))
+            ' release.json >/dev/null
+            if jq -e '.isDraft == false' release.json >/dev/null; then
+              gh release download "$RELEASE_TAG" --repo "$repo" --dir published
+              verify_assets published
+              gh release view "$RELEASE_TAG" --repo "$repo" --json url,assets >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            jq -e '.isDraft == true' release.json >/dev/null
+          else
+            gh release create "$RELEASE_TAG" --repo "$repo" --verify-tag --draft --latest=false \
+              --title 'СБК Инструменты 3.1.1 — исправленный установщик Windows x64 (r2)' \
+              --notes 'Исправлено обновление Windows при блокировке папок встроенного LibreOffice (ошибка 32). Перед обновлением закройте приложение. Версия программы остаётся 3.1.1. Файлы приложения и сканера побайтно совпадают с исходной поставкой. Исходный релиз и версия для macOS доступны на [странице 3.1.1](https://github.com/SviatoslavEl/sbk-tools-desktop/releases/tag/v3.1.1).'
+          fi
+          gh release upload "$RELEASE_TAG" --repo "$repo" --clobber \
+            "release-artifacts/$BASE.exe" "release-artifacts/$BASE.exe.sha256" "release-artifacts/$BASE.provenance.json"
+          gh release edit "$RELEASE_TAG" --repo "$repo" --draft=false --latest=false
+          gh release view "$RELEASE_TAG" --repo "$repo" --json url,isDraft,assets | tee -a "$GITHUB_STEP_SUMMARY" \
+            | jq -e '.isDraft == false and (.assets | length == 3)' >/dev/null

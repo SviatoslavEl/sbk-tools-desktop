@@ -539,9 +539,29 @@ jobs:
           $updateProductData = Join-Path $installDir 'ProductData'
           New-Item -ItemType Directory -Force $updateProductData | Out-Null
           Set-Content -Encoding UTF8 (Join-Path $updateProductData 'update-must-preserve.txt') 'preserve adjacent ProductData on update'
-          $update = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$installDir") -PassThru
-          $updateExitCode = Wait-InstallerProcess $update
-          if ($updateExitCode -ne 0) { throw "Silent update failed: $updateExitCode" }
+          # Keep the actual LibreOffice directory open for the entire in-place
+          # update, with a second probe confirming Win32 sharing violation 32.
+          Add-Type -Path (Join-Path $PWD 'scripts/tests/InstallerRegressionLocks.cs')
+          $messages = Join-Path $installDir 'scanner-runtime\resources\office\windows\program\resource\as\LC_MESSAGES'
+          $translations = @(Get-ChildItem -LiteralPath $messages -File -Filter '*.mo' | Sort-Object Name)
+          if (-not $translations.Count) { throw 'Installed LibreOffice translations are missing' }
+          $expected = @($translations | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash })
+          $directoryLock = [InstallerRegressionLocks]::HoldWithoutDeleteSharing($messages, $true)
+          try {
+            [InstallerRegressionLocks]::AssertDeleteAccessBlocked($messages, $true)
+            $update = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$installDir") -PassThru
+            $updateExitCode = Wait-InstallerProcess $update
+            if ($updateExitCode -ne 0) { throw "Silent update failed: $updateExitCode" }
+            [InstallerRegressionLocks]::AssertDeleteAccessBlocked($messages, $true)
+            for ($n = 0; $n -lt $translations.Count; $n++) {
+              if ((Get-FileHash -LiteralPath $translations[$n].FullName).Hash -ne $expected[$n]) {
+                throw "Translation mismatch after update: $($translations[$n].Name)"
+              }
+            }
+            Write-Host "PASS installed update with LC_MESSAGES held (Windows error 32), verified $($translations.Count) translations"
+          } finally {
+            $directoryLock.Dispose()
+          }
           if (-not (Test-Path (Join-Path $updateProductData 'update-must-preserve.txt'))) {
             throw 'Update removed adjacent ProductData'
           }

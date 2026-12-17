@@ -13,10 +13,11 @@ if (-not $env:RUNNER_TEMP -or -not (Test-Path -LiteralPath $env:RUNNER_TEMP -Pat
 }
 
 $Repo = Split-Path -Parent $PSScriptRoot
-$SourceUrl = 'https://github.com/SviatoslavEl/sbk-tools-desktop/releases/download/v2.8.6/SBK-Tools-Fast-Setup-2.8.6-x64.exe'
-$SourceSha256 = '20e6e803b5b7ed42eb9f06a013e1ef849bb963fefce0ccc41267ff40d86e2a0f'
-$InstallerVersion = '2.8.6-r2'
-$VersionQuad = '2.8.6.2'
+$SourceUrl = 'https://github.com/SviatoslavEl/sbk-tools-desktop/releases/download/v3.1.1/SBK-Tools-Fast-Setup-3.1.1-x64.exe'
+$SourceSha256 = '9c1b7b510cb3c3efceb0938900a18998abf0e08c657f361cd67eb2abee171c19'
+$SourcePayloadSha256 = 'ca4efc70086d680e86e5c06951cf73b67ca8f8751930a39aa8b739e3dba70a9b'
+$InstallerVersion = '3.1.1-r2'
+$VersionQuad = '3.1.1.2'
 $Output = Join-Path $Repo 'release-artifacts'
 $Work = Join-Path $env:RUNNER_TEMP ('sbk-installer-repair-' + [guid]::NewGuid())
 $NsisStage = Join-Path $Work 'nsis'
@@ -33,7 +34,7 @@ Start-Transcript -LiteralPath $PackagingLog | Out-Null
 function Download-Verified([string]$Url, [string]$Path, [string]$Algorithm, [string]$Expected) {
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         try {
-            Invoke-WebRequest -Uri $Url -OutFile $Path -TimeoutSec 180
+            Invoke-WebRequest -Uri $Url -OutFile $Path -TimeoutSec 600
             $actual = (Get-FileHash -LiteralPath $Path -Algorithm $Algorithm).Hash.ToLowerInvariant()
             if ($actual -ne $Expected.ToLowerInvariant()) { throw "Pinned $Algorithm mismatch for $Url" }
             return
@@ -78,8 +79,9 @@ function Assert-AsInvoker([string]$Executable, [string]$Label) {
 try {
     $commit = (& git -C $Repo rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'Could not resolve the repair source commit' }
-    if ((Get-Content -LiteralPath (Join-Path $Repo 'package.json') -Raw | ConvertFrom-Json).version -ne '2.8.6') {
-        throw 'This repair is exclusively for the unchanged 2.8.6 application payload'
+    if ($commit -ne $env:GITHUB_SHA) { throw 'Checkout does not match the repair commit' }
+    if ((Get-Content -LiteralPath (Join-Path $Repo 'package.json') -Raw | ConvertFrom-Json).version -ne '3.1.1') {
+        throw 'This repair is exclusively for the unchanged 3.1.1 application payload'
     }
     $sevenZipCommand = Get-Command 7z -ErrorAction SilentlyContinue
     $SevenZip = if ($sevenZipCommand) { $sevenZipCommand.Source } else { 'C:\Program Files\7-Zip\7z.exe' }
@@ -90,13 +92,16 @@ try {
     if (-not $manifestToolItem) { throw 'Windows SDK x64 manifest tool is missing' }
     $ManifestTool = $manifestToolItem.FullName
 
-    $sourceInstaller = Join-Path $Work 'verified-original-2.8.6.exe'
+    $sourceInstaller = Join-Path $Work 'verified-original-3.1.1.exe'
     Download-Verified $SourceUrl $sourceInstaller SHA256 $SourceSha256
     $sourceSize = (Get-Item -LiteralPath $sourceInstaller).Length
+    if ($sourceSize -ne 666252723) { throw 'Unexpected 3.1.1 installer size' }
     $sourcePayload = Extract-OnlyPayload $sourceInstaller $OriginalPayloadDirectory
     $payloadHash = (Get-FileHash -LiteralPath $sourcePayload -Algorithm SHA256).Hash.ToLowerInvariant()
     $payloadSize = (Get-Item -LiteralPath $sourcePayload).Length
-    if ($payloadSize -le 0 -or $payloadSize -ge 1800MB) { throw 'Unexpected compressed payload size' }
+    if ($payloadSize -ne 665607956 -or $payloadHash -ne $SourcePayloadSha256) {
+        throw 'Expected the original compressed 3.1.1 application payload'
+    }
     Copy-Item -LiteralPath $sourcePayload -Destination (Join-Path $NsisStage 'payload.tar.zst')
     Write-Host "Verified original installer $SourceSha256; unchanged compressed payload $payloadHash ($payloadSize bytes)"
 
@@ -144,7 +149,7 @@ try {
     [IO.File]::WriteAllText("$destination.sha256", "$installerHash  $baseName.exe`n", [Text.Encoding]::ASCII)
     $provenance = [ordered]@{
         schemaVersion = 1
-        applicationVersion = '2.8.6'
+        applicationVersion = '3.1.1'
         installerVersion = $InstallerVersion
         installerVersionQuad = $VersionQuad
         buildCommit = $commit
@@ -156,7 +161,7 @@ try {
         extractorSha256 = (Get-FileHash -LiteralPath $extractor -Algorithm SHA256).Hash.ToLowerInvariant()
         nsisTemplateSha256 = (Get-FileHash -LiteralPath (Join-Path $Repo 'scripts\windows-installed.nsi') -Algorithm SHA256).Hash.ToLowerInvariant()
         nsisToolset = [ordered]@{ version = '3.11'; sha1 = 'ef7ff767e5cbd9edd22add3a32c9b8f4500bb10d' }
-        note = 'Only installer/extractor replaced. The compressed application, worker, runtimes and licenses payload is byte-identical to released v2.8.6. No old installer or worker was executed during repackaging.'
+        note = 'Only installer/extractor replaced. The compressed application, worker, runtimes and licenses payload is byte-identical to released v3.1.1. No old installer or worker was executed during repackaging.'
     }
     $provenance | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Output "$baseName.provenance.json") -Encoding utf8
     Write-Host "Repaired installer: $destination SHA256 $installerHash"

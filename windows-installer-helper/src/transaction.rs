@@ -493,6 +493,90 @@ mod tests {
     }
 
     #[test]
+    fn held_locale_directories_survive_success_and_every_rollback() {
+        let locales = [
+            Path::new("scanner-runtime/resources/office/windows/program/resource/as/LC_MESSAGES"),
+            Path::new("scanner-runtime/resources/office/windows/program/resource/fr/LC_MESSAGES"),
+        ];
+        let mut stable = StableDirs::new();
+        for dir in locales {
+            keep_branch(&mut stable, dir);
+        }
+        // First run succeeds. Then fail each possible move once, including
+        // newly added files, retired files and the final executable.
+        let mut fail_at = None;
+        loop {
+            let (root, destination, staging, backup) = fixture();
+            for (tree, version, extra) in [
+                (&destination, "old", "obsolete.mo"),
+                (&staging, "new", "added.mo"),
+            ] {
+                fs::remove_file(tree.join("scanner-runtime")).unwrap();
+                for dir in locales {
+                    let path = tree.join(dir);
+                    fs::create_dir_all(&path).unwrap();
+                    fs::write(path.join("sc.mo"), version).unwrap();
+                    fs::write(path.join(extra), version).unwrap();
+                }
+                let sibling = tree.join("scanner-runtime/resources/other");
+                fs::create_dir(&sibling).unwrap();
+                fs::write(sibling.join("test"), version).unwrap();
+            }
+            let mut moves = 0;
+            let result =
+                replace_roots(&staging, &destination, &backup, &stable, &mut |from, to| {
+                    assert!(locales.iter().all(|dir| destination.join(dir).is_dir()));
+                    if moves > 0 {
+                        assert!(!destination.join(PAYLOAD_ROOTS[0]).exists());
+                    }
+                    moves += 1;
+                    if Some(moves) == fail_at {
+                        return Err("interrupted update".to_owned());
+                    }
+                    rename_checked(from, to)
+                });
+            let check = |tree: &Path, version: &str| {
+                for dir in locales {
+                    let path = tree.join(dir);
+                    assert_eq!(fs::read_to_string(path.join("sc.mo")).unwrap(), version);
+                    assert_eq!(path.join("obsolete.mo").exists(), version == "old");
+                    assert_eq!(path.join("added.mo").exists(), version == "new");
+                }
+                for file in [
+                    PAYLOAD_ROOTS[0],
+                    INSTALL_MARKER,
+                    "scanner-runtime/resources/other/test",
+                ] {
+                    assert_eq!(fs::read_to_string(tree.join(file)).unwrap(), version);
+                }
+            };
+            if let Some(n) = fail_at {
+                assert!(result.unwrap_err().contains("interrupted update"));
+                assert!(!destination.join(PENDING_MARKER).exists());
+                check(&destination, "old");
+                fail_at = (n > 1).then_some(n - 1);
+            } else {
+                result.unwrap();
+                check(&destination, "new");
+                check(&backup, "old");
+                fail_at = Some(moves);
+            }
+            assert_eq!(
+                fs::read(destination.join("ProductData/keep.db")).unwrap(),
+                b"database"
+            );
+            assert_eq!(
+                fs::read(destination.join("setup.exe")).unwrap(),
+                b"keep installer"
+            );
+            fs::remove_dir_all(root).unwrap();
+            if fail_at.is_none() {
+                break;
+            }
+        }
+    }
+
+    #[test]
     fn every_single_rename_failure_restores_the_old_program_and_keeps_data() {
         let operations = (PAYLOAD_ROOTS.len() + 1) * 2;
         for fail_at in 0..operations {

@@ -6,8 +6,6 @@ import hashlib
 import os
 from pathlib import Path
 
-import yaml
-
 
 ROOT = Path(__file__).resolve().parents[1]
 STEP_NAME = "Install, launch twice, verify shared locking and uninstall safely"
@@ -24,6 +22,13 @@ def extract_smoke_body(workflow: dict) -> str:
         raise ValueError("Smoke body needs unsupported interpolation or step-specific environment")
     for required in (
         "verify_runtime_manifest.py",
+        "smoke_preview_preparation.py",
+        "smoke_proposals.py",
+        "smoke_intelligence_extraction.py",
+        "update-must-preserve.txt",
+        "InstallerRegressionLocks.cs",
+        "AssertDeleteAccessBlocked",
+        "PASS installed update with LC_MESSAGES held",
         "scanner-worker/tests/fixtures/preview.json",
         "scanner-worker/tests/fixtures/process-docx.json",
         "scanner-worker/tests/fixtures/process-ocr.json",
@@ -40,6 +45,8 @@ def extract_smoke_body(workflow: dict) -> str:
 
 
 def main() -> None:
+    import yaml
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
