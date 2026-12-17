@@ -55,6 +55,7 @@ function Assert-NoTransactionDebris([string]$Directory) {
     })
     $names = @($debris | ForEach-Object { $_.FullName }) -join ', '
     Assert-True ($debris.Count -eq 0) "Installer left staging/backup entries: $names"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $Directory '.sbk-tools-fast-update-pending'))) 'Update left a pending transaction marker'
 }
 
 function Invoke-FixtureInstaller(
@@ -63,7 +64,8 @@ function Invoke-FixtureInstaller(
     [string]$Destination,
     [bool]$ExpectSuccess = $true,
     [string]$WorkingDirectory = $Stage,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [Microsoft.Win32.SafeHandles.SafeFileHandle]$TransientLock
 ) {
     Assert-SandboxPath $Executable
     Assert-SandboxPath $Destination
@@ -78,6 +80,16 @@ function Invoke-FixtureInstaller(
     $arguments = if ($Uninstall) { '/S _?=' + $Destination } else { '/S /D=' + $Destination }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath $Executable -ArgumentList $arguments -WorkingDirectory $WorkingDirectory -PassThru
+    if ($null -ne $TransientLock) {
+        # A timer started before NSIS could release the handle before the
+        # extractor even starts, especially on a cold CI runner. Its first
+        # diagnostic is emitted by --check, immediately before preflight.
+        while (-not [IO.File]::Exists($Diagnostic) -and $watch.ElapsedMilliseconds -lt 20000) {
+            if ($process.WaitForExit(20)) { break }
+        }
+        $heldDuringCheck = [IO.File]::Exists($Diagnostic) -and -not $process.WaitForExit(400)
+        $TransientLock.Dispose()
+    }
     if (-not $process.WaitForExit(60000)) {
         # Only our exact child and its descendants, never processes selected by
         # name/path glob. Do not continue other cases after an incomplete install.
@@ -92,6 +104,9 @@ function Invoke-FixtureInstaller(
     [IO.File]::WriteAllText((Join-Path $Results $logName), "Exit: $($process.ExitCode)`nSeconds: $($watch.Elapsed.TotalSeconds)`n$message")
     Write-Host "$Name exit=$($process.ExitCode) elapsed=$([math]::Round($watch.Elapsed.TotalSeconds, 2))s"
     if ($message) { Write-Host $message.Trim() }
+    if ($null -ne $TransientLock) {
+        Assert-True $heldDuringCheck "$Name did not remain active through the brief lock at preflight"
+    }
     if ($ExpectSuccess) {
         Assert-True ($process.ExitCode -eq 0) "$Name failed with exit $($process.ExitCode): $message"
     } else {
@@ -397,6 +412,64 @@ public static class InstallerRegressionShortcuts {
             [InstallerRegressionLocks]::AssertDeleteAccessBlocked($destination, $true)
             Invoke-FixtureInstaller 'root-handle-update' $Installer $destination
             Assert-True (-not $handle.IsClosed -and -not $handle.IsInvalid) 'Installer closed the unrelated root handle'
+            Assert-Upgraded $destination $preserved
+        } finally { $handle.Dispose() }
+    }
+
+    Test-Case 'held-libreoffice-locale-directory-updates-in-place' {
+        $destination = New-InstalledFixture 'locale-dir'
+        $preserved = Get-UserDataSnapshot $destination
+        $messages = Join-Path $destination 'scanner-runtime\resources\office\windows\program\resource\as\LC_MESSAGES'
+        $changed = Join-Path $messages 'sc.mo'
+        $added = Join-Path $messages 'sw.mo'
+        $obsolete = Join-Path $messages 'obsolete.mo'
+        Assert-True (Test-Path -LiteralPath $changed -PathType Leaf) 'Missing installed translation to update'
+        Assert-True (Test-Path -LiteralPath $added -PathType Leaf) 'Missing translation in the upgrade payload'
+        $expected = Get-TreeSnapshot $messages
+        $directoryLock = [InstallerRegressionLocks]::HoldWithoutDeleteSharing($messages, $true)
+        try {
+            foreach ($round in 1, 2) {
+                Mark-OldProgram $destination
+                [IO.File]::WriteAllText($changed, "old spreadsheet translation $round")
+                [IO.File]::WriteAllText($obsolete, "obsolete translation $round")
+                Remove-Item -LiteralPath $added
+                [InstallerRegressionLocks]::AssertDeleteAccessBlocked($messages, $true)
+                if ($round -eq 2) {
+                    # The directory may remain open, but a locked file inside it
+                    # must abort the whole update before changing any old bytes.
+                    $before = Get-TreeSnapshot $destination
+                    $fileLock = [InstallerRegressionLocks]::HoldWithoutDeleteSharing($changed, $false)
+                    try {
+                        [InstallerRegressionLocks]::AssertDeleteAccessBlocked($changed, $false)
+                        Invoke-FixtureInstaller 'locale-file-blocked' $Installer $destination $false
+                        $detail = Get-Content -LiteralPath $Diagnostic -Raw
+                        Assert-True ($detail -match '\b32\b' -and $detail.Contains('sc.mo')) 'Wrong error for a locked translation'
+                        [InstallerRegressionLocks]::AssertDeleteAccessBlocked($changed, $false)
+                        Assert-True ((Get-TreeSnapshot $destination) -eq $before) 'Failed translation update changed the installation'
+                        Assert-NoTransactionDebris $destination
+                    } finally { $fileLock.Dispose() }
+                }
+                Invoke-FixtureInstaller "locale-directory-update-$round" $Installer $destination
+                Assert-True (-not $directoryLock.IsClosed -and -not $directoryLock.IsInvalid) 'Installer invalidated the directory handle'
+                [InstallerRegressionLocks]::AssertDeleteAccessBlocked($messages, $true)
+                Assert-True ((Get-TreeSnapshot $messages) -eq $expected) 'LC_MESSAGES contents differ from the new payload'
+                Assert-Upgraded $destination $preserved
+            }
+        } finally { $directoryLock.Dispose() }
+    }
+
+    Test-Case 'brief-file-lock-is-retried-during-preflight' {
+        $destination = New-InstalledFixture 'brief-lock'
+        $preserved = Get-UserDataSnapshot $destination
+        Mark-OldProgram $destination
+        $lockedPath = Join-Path $destination 'scanner-runtime\resources\ocr\windows\bin\tesseract.exe'
+        $expected = (Get-FileHash -LiteralPath $lockedPath -Algorithm SHA256).Hash
+        [IO.File]::WriteAllText($lockedPath, 'old OCR component')
+        $handle = [InstallerRegressionLocks]::HoldWithoutDeleteSharing($lockedPath, $false)
+        try {
+            [InstallerRegressionLocks]::AssertDeleteAccessBlocked($lockedPath, $false)
+            Invoke-FixtureInstaller 'brief-lock-update' $Installer $destination -TransientLock $handle
+            Assert-True ((Get-FileHash -LiteralPath $lockedPath -Algorithm SHA256).Hash -eq $expected) 'Briefly locked component was skipped'
             Assert-Upgraded $destination $preserved
         } finally { $handle.Dispose() }
     }

@@ -3,7 +3,7 @@ name: Windows installer regressions
 on:
   workflow_dispatch:
   push:
-    branches: ["codex/v2.8.7-installer-update"]
+    branches: ["codex/v2.8.7-installer-update", "codex/windows-3.1.1-installer-repair"]
     paths:
       - ".github/workflows/installer-regression.yml"
       - "scripts/test_windows_installer_regressions.ps1"

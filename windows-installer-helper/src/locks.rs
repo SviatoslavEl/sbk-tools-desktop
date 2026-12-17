@@ -1,17 +1,60 @@
 use std::path::Path;
 
-/// Read-only snapshot of whether Windows currently grants rename/delete access.
-/// The caller must restrict this check to existing, installer-owned paths and
-/// still handle a later rename failure: another process can open the file later.
-#[cfg(windows)]
-pub fn ensure_replaceable(path: &Path) -> Result<(), String> {
-    windows::ensure_replaceable(path)
+use std::io;
+use std::time::Duration;
+
+// Only actual Windows sharing and byte-range locks are transient here.
+// Bound both an individual wait and the total delay across the entire tree.
+pub(crate) struct RetryBudget {
+    remaining_ms: u64,
 }
 
-/// Unix sharing semantics cannot stand in for a Windows sharing-lock check.
+impl RetryBudget {
+    pub fn new() -> Self {
+        Self { remaining_ms: 5000 }
+    }
+
+    pub fn run<T>(&mut self, mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        let mut delays = [50, 100, 200, 400, 500, 750].into_iter();
+        loop {
+            let error = match operation() {
+                Ok(value) => return Ok(value),
+                Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => error,
+                Err(error) => return Err(error),
+            };
+            let Some(delay) = delays.next().filter(|&ms| self.remaining_ms >= ms) else {
+                return Err(error);
+            };
+            self.remaining_ms -= delay;
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Access {
+    Replace,
+    KeepDirectory,
+}
+
+/// A directory which stays in both versions can keep its identity while we
+/// replace its contents. The same exception never applies to a file.
+#[cfg(windows)]
+pub(crate) fn inspect(
+    path: &Path,
+    can_keep_dir: bool,
+    retries: &mut RetryBudget,
+) -> Result<Access, String> {
+    windows::inspect(path, can_keep_dir, retries)
+}
+
 #[cfg(not(windows))]
-pub fn ensure_replaceable(_path: &Path) -> Result<(), String> {
-    Ok(())
+pub(crate) fn inspect(
+    _path: &Path,
+    _can_keep_dir: bool,
+    _retries: &mut RetryBudget,
+) -> Result<Access, String> {
+    Ok(Access::Replace)
 }
 
 #[cfg(any(windows, test))]
@@ -29,18 +72,27 @@ fn process_label(application: &str, service: &str, pid: u32) -> String {
 
 #[cfg(any(windows, test))]
 fn replacement_error(path: &Path, code: u32, system_error: &str, diagnosis: &str) -> String {
+    let advice = match code {
+        32 | 33 => {
+            "Сохраните работу, закройте СБК Инструменты и LibreOffice. Закройте окна Проводника с файлами этой папки и повторите установку."
+        }
+        5 => "Проверьте права на изменение этой папки или выберите другую папку с правами записи.",
+        _ => "Устраните причину ошибки и повторите установку.",
+    };
+    let display = path.display().to_string();
+    let display = if let Some(unc) = display.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        display.strip_prefix(r"\\?\").unwrap_or(&display).to_owned()
+    };
     format!(
-        "Не удалось подготовить к замене: {}\nОшибка Windows {code}: {system_error}\n{diagnosis}\n\
-         Закройте использующее этот путь приложение, если оно вам известно, и повторите установку. \
-         Если причина — права доступа, выберите доступный для записи каталог. \
-         Установщик не завершает процессы автоматически.",
-        path.display()
+        "Не удалось обновить компонент программы.\n{display}\nОшибка Windows {code}: {system_error}\n{advice}\n{diagnosis}\nУстановщик не завершает процессы автоматически."
     )
 }
 
 #[cfg(windows)]
 mod windows {
-    use super::{process_label, replacement_error};
+    use super::{Access, RetryBudget, process_label, replacement_error};
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use std::ptr::{null, null_mut};
@@ -57,7 +109,11 @@ mod windows {
         RmStartSession,
     };
 
-    pub(super) fn ensure_replaceable(path: &Path) -> Result<(), String> {
+    pub(super) fn inspect(
+        path: &Path,
+        can_keep_dir: bool,
+        retries: &mut RetryBudget,
+    ) -> Result<Access, String> {
         // Canonical paths support long Windows paths and satisfy Restart
         // Manager's full-path requirement. Preserve the original in the UI.
         let probe_path = std::fs::canonicalize(path)
@@ -76,29 +132,39 @@ mod windows {
 
         // DELETE is only the requested access right. OPEN_EXISTING and the
         // absence of DELETE_ON_CLOSE leave all files and directories untouched.
-        let handle = unsafe {
-            CreateFileW(
-                wide.as_ptr(),
-                DELETE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                null(),
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
-                null_mut(),
-            )
+        let probe = || {
+            let handle = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    DELETE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS,
+                    null_mut(),
+                )
+            };
+            if handle != INVALID_HANDLE_VALUE {
+                unsafe { CloseHandle(handle) };
+                return Ok(Access::Replace);
+            }
+            // Capture before querying metadata or running diagnostics.
+            let code = unsafe { GetLastError() };
+            if can_keep_dir && matches!(code, 32 | 33) {
+                return Ok(Access::KeepDirectory);
+            }
+            Err(std::io::Error::from_raw_os_error(code as i32))
         };
-        if handle != INVALID_HANDLE_VALUE {
-            // There is no write, rename or delete operation on this handle.
-            unsafe { CloseHandle(handle) };
-            return Ok(());
-        }
-        // Capture immediately; metadata/Restart Manager calls alter last-error.
-        let code = unsafe { GetLastError() };
-        let system_error = std::io::Error::from_raw_os_error(code as i32).to_string();
+        let error = match retries.run(probe) {
+            Ok(access) => return Ok(access),
+            Err(error) => error,
+        };
+        let code = error.raw_os_error().unwrap() as u32;
+        let system_error = error.to_string();
         let diagnosis = match std::fs::metadata(&probe_path) {
             Ok(metadata) if metadata.is_file() => diagnose_file(&wide),
             Ok(metadata) if metadata.is_dir() => {
-                "Процесс, использующий каталог, определить не удалось: Restart Manager не поддерживает регистрацию каталогов.".to_owned()
+                "Эту папку необходимо заменить целиком. Windows не указала, какая программа её использует.".to_owned()
             }
             _ => "Процесс, использующий путь, определить не удалось: тип объекта недоступен.".to_owned(),
         };
@@ -192,7 +258,7 @@ mod windows {
             labels.sort();
             labels.dedup();
             if labels.is_empty() {
-                return "Restart Manager не определил процесс, использующий файл. Причиной могут быть права доступа, системная блокировка или уже завершившийся процесс.".to_owned();
+                return "Windows не указала, какая программа использует файл.".to_owned();
             }
             let omitted = labels.len().saturating_sub(16);
             labels.truncate(16);
@@ -212,6 +278,34 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transient_locks_retry_without_masking_permissions_or_exceeding_budget() {
+        let mut retries = RetryBudget { remaining_ms: 100 };
+        let mut attempts = 0;
+        retries
+            .run(|| {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(io::Error::from_raw_os_error(32))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+        assert_eq!(attempts, 2);
+        for (code, expected) in [(5, 1), (33, 2), (32, 1)] {
+            let mut count = 0;
+            let error = retries
+                .run(|| {
+                    count += 1;
+                    Err::<(), _>(io::Error::from_raw_os_error(code))
+                })
+                .unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(code));
+            assert_eq!(count, expected);
+        }
+    }
 
     #[test]
     fn process_description_preserves_name_and_pid() {
@@ -254,6 +348,14 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn non_windows_does_not_emulate_windows_locks_or_require_an_existing_path() {
-        assert!(ensure_replaceable(Path::new("nonexistent-windows-lock-probe")).is_ok());
+        assert_eq!(
+            inspect(
+                Path::new("nonexistent-windows-lock-probe"),
+                true,
+                &mut RetryBudget::new()
+            )
+            .unwrap(),
+            Access::Replace
+        );
     }
 }

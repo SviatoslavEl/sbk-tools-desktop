@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -100,7 +101,10 @@ fn reject_link(path: &Path) -> Result<(), String> {
     }
 }
 
-fn verify_replaceable_tree(path: &Path) -> Result<(), String> {
+fn verify_replaceable_tree(
+    path: &Path,
+    inspect: &mut impl FnMut(&Path, bool) -> Result<(), String>,
+) -> Result<(), String> {
     reject_link(path)?;
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -115,7 +119,7 @@ fn verify_replaceable_tree(path: &Path) -> Result<(), String> {
         for entry in entries {
             let entry = entry
                 .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
-            verify_replaceable_tree(&entry.path())?;
+            verify_replaceable_tree(&entry.path(), inspect)?;
         }
     } else if !metadata.is_file() {
         return Err(format!(
@@ -123,10 +127,16 @@ fn verify_replaceable_tree(path: &Path) -> Result<(), String> {
             path.display()
         ));
     }
-    locks::ensure_replaceable(path)
+    inspect(path, metadata.is_dir())
 }
 
-fn check_destination(destination: &Path) -> Result<(), String> {
+type StableDirs = BTreeSet<PathBuf>;
+
+fn check_destination(
+    destination: &Path,
+    staging: Option<&Path>,
+    retries: &mut locks::RetryBudget,
+) -> Result<StableDirs, String> {
     reject_link(destination)?;
     let pending = destination.join(PENDING_MARKER);
     reject_link(&pending)?;
@@ -137,15 +147,41 @@ fn check_destination(destination: &Path) -> Result<(), String> {
         ));
     }
     verify_existing_install(destination)?;
+    let mut stable = StableDirs::new();
+    let mut inspect = |path: &Path, is_dir: bool| {
+        // Preflight rejects locked files immediately. Directory handles are
+        // relevant only when planning the final swap, once both trees exist.
+        if is_dir && staging.is_none() {
+            return Ok(());
+        }
+        let relative = path.strip_prefix(destination).map_err(|e| e.to_string())?;
+        let runtime_dir = is_dir
+            && (relative.starts_with("scanner-runtime")
+                || relative.starts_with("webview2-runtime"));
+        if locks::inspect(path, runtime_dir, retries)? == locks::Access::KeepDirectory {
+            if !staging.is_some_and(|root| root.join(relative).is_dir()) {
+                // Removed directories and directory-to-file transitions still
+                // require exclusive replace access, even if the contents match.
+                locks::inspect(path, false, retries)?;
+                return Ok(());
+            }
+            diagnostic(&format!(
+                "Keeping busy runtime directory in place: {}",
+                path.display()
+            ));
+            keep_branch(&mut stable, relative);
+        }
+        Ok(())
+    };
     for name in PAYLOAD_ROOTS.iter().copied().chain([INSTALL_MARKER]) {
-        verify_replaceable_tree(&destination.join(name))?;
+        verify_replaceable_tree(&destination.join(name), &mut inspect)?;
     }
     // NSIS writes these after the payload transaction. Do not defer a known
     // lock on them until the new application files have already been installed.
-    verify_replaceable_tree(&destination.join("uninstall.exe"))?;
+    verify_replaceable_tree(&destination.join("uninstall.exe"), &mut inspect)?;
     reject_link(&destination.join("licenses"))?;
-    verify_replaceable_tree(&destination.join("licenses/NSIS-COPYING"))?;
-    Ok(())
+    verify_replaceable_tree(&destination.join("licenses/NSIS-COPYING"), &mut inspect)?;
+    Ok(stable)
 }
 
 pub(crate) fn preflight(destination: &Path) -> Result<(), String> {
@@ -155,7 +191,7 @@ pub(crate) fn preflight(destination: &Path) -> Result<(), String> {
         "Preflight (stable directory): {}",
         destination.display()
     ));
-    check_destination(&destination)
+    check_destination(&destination, None, &mut locks::RetryBudget::new()).map(|_| ())
 }
 
 fn cleanup(path: &Path) {
@@ -167,8 +203,12 @@ fn cleanup(path: &Path) {
     }
 }
 
-fn rename_checked(from: &Path, to: &Path) -> Result<(), String> {
-    fs::rename(from, to).map_err(|error| {
+fn rename_with_retry(
+    from: &Path,
+    to: &Path,
+    retries: &mut locks::RetryBudget,
+) -> Result<(), String> {
+    retries.run(|| fs::rename(from, to)).map_err(|error| {
         format!(
             "Не удалось переместить компонент {} в {}: {error}",
             from.display(),
@@ -177,34 +217,99 @@ fn rename_checked(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
+fn keep_branch(stable: &mut StableDirs, relative: &Path) {
+    for parent in relative
+        .ancestors()
+        .take_while(|p| !p.as_os_str().is_empty())
+    {
+        stable.insert(parent.to_owned());
+    }
+}
+
+// Split only the branches that lead to an occupied directory. All other
+// subtrees are still moved as a unit. Plan old and new names independently
+// to cover files added or retired in this version, including empty folders.
+fn components(root: &Path, stable: &StableDirs) -> Result<Vec<PathBuf>, String> {
+    let mut pending: Vec<PathBuf> = PAYLOAD_ROOTS
+        .iter()
+        .copied()
+        .chain([INSTALL_MARKER])
+        .map(PathBuf::from)
+        .rev()
+        .collect();
+    let mut parts = Vec::new();
+    let mut kept = 0;
+    while let Some(relative) = pending.pop() {
+        let path = root.join(&relative);
+        reject_link(&path)?;
+        if !stable.contains(&relative) {
+            parts.push(relative);
+            continue;
+        }
+        kept += 1;
+        let entries = fs::read_dir(&path)
+            .map_err(|e| format!("Не удалось прочитать {}: {e}", path.display()))?;
+        for entry in entries {
+            let name = entry
+                .map_err(|e| format!("Не удалось прочитать {}: {e}", path.display()))?
+                .file_name();
+            pending.push(relative.join(name));
+        }
+    }
+    if kept != stable.len() {
+        return Err(
+            "Состав папок программы изменился во время проверки. Повторите установку.".to_string(),
+        );
+    }
+    Ok(parts)
+}
+
 fn replace_roots(
     staging: &Path,
     destination: &Path,
     backup: &Path,
+    stable: &StableDirs,
     rename: &mut impl FnMut(&Path, &Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    let roots: Vec<&str> = PAYLOAD_ROOTS
-        .iter()
-        .copied()
-        .chain([INSTALL_MARKER])
-        .collect();
     let mut backed_up = Vec::new();
     let mut installed = Vec::new();
     let operation: Result<(), String> = (|| {
+        let previous = components(destination, stable)?;
+        let incoming = components(staging, stable)?;
+        for dir in stable {
+            fs::create_dir(backup.join(dir)).map_err(|error| {
+                format!(
+                    "Не удалось создать резервную папку {}: {error}",
+                    backup.join(dir).display()
+                )
+            })?;
+        }
         // Remove the old entry point first; never expose a new executable with
         // an old runtime. On rollback the old executable is restored last.
-        for name in &roots {
-            let from = destination.join(name);
+        for name in previous {
+            let from = destination.join(&name);
             if from
                 .try_exists()
                 .map_err(|error| format!("Не удалось проверить {}: {error}", from.display()))?
             {
-                rename(&from, &backup.join(name))?;
-                backed_up.push(*name);
+                rename(&from, &backup.join(&name))?;
+                backed_up.push(name);
             }
         }
-        for name in roots.iter().skip(1).copied().chain([roots[0]]) {
-            rename(&staging.join(name), &destination.join(name))?;
+        let mut incoming = incoming.into_iter();
+        let entry_point = incoming.next().expect("fixed entry point");
+        for name in incoming.chain([entry_point]) {
+            if destination
+                .join(&name)
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            {
+                return Err(format!(
+                    "Во время обновления появился файл {}. Он не был заменён.",
+                    destination.join(&name).display()
+                ));
+            }
+            rename(&staging.join(&name), &destination.join(&name))?;
             installed.push(name);
         }
         Ok(())
@@ -217,7 +322,7 @@ fn replace_roots(
             }
         }
         for name in backed_up.iter().rev() {
-            if *name == PAYLOAD_ROOTS[0] && !rollback_errors.is_empty() {
+            if name == Path::new(PAYLOAD_ROOTS[0]) && !rollback_errors.is_empty() {
                 rollback_errors.push(format!("Исполняемый файл оставлен в {}: восстановление остальных компонентов не завершено", backup.join(name).display()));
                 continue;
             }
@@ -257,7 +362,8 @@ pub(crate) fn install(archive: &Path, destination: &Path) -> Result<(), String> 
         "Preflight before extraction: {}",
         destination.display()
     ));
-    check_destination(&destination)?;
+    let mut retries = locks::RetryBudget::new();
+    check_destination(&destination, None, &mut retries)?;
     let suffix = Uuid::new_v4();
     let parent = destination.parent().unwrap();
     let staging = parent.join(format!(".sbk-tools-fast-installing-{suffix}"));
@@ -279,11 +385,8 @@ pub(crate) fn install(archive: &Path, destination: &Path) -> Result<(), String> 
             fs::write(staging.join(INSTALL_MARKER), b"SBK Tools Fast\n")
                 .map_err(|error| format!("Не удалось записать маркер установки: {error}"))
         })
-        .and_then(|()| check_destination(&destination));
-    if let Err(error) = prepared {
-        cleanup(&staging);
-        return Err(error);
-    }
+        .and_then(|()| check_destination(&destination, Some(&staging), &mut retries));
+    let stable = prepared.inspect_err(|_| cleanup(&staging))?;
     fs::create_dir_all(&destination).map_err(|error| {
         format!(
             "Не удалось открыть папку установки {}: {error}",
@@ -323,7 +426,9 @@ pub(crate) fn install(archive: &Path, destination: &Path) -> Result<(), String> 
             )
         })?;
     drop(marker);
-    replace_roots(&staging, &destination, &backup, &mut rename_checked)?;
+    replace_roots(&staging, &destination, &backup, &stable, &mut |from, to| {
+        rename_with_retry(from, to, &mut retries)
+    })?;
     // Keep all recovery files if even completion bookkeeping fails.
     fs::remove_file(&pending).map_err(|error| format!("Новые файлы программы установлены, но завершение обновления не подтверждено: {error}. Сохранены {} и {}. Не удаляйте их.", backup.display(), pending.display()))?;
     cleanup(&staging);
@@ -338,6 +443,10 @@ pub(crate) fn install(archive: &Path, destination: &Path) -> Result<(), String> 
 mod tests {
     use super::*;
     use std::io;
+
+    fn rename_checked(from: &Path, to: &Path) -> Result<(), String> {
+        rename_with_retry(from, to, &mut locks::RetryBudget::new())
+    }
 
     fn fixture() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("sbk-update-unit-{}", Uuid::new_v4()));
@@ -361,7 +470,14 @@ mod tests {
     #[test]
     fn stable_root_keeps_user_data_and_installer_while_replacing_only_program_files() {
         let (root, destination, staging, backup) = fixture();
-        replace_roots(&staging, &destination, &backup, &mut rename_checked).unwrap();
+        replace_roots(
+            &staging,
+            &destination,
+            &backup,
+            &StableDirs::new(),
+            &mut rename_checked,
+        )
+        .unwrap();
         for name in PAYLOAD_ROOTS {
             assert_eq!(fs::read(destination.join(name)).unwrap(), b"new");
         }
@@ -391,7 +507,16 @@ mod tests {
                     rename_checked(from, to)
                 }
             };
-            assert!(replace_roots(&staging, &destination, &backup, &mut rename).is_err());
+            assert!(
+                replace_roots(
+                    &staging,
+                    &destination,
+                    &backup,
+                    &StableDirs::new(),
+                    &mut rename
+                )
+                .is_err()
+            );
             for name in PAYLOAD_ROOTS.iter().copied().chain([INSTALL_MARKER]) {
                 assert_eq!(
                     fs::read(destination.join(name)).unwrap(),
@@ -423,15 +548,21 @@ mod tests {
             }
         };
         assert!(
-            replace_roots(&staging, &destination, &backup, &mut rename)
-                .unwrap_err()
-                .contains("возврат")
+            replace_roots(
+                &staging,
+                &destination,
+                &backup,
+                &StableDirs::new(),
+                &mut rename
+            )
+            .unwrap_err()
+            .contains("возврат")
         );
         assert!(backup.join("SBK-Tools-Fast.exe").exists());
         assert!(staging.join("SBK-Tools-Fast.exe").exists());
         assert!(destination.join(PENDING_MARKER).exists());
         assert!(
-            check_destination(&destination)
+            check_destination(&destination, None, &mut locks::RetryBudget::new())
                 .unwrap_err()
                 .contains("Предыдущее обновление")
         );
@@ -455,7 +586,14 @@ mod tests {
                 rename_checked(from, to)
             }
         };
-        let error = replace_roots(&staging, &destination, &backup, &mut rename).unwrap_err();
+        let error = replace_roots(
+            &staging,
+            &destination,
+            &backup,
+            &StableDirs::new(),
+            &mut rename,
+        )
+        .unwrap_err();
         assert!(error.contains("возврат"));
         assert!(!destination.join("SBK-Tools-Fast.exe").exists());
         assert_eq!(fs::read(backup.join("SBK-Tools-Fast.exe")).unwrap(), b"old");
