@@ -13,6 +13,7 @@ import re
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from docx import Document
@@ -52,12 +53,35 @@ def run_smoke(worker: Path, runtime: Path, directory: Path) -> dict:
     def run(operation: str, config: dict, label: str, expect_success: bool = True, *, standby: bool = False) -> tuple[dict, list[dict]]:
         config_path = directory / f"{label}.json"
         config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
-        started = time.perf_counter()
-        arguments = ["--standby"] if standby else ["--config", str(config_path)]
-        result = subprocess.run([str(worker.resolve()), operation, *arguments],
-                                input=str(config_path) if standby else None,
-                                env=environment, capture_output=True, text=True, encoding="utf-8", timeout=300)
-        elapsed = time.perf_counter() - started
+        command = [str(worker.resolve()), operation]
+        if standby:
+            # Windows cannot select() on anonymous pipes. Wait for the worker's
+            # actual ready event, then time only the wait after file selection.
+            with ThreadPoolExecutor(max_workers=1) as pool, tempfile.TemporaryFile() as errors:
+                started = time.perf_counter()
+                with subprocess.Popen([*command, "--standby"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=errors, env=environment) as process:
+                    try:
+                        ready = pool.submit(process.stdout.readline).result(timeout=120)
+                        if not ready:
+                            errors.seek(0)
+                            raise RuntimeError(f"{label}: no ready event: {errors.read()[-1500:]!r}")
+                        assert json.loads(ready) == {"type": "previewReady", "protocolVersion": 2}
+                        selected = time.perf_counter()
+                        output, _ = process.communicate(str(config_path).encode("utf-8"), timeout=300)
+                        finished = time.perf_counter()
+                    except BaseException:
+                        process.kill()
+                        raise
+                    errors.seek(0)
+                    result = subprocess.CompletedProcess(process.args, process.returncode,
+                                                         (ready + output).decode("utf-8"), errors.read().decode("utf-8", "replace"))
+        else:
+            started = selected = time.perf_counter()
+            result = subprocess.run([*command, "--config", str(config_path)], env=environment,
+                                    capture_output=True, text=True, encoding="utf-8", timeout=300)
+            finished = time.perf_counter()
+        elapsed = finished - started
         (directory / f"{label}.jsonl").write_text(result.stdout, encoding="utf-8")
         (directory / f"{label}.stderr.log").write_text(result.stderr, encoding="utf-8")
         events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
@@ -72,6 +96,9 @@ def run_smoke(worker: Path, runtime: Path, directory: Path) -> dict:
             assert result.returncode != 0 and events[-1].get("type") == "error", f"{label}: expected rejection"
         reports.append({"check": label, "operation": operation, "exitCode": result.returncode,
                         "elapsedSeconds": round(elapsed, 4)})
+        if standby:
+            reports[-1].update(warmupSeconds=round(selected - started, 4),
+                               afterSelectionSeconds=round(finished - selected, 4))
         return events[-1], events
 
     def verify_preview(page: dict, expected_path: Path, expected_index: int, count: int, fingerprint: str) -> list[Path]:
@@ -94,13 +121,28 @@ def run_smoke(worker: Path, runtime: Path, directory: Path) -> dict:
         base = {"protocolVersion": 2, "inputPath": str(source), "preset": "Офисный скан", "seed": 42,
                 "previewCacheDir": str(cache), "settings": {"dpi": 96, "jpeg_quality": 40}}
         first_path = directory / f"{kind}-first.png"
-        first, _ = run("preview", {**base, "pageIndex": 0, "outputPath": str(first_path)}, f"{kind}-first",
-                       standby=kind == "pdf")
+        first, _ = run("preview", {**base, "pageIndex": 0, "outputPath": str(first_path)}, f"{kind}-first")
         count = first["pageCount"]
         assert count >= 3, f"{kind}: fixture has too few pages"
         fingerprint = first["sourceFingerprint"]
         assert re.fullmatch(r"[0-9a-f]{64}", fingerprint)
         owned = verify_preview(first, first_path, 0, count, fingerprint)
+        if kind == "pdf":
+            # Use a fresh process AND an empty raster cache each time. The
+            # second regular launch controls for platform file-system caches.
+            times = {"firstSeconds": reports[-1]["elapsedSeconds"]}
+            for label in ("pdf-repeat", "pdf-standby"):
+                path = directory / f"{label}.png"
+                trial = {**base, "pageIndex": 0, "outputPath": str(path),
+                         "previewCacheDir": str(directory / f"cache-{label}")}
+                page, _ = run("preview", trial, label, standby=label == "pdf-standby")
+                copies = verify_preview(page, path, 0, count, fingerprint)
+                for copy, reference in zip(copies, owned, strict=True):
+                    assert sha256(copy) == sha256(reference), f"{label}: first page changed"
+                    copy.unlink()
+            times.update(repeatSeconds=reports[-2]["elapsedSeconds"], warmupSeconds=reports[-1]["warmupSeconds"],
+                         afterSelectionSeconds=reports[-1]["afterSelectionSeconds"])
+            print("SCANNER_FIRST_PAGE " + json.dumps(times), flush=True)
         indices = [count - 1, 0, 1]
         paths = [directory / f"{kind}-prepared-{index}.png" for index in indices]
         config = {**base, "pageIndices": indices, "outputPaths": [str(path) for path in paths]}
@@ -179,7 +221,7 @@ def run_smoke(worker: Path, runtime: Path, directory: Path) -> dict:
 
     assert all(sha256(path) == digest for path, digest in originals.items()), "Repository fixture changed"
     return {"status": "passed", "worker": str(worker.resolve()), "runtime": str(runtime.resolve()),
-            "outputDirectory": str(directory), "checks": reports,
+            "outputDirectory": str(directory), "checks": reports, "firstPdfPage": times,
             "scope": "Real scanner executable CLI; not a Windows GUI test or Rust cancellation test."}
 
 

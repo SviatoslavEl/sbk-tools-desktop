@@ -220,9 +220,9 @@ jobs:
           WORKER="$APP/Contents/MacOS/sbk-scanner-worker"
           RUNTIME="$APP/Contents/Resources/scanner-runtime"
           python scripts/verify_runtime_manifest.py --root "$RUNTIME" --worker "$WORKER"
+          python scripts/smoke_preview_preparation.py --worker "$WORKER" --runtime "$RUNTIME" --output-dir scanner-worker/tests/output/preview-preparation-final-app
           SCANDOCUMENT_RESOURCE_ROOT="$RUNTIME" "$WORKER" preview --config scanner-worker/tests/fixtures/preview-docx.json
           SCANDOCUMENT_RESOURCE_ROOT="$RUNTIME" "$WORKER" process --config scanner-worker/tests/fixtures/process-docx.json
-          python scripts/smoke_preview_preparation.py --worker "$WORKER" --runtime "$RUNTIME" --output-dir scanner-worker/tests/output/preview-preparation-final-app
           python scripts/smoke_proposals.py --worker "$WORKER" --runtime "$RUNTIME" --output-dir scanner-worker/tests/output/proposals-final-app
           python scripts/smoke_intelligence_extraction.py --worker "$WORKER" --runtime "$RUNTIME" --report scanner-worker/tests/output/intelligence-extraction-final-app/report.json
           python scripts/verify_runtime_manifest.py --root "$RUNTIME" --worker "$WORKER"
@@ -562,6 +562,8 @@ jobs:
           $env:SCANDOCUMENT_RESOURCE_ROOT = $runtime
           $env:HTTP_PROXY = 'http://127.0.0.1:9'
           $env:HTTPS_PROXY = 'http://127.0.0.1:9'
+          python scripts/smoke_preview_preparation.py --worker $worker.FullName --runtime $runtime --output-dir scanner-worker/tests/output/preview-preparation-installed
+          if ($LASTEXITCODE -ne 0) { throw 'Installed page preparation or changed-source guard failed offline' }
           & $worker.FullName preview --config scanner-worker/tests/fixtures/preview.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed PDF processing failed offline' }
           & $worker.FullName process --config scanner-worker/tests/fixtures/process-docx.json | Out-Host
@@ -570,8 +572,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Installed OCR processing failed offline' }
           & $worker.FullName process --config scanner-worker/tests/fixtures/process-facsimile.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed facsimile processing failed offline' }
-          python scripts/smoke_preview_preparation.py --worker $worker.FullName --runtime $runtime --output-dir scanner-worker/tests/output/preview-preparation-installed
-          if ($LASTEXITCODE -ne 0) { throw 'Installed page preparation or changed-source guard failed offline' }
           python scripts/smoke_proposals.py --worker $worker.FullName --runtime $runtime --output-dir scanner-worker/tests/output/proposals-installed
           if ($LASTEXITCODE -ne 0) { throw 'Installed proposal DOCX/PDF/preview/ZIP or privacy check failed offline' }
           python scripts/smoke_intelligence_extraction.py --worker $worker.FullName --runtime $runtime --report scanner-worker/tests/output/intelligence-extraction-installed/report.json
