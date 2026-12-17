@@ -1,0 +1,50 @@
+/* Only the three main directories use explicit column tracks. */
+.registry-module .registry-compact-table[data-pin-identifier] { table-layout: fixed; }
+.registry-module > .table-surface > .table-scroll > .registry-compact-table[data-pin-identifier] > :is(thead, tbody) > tr > :is(th, td) {
+  min-width: 0;
+  width: auto;
+  max-width: none;
+  padding-inline: 8px;
+  overflow-wrap: anywhere;
+}
+.registry-module .registry-compact-table[data-pin-identifier] > thead > tr > th {
+  z-index: 4;
+}
+.registry-module > .table-surface > .table-scroll > .registry-compact-table[data-pin-identifier] > thead > tr > th:has(.registry-column-grip) {
+  padding-right: 16px;
+}
+.registry-module .registry-compact-table[data-pin-identifier] > :is(thead, tbody) > tr > .selection-cell { text-align: center; }
+.registry-module .registry-compact-table[data-pin-identifier] > thead > tr > .selection-cell { z-index: 5; }
+.registry-module .registry-compact-table[data-pin-identifier="true"] > :is(thead, tbody) > tr > :nth-child(2) { left: 36px; }
+.registry-module .registry-compact-table[data-pin-identifier="false"] > :is(thead, tbody) > tr > :nth-child(2) { left: auto; }
+.registry-module .registry-compact-table[data-pin-identifier="true"] > thead > tr > :nth-child(2) { z-index: 5; }
+.registry-module .registry-compact-table[data-pin-identifier] > thead > tr > .registry-row-actions { z-index: 6; text-align: center; }
+.registry-module .registry-compact-table[data-pin-actions="false"] > :is(thead, tbody) > tr > .registry-row-actions { right: auto; }
+.registry-module .registry-compact-table[data-pin-identifier] .row-actions { flex-wrap: nowrap; gap: 5px; justify-content: center; align-items: center; }
+.registry-module .registry-compact-table[data-pin-identifier] .row-actions .small {
+  min-height: 28px;
+  white-space: nowrap;
+  padding: 4px 6px;
+}
+.registry-module .registry-compact-table[data-pin-identifier] .row-actions .icon-button { min-height: 28px; height: 28px; width: 26px; }
+.registry-module .registry-compact-table[data-pin-identifier] .sortable-header { gap: 3px; }
+.registry-module .registry-compact-table[data-pin-identifier] .sortable-header > span:first-child,
+.registry-module .registry-compact-table[data-pin-identifier] .status {
+  min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+}
+.registry-module .registry-compact-table[data-pin-identifier] :is(.registry-cell-text, .registry-cell-disclosure) { max-width: none; }
+.registry-module .registry-compact-table[data-pin-identifier] .registry-money { white-space: normal; overflow-wrap: anywhere; }
+.registry-module .registry-compact-table[data-pin-identifier] .status + small { display: block; margin-top: 3px; }
+.registry-column-grip {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 12px;
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+}
+.registry-column-grip::after { content: ""; height: 55%; width: 2px; border-radius: 2px; background: var(--line-strong); }
+.registry-column-grip:is(:focus-visible, :active, :hover)::after { background: var(--primary); height: 100%; width: 3px; }
+.registry-reset-widths { font-size: 12px; }

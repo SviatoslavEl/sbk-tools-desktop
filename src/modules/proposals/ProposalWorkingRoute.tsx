@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, useNetworkAccess } from '../../lib/networkDiagnostics';
+import { ToolIcon } from '../../components/ToolIcon';
 import { chooseSavePath } from '../../lib/files';
 import { getWorkspaceInfo } from '../../lib/storage';
 import { useWorkspaceAccess } from '../../lib/workspaceAccess';
@@ -123,18 +124,25 @@ export function ProposalWorkingLibrary({ active = true }: { active?: boolean }) 
     try { const value = await readWorkingStorage(io, owner, item.id, item.storageToken, controller.signal, valid); if (valid()) setSelection(value); }
     catch (error) { if (valid()) setFailure(reason(error)); } finally { if (pending.current === controller) { pending.current = null; if (alive.current) setBusy(false); } }
   }
-  return <section className="surface" aria-label="Сохранённые рабочие КП" data-workspace-viewer-allowed data-workspace-managed-disabled="true" hidden={!active}>
-    <div className="inline-heading"><h3>Рабочие КП по семи разделам</h3><button type="button" disabled={busy || Boolean(seed) || network.phase !== 'connected'} onClick={() => void load()}>Открыть список рабочих КП</button></div>
-    <p className="help-text">Сохранённые документы из полного прохода ИИ. Восстановительная копия показывается отдельно и не подменяет сохранённый текст.</p>
+  return <section className="surface working-library" aria-label="Сохранённые рабочие КП" data-workspace-viewer-allowed data-workspace-managed-disabled="true" hidden={!active}>
+    <div className="working-library-heading">
+      <div>
+        <h3>Рабочие КП по семи разделам</h3>
+        <p>Здесь собраны КП, подготовленные с ИИ. Сохранённые версии и копии для восстановления доступны отдельно.</p>
+      </div>
+      <button className="secondary working-library-open" type="button" disabled={busy || Boolean(seed) || network.phase !== 'connected'} onClick={() => void load()}>
+        <ToolIcon name="folder" />{items ? 'Обновить список' : 'Открыть список рабочих КП'}
+      </button>
+    </div>
     {busy && <p role="status">Загружаем рабочие КП…</p>}{failure && <p className="notice error" role="alert">{failure}</p>}
-    {items && <><ul className="working-proposal-list">{items.map(item => <li key={item.id}><span>{item.title || 'Без названия'}<small>{item.recordSaved ? 'Сохранённый документ' : 'Только восстановительная копия'}{item.autosaveAvailable ? ' · есть восстановительная копия' : ''}</small></span><button type="button" disabled={busy || Boolean(seed)} onClick={() => void select(item)}>Выбрать</button></li>)}</ul>{items.length === 0 && <p>Рабочих КП пока нет.</p>}{cursor && <button type="button" disabled={busy || Boolean(seed)} onClick={() => void load(true)}>Следующие 50</button>}</>}
+    {items && <><ul className="working-proposal-list">{items.map(item => <li key={item.id}><span>{item.title || 'Без названия'}<small>{item.recordSaved ? 'Сохранённый документ' : 'Только восстановительная копия'}{item.autosaveAvailable ? ' · есть восстановительная копия' : ''}</small></span><button className="secondary" type="button" disabled={busy || Boolean(seed)} onClick={() => void select(item)}>Выбрать</button></li>)}</ul>{items.length === 0 && <p>Рабочих КП пока нет.</p>}{cursor && <button className="secondary" type="button" disabled={busy || Boolean(seed)} onClick={() => void load(true)}>Следующие 50</button>}</>}
     {selection && !seed && owner && <div className="notice"><h4>Выберите версию для открытия</h4>
-      {selection.saved && <button type="button" onClick={() => {
+      {selection.saved && <button className="secondary" type="button" onClick={() => {
         if (!current.current.active || chosen.current.selection !== selection || chosen.current.owner !== owner || chosen.current.seed || current.current.phase !== 'connected') return;
         setSeedRoot(owner.root); setSeed({ document: selection.saved!.document, storageToken: selection.saved!.summary.storageToken, sessionKey: crypto.randomUUID(),
           recovery: selection.recovery ? 'protected' : selection.consumedRecovery ?? undefined });
       }}>Открыть сохранённый документ</button>}
-      {selection.recovery && <><p>Восстановительная копия может содержать более ранние или несохранённые правки. Она откроется отдельным новым КП, не перезаписывая исходный документ.</p><button type="button" onClick={() => {
+      {selection.recovery && <><p>Восстановительная копия может содержать более ранние или несохранённые правки. Она откроется отдельным новым КП, не перезаписывая исходный документ.</p><button className="secondary" type="button" onClick={() => {
         if (!current.current.active || chosen.current.selection !== selection || chosen.current.owner !== owner || chosen.current.seed || current.current.phase !== 'connected') return;
         const document = parseWorkingProposalDocument({ ...selection.recovery!.document, id: crypto.randomUUID(), revision: 0 });
         setSeedRoot(owner.root); setSeed({ document, storageToken: null, sessionKey: crypto.randomUUID() });

@@ -23,6 +23,8 @@ import { chooseOpenPath } from "../../lib/files";
 import {
   affiliationTypes,
   buildCompanyDirectoryMigration,
+  companyAttachmentsChanged,
+  companyDocumentFields,
   companyUsedAsPerformer,
   companyRelationshipLabel,
   companyInnFormatHint,
@@ -43,8 +45,8 @@ import {
 } from "./companies";
 import type { ContractData } from "./types";
 import { CompanyReadCard } from "./RegistryReadCard";
+import { CompanyDocumentsEditor } from "./CompanyDocumentsEditor";
 
-const directoryDraftKey = "company-directory-v1";
 export const companyDirectoryRefreshEvent = "sbk-workspace-refresh";
 
 export function subscribeCompanyDirectoryRefresh(
@@ -95,18 +97,27 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
       company: CompanyCard,
       previous?: CompanyCard,
       _records: StoredRecord<ContractData>[] = [],
+      options: { attachmentSessionId?: string; restoring?: boolean } = {},
     ) => {
       const fresh = await prepareMutation();
       const records = fresh.records;
-      const currentPrevious = fresh.directory.companies.find((item) => item.id === company.id) || previous;
+      const currentPrevious = fresh.directory.companies.find((item) => item.id === company.id);
+      if (previous && !currentPrevious) throw new Error("Компания больше не найдена. Обновите справочник.");
+      if (previous && currentPrevious && companyAttachmentsChanged(previous, currentPrevious))
+        throw new Error("Список документов компании изменился в другом сеансе. Откройте карточку заново и проверьте документы и доверенности перед сохранением.");
       const now = new Date().toISOString();
-      const normalized = {
+      // Older history snapshots can lack signers or scope. Upgrade only the
+      // candidate, then validate against fresh identities before any merge.
+      const [normalized] = normalizeCompanyDirectory({ schemaVersion: 3, companies: [{
         ...company,
         name: (company.name || "").trim(),
         shortName: (company.shortName || "").trim(),
-        source: "manual" as const,
+        source: "manual",
         updatedAt: now,
-      };
+      }] }).companies;
+      if (!normalized) throw new Error("Укажите полное название компании.");
+      const errors = validateCompany({ ...normalized, inn: company.inn || "" }, fresh.directory.companies);
+      if (errors.length) throw new Error(errors.join(" "));
       if (
         normalized.scope === "external" &&
         (companyUsedAsPerformer(normalized, records, fresh.directory.companies) ||
@@ -115,13 +126,13 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
         throw new Error(
           "Компания используется как юрлицо-исполнитель и должна оставаться во внутренней группе.",
         );
-      const next = normalizeCompanyDirectory({
+      const next: CompanyDirectoryData = {
         schemaVersion: 3,
         companies: [
           normalized,
           ...fresh.directory.companies.filter((item) => item.id !== normalized.id),
         ],
-      });
+      };
       const mutations = currentPrevious
         ? records
             .map((record) => ({
@@ -141,7 +152,10 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
             }))
         : [];
       const updates = new Map([...fresh.updates, ...mutations].map((update) => [update.id, update]));
-      await updateContractsAndCompanyDirectoryAtomic([...updates.values()], next);
+      await updateContractsAndCompanyDirectoryAtomic([...updates.values()], next, {
+        attachmentSessionId: options.attachmentSessionId,
+        restoreCompanyId: options.restoring ? normalized.id : undefined,
+      });
       return { company: normalized, updatedContracts: mutations.length };
     },
     [prepareMutation],
@@ -355,7 +369,7 @@ export function CompanyDirectoryDialog({
   readOnly?: boolean;
   accessMessage?: string;
   onClose: () => void;
-  onSave: (company: CompanyCard, previous?: CompanyCard) => Promise<void>;
+  onSave: (company: CompanyCard, previous?: CompanyCard, attachmentSessionId?: string) => Promise<void>;
 }) {
   const [filter, setFilter] = useState<"all" | "internal" | "external">("all");
   const [search, setSearch] = useState("");
@@ -365,7 +379,7 @@ export function CompanyDirectoryDialog({
       companies
         .filter((company) => {
           if (filter !== "all" && company.scope !== filter) return false;
-          return [company.name, company.shortName, company.inn, company.ogrn, ...company.authorizedSigners.flatMap((person) => [person.fullName, person.position, person.powerOfAttorneyNumber])]
+          return [company.name, company.shortName, company.inn, company.ogrn, ...companyDocumentFields(company), ...company.authorizedSigners.flatMap((person) => [person.fullName, person.position, person.powerOfAttorneyNumber])]
             .join(" ")
             .toLocaleLowerCase("ru")
             .includes(search.toLocaleLowerCase("ru"));
@@ -542,9 +556,9 @@ export function CompanyDirectoryDialog({
             company={editing}
             companies={companies}
             onClose={() => setEditing(null)}
-            onSave={async (company) => {
-              const previous = companies.find((item) => item.id === company.id);
-              await onSave(company, previous);
+            onSave={async (company, attachmentSessionId) => {
+              const previous = companies.some((item) => item.id === company.id) ? editing : undefined;
+              await onSave(company, previous, attachmentSessionId);
               setEditing(null);
             }}
           />,
@@ -566,7 +580,7 @@ export function CompanyEditor({
   company: CompanyCard;
   companies: CompanyCard[];
   onClose: () => void;
-  onSave: (company: CompanyCard) => Promise<void>;
+  onSave: (company: CompanyCard, attachmentSessionId?: string) => Promise<void>;
   readOnly?: boolean;
   unsavedSeed?: boolean;
 }) {
@@ -578,21 +592,26 @@ export function CompanyEditor({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const saveInFlight = useRef(false);
+  const [attachmentSessionId] = useState(() => crypto.randomUUID());
+  const [uploading, setUploading] = useState(false);
+  const staging = useRef({ active: true, busy: false, used: false });
   const innHintId = useId();
   const innValidation = validateCompanyInn(item, companies);
   const innMessage = innValidation.error || innValidation.warning;
-  useEffect(
-    () => () => {
-      void discardStagedAttachments("contract-experience", directoryDraftKey);
-    },
-    [],
-  );
-  const { requestClose: confirmClose, confirmation: discardConfirmation } = useUnsavedChanges(!saving && JSON.stringify(item) !== savedSnapshot, () => { if (!saveInFlight.current) onClose(); });
-  const requestClose = () => { if (!saveInFlight.current) confirmClose(); };
+  useEffect(() => {
+    const session = staging.current;
+    session.active = true;
+    return () => {
+      session.active = false;
+      if (session.used && !session.busy) void discardStagedAttachments("contract-experience", attachmentSessionId).catch(() => {});
+    };
+  }, [attachmentSessionId]);
+  const { requestClose: confirmClose, confirmation: discardConfirmation } = useUnsavedChanges(!saving && !uploading && JSON.stringify(item) !== savedSnapshot, () => { if (!saveInFlight.current && !staging.current.busy) onClose(); });
+  const requestClose = () => { if (!saveInFlight.current && !staging.current.busy) confirmClose(); };
   const update = <K extends keyof CompanyCard>(key: K, value: CompanyCard[K]) =>
     setItem((current) => ({ ...current, [key]: value }));
   const submit = async () => {
-    if (saveInFlight.current || readOnly) return;
+    if (saveInFlight.current || staging.current.busy || readOnly) return;
     const errors = validateCompany(item, companies);
     if (errors.length) {
       setError(errors.join(" "));
@@ -601,7 +620,7 @@ export function CompanyEditor({
     }
     try {
       saveInFlight.current = true; setSaving(true); setError("");
-      await onSave(item);
+      await onSave(item, staging.current.used ? attachmentSessionId : undefined);
       setSavedSnapshot(JSON.stringify(item));
     } catch (reason) {
       setError(`Карточка не сохранена. Введённые данные остались в форме. Проверьте рабочую папку и повторите сохранение. ${String(reason)}`);
@@ -609,17 +628,33 @@ export function CompanyEditor({
   };
   const updateAuthorizedSigner = (id: string, patch: Partial<CompanyCard["authorizedSigners"][number]>) =>
     update("authorizedSigners", item.authorizedSigners.map((person) => person.id === id ? { ...person, ...patch } : person));
-  const uploadPowerOfAttorney = async (id: string) => {
-    const path = await chooseOpenPath("Выберите доверенность", ["pdf", "doc", "docx", "png", "jpg", "jpeg"]);
-    if (!path) return;
+  const upload = async (task: (copy: (path: string) => ReturnType<typeof copyAttachment>) => Promise<void>) => {
+    const session = staging.current;
+    if (readOnly || session.busy || saveInFlight.current) return;
+    session.busy = true;
+    setUploading(true);
     try {
-      const attachment = await copyAttachment(path, "contract-experience", directoryDraftKey);
-      updateAuthorizedSigner(id, { document: attachment });
+      await task(async (path) => {
+        if (!session.active) throw new Error("Карточка закрыта.");
+        session.used = true;
+        return copyAttachment(path, "contract-experience", attachmentSessionId);
+      });
+    } finally {
+      session.busy = false;
+      if (session.active) setUploading(false);
+      else if (session.used) void discardStagedAttachments("contract-experience", attachmentSessionId).catch(() => {});
+    }
+  };
+  const uploadPowerOfAttorney = (id: string) => upload(async (copy) => {
+    try {
+      const path = await chooseOpenPath("Выберите доверенность", ["pdf", "doc", "docx", "png", "jpg", "jpeg"]);
+      if (!path) return;
+      updateAuthorizedSigner(id, { document: await copy(path) });
       setError("");
     } catch (reason) {
       setError(`Не удалось прикрепить доверенность: ${String(reason)}`);
     }
-  };
+  });
   const openPowerOfAttorney = async (relativePath: string) => {
     try {
       const workspace = await getWorkspaceInfo();
@@ -642,13 +677,13 @@ export function CompanyEditor({
       <header>
         <div>
           <h2>{item.name || "Новая компания"}</h2>
-          <p>Реквизиты, лица принимающие решения и аффилированность</p>
+          <p>Реквизиты, документы, контакты и связи</p>
         </div>
-        <button className="icon-button" type="button" aria-label="Закрыть карточку компании" title="Закрыть" onClick={requestClose}>
+        <button className="icon-button" type="button" aria-label="Закрыть карточку компании" title="Закрыть" disabled={saving || uploading} onClick={requestClose}>
           ×
         </button>
       </header>
-      <fieldset className="drawer-body company-editor-fieldset" disabled={readOnly || saving}>
+      <fieldset className="drawer-body company-editor-fieldset" disabled={readOnly || saving || uploading}>
         {error && <div className="notice error" role="alert">{error}</div>}
         {readOnly && <p className="notice warning" role="status">Редактирование недоступно. Введённые данные остались в открытой форме.</p>}
         <p className="registry-save-status" role="status">{saving ? "Сохраняем компанию…" : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений"}</p>
@@ -713,6 +748,8 @@ export function CompanyEditor({
             />
           </label>
         </div>
+        <CompanyDocumentsEditor documents={item.documents ?? []} onChange={(documents) => update("documents", documents)}
+          upload={upload} readOnly={readOnly} revealKey={revealInvalidBlocks} />
         {item.scope === "internal" && <>
           <div className="inline-heading">
             <div>
@@ -742,7 +779,7 @@ export function CompanyEditor({
             <div className="document-file">
               <span>{person.document.fileName ? `▧ ${person.document.fileName}${person.document.sizeBytes ? ` · ${(person.document.sizeBytes / 1024 / 1024).toFixed(1)} МБ` : ""}` : "Доверенность не прикреплена"}</span>
               <div className="button-row">
-                {person.document.relativePath && <button className="secondary small" type="button" onClick={() => void openPowerOfAttorney(person.document.relativePath!)}>Открыть</button>}
+                {person.document.relativePath?.startsWith("attachment-staging/") ? <small>Открытие после сохранения</small> : person.document.relativePath && <button className="secondary small" type="button" onClick={() => void openPowerOfAttorney(person.document.relativePath!)}>Открыть</button>}
                 <button className="secondary small" type="button" onClick={() => void uploadPowerOfAttorney(person.id)}>{person.document.fileName ? "Заменить доверенность" : "Загрузить доверенность"}</button>
                 <button className="secondary small danger" type="button" onClick={() => update("authorizedSigners", item.authorizedSigners.filter((entry) => entry.id !== person.id))}>Удалить подписанта</button>
               </div>
@@ -957,11 +994,11 @@ export function CompanyEditor({
         </label>
       </fieldset>
       <footer>
-        <button className="secondary" type="button" onClick={requestClose}>
+        <button className="secondary" type="button" disabled={uploading || saving} onClick={requestClose}>
           Отмена
         </button>
-        <button className="primary" type="button" disabled={readOnly || saving} onClick={() => void submit()}>
-          {saving ? "Сохраняем…" : "Сохранить компанию"}
+        <button className="primary" type="button" disabled={readOnly || saving || uploading} onClick={() => void submit()}>
+          {uploading ? "Добавляем файлы…" : saving ? "Сохраняем…" : "Сохранить компанию"}
         </button>
       </footer>
     </aside>

@@ -431,11 +431,12 @@ export async function importContractsWithCompanyDirectoryAtomic<T, D>(
 export async function updateContractsAndCompanyDirectoryAtomic<T, D>(
   records: RecordMutation<T>[],
   directory: D,
+  options: { attachmentSessionId?: string; restoreCompanyId?: string } = {},
 ): Promise<number> {
   if (isTauri())
     return invokeMutation<number>(
       "update_contracts_and_company_directory_atomic",
-      { records, directory },
+      { records, directory, ...options },
     );
   const recordsKey = fallbackKey("contract-experience");
   const draftKey = "sbk-tools:draft:contract-experience:company-directory-v1";

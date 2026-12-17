@@ -489,13 +489,35 @@ def main() -> int:
     from scandocument.resources import cleanup_stale_onefile_dirs
 
     configure_protocol_encoding()
-    cleanup_stale_onefile_dirs()
-    SecureWorkspace.cleanup_stale()
     parser = argparse.ArgumentParser(prog="sbk-scanner-worker")
     parser.add_argument("command", choices=("preview", "preparePreview", "process", "merge", "convert", "extract", "inspectRebidWorkbook", "generateRebidWorkbooks", "checkSubmission", "captureSubmission", "anonymizePdf", "info", "proposal"))
     parser.add_argument("--config")
+    parser.add_argument("--standby", action="store_true")
     args = parser.parse_args()
     try:
+        if args.standby:
+            if args.command != "preview" or args.config is not None:
+                raise ValueError("Ожидание файла доступно только для предпросмотра.")
+            # Import expensive modules ahead of the first page. Wait for one
+            # job over the private pipe without scanning folders or journals.
+            from scandocument import filters, pdf_engine  # noqa: F401
+            emit({"type": "previewReady", "protocolVersion": 2})
+            stream = getattr(sys.stdin, "buffer", None)
+            if stream is None:  # A GUI launcher may not have inherited stdin.
+                return 1
+            try:
+                raw = stream.read(4097)
+            except (OSError, ValueError):
+                return 1
+            if not raw:  # Parent exited, expired or no longer needs us.
+                return 0
+            args.config = raw.decode("utf-8")
+            if len(raw) > 4096 or not Path(args.config).is_absolute():
+                raise ValueError("Некорректный путь к настройкам предпросмотра.")
+            # This is the retry boundary. No file may be opened before it.
+            emit({"type": "previewAccepted", "protocolVersion": 2})
+        cleanup_stale_onefile_dirs()
+        SecureWorkspace.cleanup_stale()
         if args.command == "info":
             emit({"type": "info", "version": __version__, "presets": list(PRESET_ALIASES)})
             return 0

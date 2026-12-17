@@ -8,6 +8,7 @@ import type { ContractData } from "./types";
 import type { CompanyCard } from "./companies";
 import { contractAmountText } from "./contractAmount";
 import "./registry.css";
+import "./companyDocuments.css";
 
 export function ReadFields({ fields }: { fields: Array<[string, unknown]> }) {
   return <dl className="registry-read-fields">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{typeof value === "boolean" ? value ? "Да" : "Нет" : Array.isArray(value) ? value.join(", ") || "—" : String(value ?? "") || "—"}</dd></div>)}</dl>;
@@ -55,6 +56,12 @@ export function ContractReadCard({ record, onClose }: { record: StoredRecord<Con
 export function CompanyReadCard({ company, companies, onClose }: { company: CompanyCard; companies: CompanyCard[]; onClose: () => void }) {
   return <RegistryReadCard title={company.name} module="contract-experience" record={{ id: `company:${company.id}`, title: company.name, payload: company, archived: company.archived, createdAt: company.createdAt, updatedAt: company.updatedAt }} onClose={onClose}>
     <ReadFields fields={[["Полное название", company.name], ["Краткое название", company.shortName], ["Раздел", company.scope === "internal" ? "Внутренние" : "Внешние"], ["Архивная карточка", company.archived], ["ИНН", company.inn], ["КПП", company.kpp], ["ОГРН", company.ogrn], ["Адрес", company.address], ["Контакты", company.contact], ["Примечания", company.notes]]} />
+    <h3>Документы компании ({company.documents?.length ?? 0})</h3>
+    {!company.documents?.length && <p>Документы не добавлены.</p>}
+    {company.documents?.map((doc) => <section key={doc.id} className="registry-read-document company-stored-document">
+      <ReadFields fields={[["Вид", doc.type], ["Название", doc.name], ["Номер", doc.number], ["Дата выдачи", doc.issuedAt.split("-").reverse().join(".")], ["Действует до", doc.expiresAt.split("-").reverse().join(".")], ["Примечание", doc.notes]]} />
+      <ReadAttachment {...doc} />
+    </section>)}
     <h3>Лица, принимающие решения</h3>{!company.decisionMakers.length && <p>Не указаны.</p>}{company.decisionMakers.map((person) => <ReadFields key={person.id} fields={[["ФИО", person.fullName], ["Должность", person.position], ["Отдел", person.department], ["Основной контакт", person.isPrimary], ["Телефон", person.phone], ["Email", person.email], ["Примечания", person.notes]]} />)}
     <h3>Подписанты по доверенности</h3>{!company.authorizedSigners.length && <p>Не указаны.</p>}{company.authorizedSigners.map((person) => <section className="registry-read-document" key={person.id}><ReadFields fields={[["ФИО", person.fullName], ["Должность", person.position], ["Номер доверенности", person.powerOfAttorneyNumber], ["Выдана", person.issuedAt], ["Действует до", person.expiresAt], ["Примечания", person.notes]]} /><ReadAttachment {...person.document} /></section>)}
     <h3>Связи</h3>{!company.affiliations.length && <p>Не указаны.</p>}{company.affiliations.map((relation) => <ReadFields key={relation.id} fields={[["Тип связи", relation.type], ["Компания", companies.find((entry) => entry.id === relation.targetCompanyId)?.name || "Карточка недоступна"], ["Комментарий", relation.note]]} />)}

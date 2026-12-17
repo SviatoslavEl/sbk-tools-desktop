@@ -35,3 +35,17 @@
 .contract-fact-compare section, .contract-fact-compare article { min-width: 0; }
 .contract-fact-compare pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; }
 @media (max-width: 1200px) { .contract-fact-compare { grid-template-columns: minmax(0, 1fr); } }
+
+.surface.working-library { padding: clamp(14px, 2vw, 22px); overflow-wrap: anywhere; }
+.working-library-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 20px; }
+.working-library-heading > div { flex: 1 1 300px; min-width: 0; }
+.working-library-heading h3 { margin: 0 0 5px; font-size: 15px; line-height: 1.35; }
+.working-library-heading p { max-width: 72ch; font-size: 12px; line-height: 1.5; margin: 0; color: var(--text-secondary); }
+.working-library .working-library-open { display: inline-flex; gap: 8px; align-items: center; justify-content: center; color: var(--primary); background: var(--primary-soft); border-color: #c7d2fe; }
+.working-library-open svg { flex: 0 0 17px; height: 17px; }
+.working-library .working-library-open:enabled:hover { background: #e0e7ff; border-color: #a5b4fc; color: #3730a3; }
+.working-library > .working-proposal-list li { padding: 12px 0 4px; border-top: 1px solid var(--line); }
+.working-library > .working-proposal-list small { margin-top: 4px; }
+.working-library > .notice { margin-top: 14px; }
+.working-library > .notice h4 { margin: 0; }
+.working-library > .notice button { width: fit-content; max-width: 100%; }

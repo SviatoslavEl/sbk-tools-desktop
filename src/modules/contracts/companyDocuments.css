@@ -1,0 +1,14 @@
+.company-documents { min-width: 0; margin: 20px 0 16px; scroll-margin-top: 16px; }
+.company-documents > h3 { margin: 0 0 10px; }
+.company-document-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.company-document-add > label { flex: 1 1 215px; min-width: 0; }
+.company-document-add > button { min-height: 38px; }
+.company-documents .help-text { margin: 6px 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
+.company-stored-document > div { min-width: 0; max-width: 100%; }
+.company-stored-document button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; text-align: left; }
+.company-stored-document .button-row { flex-wrap: wrap; }
+.company-document-fields input, .company-document-fields select { min-width: 0; }
+@media (max-width: 560px) {
+  .company-documents .company-document-fields { grid-template-columns: minmax(0, 1fr); }
+  .company-document-add > button { flex: 1 0 auto; }
+}

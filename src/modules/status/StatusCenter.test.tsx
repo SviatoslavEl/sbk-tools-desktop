@@ -18,7 +18,7 @@ vi.mock("react", async (original) => {
 vi.mock("./health", () => ({ getWorkspaceHealth: runtime.health }));
 vi.mock("../../lib/sharedWorkspace", () => ({ readSharedBackupPolicy: runtime.policy }));
 vi.mock("../../lib/networkDiagnostics", () => ({ networkAccessIsPaused: () => runtime.paused, useNetworkAccess: () => ({ phase: runtime.paused ? "disconnected" : "connected" }) }));
-vi.mock("../../lib/activity", () => ({ activityEvent: "qa-activity", getActivities: () => runtime.activities }));
+vi.mock("../../lib/activity", async (original) => ({ ...await original<typeof import("../../lib/activity")>(), activityEvent: "qa-activity", getActivities: () => runtime.activities }));
 
 type Props = { children?: ReactNode; open?: boolean; role?: string; disabled?: boolean; onClick?: () => unknown };
 let tree: ReactNode;

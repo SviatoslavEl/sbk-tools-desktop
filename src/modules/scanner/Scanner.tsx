@@ -20,6 +20,7 @@ import {
   buildFacsimilePlacements,
   facsimileAppliesTo,
   facsimileGeometry,
+  facsimileInkStyle,
   facsimileOverlayStyle,
   facsimilePreviewGeometry,
   positionFacsimileInRegion,
@@ -63,6 +64,7 @@ import {
   type NormalizedRect,
   type ResizeHandle,
 } from "./interactiveGeometry";
+import { preparePreviewWorker, rememberPreviewUse } from "./previewWarmup";
 import "./scanner.css";
 
 function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -211,6 +213,10 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   const workspaceAccess = useWorkspaceAccess();
   const templates = useRecords<ScannerRecord>("scanner");
   const [inputPath, setInputPath] = useState("");
+  useEffect(() => {
+    if (active && !inputPath && network.phase === "connected") preparePreviewWorker();
+  }, [active, inputPath, network.phase]);
+  const recordedPreviewUse = useRef(false);
   const [documentName, setDocumentName] = useState("");
   const [preset, setPreset] = useState("Офисный скан");
   const [pageIndex, setPageIndex] = useState(0);
@@ -481,6 +487,10 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
       const result = await previewSession.current!.request(settings, jobId);
       if (!result || latestPreviewJob.current !== jobId) return null;
       applyPreview(result);
+      if (!recordedPreviewUse.current) {
+        rememberPreviewUse();
+        recordedPreviewUse.current = true;
+      }
       setReadyPreviewKey(readyKey);
       return result;
     } catch (reason) { if (latestPreviewJob.current === jobId) { setRetryOperation("preview"); setError(String(reason), "document"); } return null; }
@@ -898,6 +908,14 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     });
   };
 
+  const pendingFacsimileFocus = useRef("");
+  const activeStamp = useRef<HTMLDivElement | null>(null);
+  const revealFacsimile = (stamp: FacsimileState) => {
+    pendingFacsimileFocus.current = stamp.id;
+    setShowOriginal(false);
+    setFacsimile(stamp);
+  };
+
   const chooseFacsimile = async () => {
     if (!documentReady) return;
     const generation = previewSession.current!.sourceGeneration;
@@ -914,7 +932,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     const imageAspect = imageWidth / Math.max(1, imageHeight);
     const width = facsimileWidthFromMm(lastFacsimileWidthMm.current ?? suggestedFacsimileWidthMm(imageAspect), pageSizeMm?.[0] || 210);
     const base = initialFacsimile(path, imageUrl, path.split(/[\\/]/).pop() || "Факсимиле", width);
-    setFacsimile({ ...base, imageAspect, ...normalizeFacsimile(base, previewAspect, imageAspect) });
+    revealFacsimile({ ...base, imageAspect, ...normalizeFacsimile(base, previewAspect, imageAspect) });
     } catch (reason) { if (current()) setTemplateError(`Факсимиле не загружено. ${String(reason)}`); }
     finally { if (intelligenceOcrMounted.current) setTemplateBusy(false); }
     });
@@ -938,7 +956,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     const base = initialFacsimile(path, imageUrl, fileName, lastFacsimileWidth.current);
     const settings = normalizeFacsimilePreset(template.facsimilePreset, lastFacsimileWidth.current);
     lastFacsimileWidth.current = settings.width;
-    setFacsimile({ ...base, ...settings, imageAspect: width / Math.max(1, height), pageGeometries: {}, lockedSelection: undefined });
+    revealFacsimile({ ...base, ...settings, imageAspect: width / Math.max(1, height), pageGeometries: {}, lockedSelection: undefined });
     setTemplateNotice("Пресет загружен. Проверьте положение на документе.");
     } catch (reason) { if (intelligenceOcrMounted.current && previewSession.current!.sourceGeneration === generation) setTemplateError(`Пресет не загружен. Проверьте доступ к файлу и выберите пресет повторно. ${String(reason)}`); }
     finally { if (intelligenceOcrMounted.current) setTemplateBusy(false); }
@@ -1002,7 +1020,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
 
   const editSavedFacsimile = (saved: FacsimileState) => {
     if (!documentReady) return;
-    setFacsimile(structuredClone(saved));
+    revealFacsimile(structuredClone(saved));
     setEditingFacsimileId(saved.id);
     const firstPage = saved.lockedSelection?.pages[0];
     if (firstPage != null && firstPage !== pageIndex) {
@@ -1374,6 +1392,26 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
 
   const visibleOnCurrentPage = facsimile && facsimileSelection.selection
     && (facsimileSelection.selection.application === "all" || facsimileSelection.selection.pages.includes(pageIndex));
+  useEffect(() => {
+    if (!active || !documentReady || !visibleOnCurrentPage || !facsimile?.id || showOriginal
+        || pendingFacsimileFocus.current !== facsimile.id || !activeStamp.current || !stageElement.current) return;
+    // Scroll the sheet only once on insertion, never while dragging or zooming.
+    const frame = requestAnimationFrame(() => {
+      const stage = stageElement.current;
+      const mark = activeStamp.current;
+      if (!stage || !mark || pendingFacsimileFocus.current !== facsimile.id) return;
+      pendingFacsimileFocus.current = "";
+      const bounds = stage.getBoundingClientRect();
+      const ink = mark.getBoundingClientRect();
+      if (ink.top < bounds.top + 10 || ink.bottom > bounds.bottom - 10) {
+        stage.scrollTop += (ink.top + ink.bottom - bounds.top - bounds.bottom) / 2;
+      }
+      if (ink.left < bounds.left + 10 || ink.right > bounds.right - 10) {
+        stage.scrollLeft += (ink.left + ink.right - bounds.left - bounds.right) / 2;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, documentReady, visibleOnCurrentPage, facsimile?.id, showOriginal, stageElement]);
   const visibleSavedFacsimiles = savedFacsimiles
     .filter((entry) => entry.id !== editingFacsimileId)
     .map((entry) => {
@@ -1433,6 +1471,9 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
             <label>Поворот <input type="range" min="-180" max="180" value={currentFacsimileGeometry.rotation} onChange={(event) => updateCurrentFacsimileGeometry(normalizeFacsimile({ ...currentFacsimileGeometry, rotation: Number(event.target.value) }, previewAspect, facsimile.imageAspect))} /> {currentFacsimileGeometry.rotation}°</label>
             <label>Непрозрачность на всех выбранных страницах <input type="range" min="10" max="100" value={currentFacsimileGeometry.opacity * 100} onChange={(event) => updateSharedFacsimileAppearance({ opacity: Number(event.target.value) / 100 })} /> {Math.round(currentFacsimileGeometry.opacity * 100)}%</label>
             <label className="checkbox-row"><input type="checkbox" checked={currentFacsimileGeometry.removeLightBackground} onChange={(event) => updateSharedFacsimileAppearance({ removeLightBackground: event.target.checked })} /> Удалить светлый фон на всех размещениях</label>
+            <p className="help-text">{currentFacsimileGeometry.removeLightBackground
+              ? "Цвет оттиска смешивается с бумагой. Текст и линии под ним остаются видны."
+              : "Изображение накладывается вместе с фоном и может закрыть текст."}</p>
           </>}
           {!visibleOnCurrentPage && facsimileSelection.selection && <p className="help-text">Открытая страница не входит в выбранный диапазон факсимиле. Перейдите на одну из выбранных страниц для изменения её положения.</p>}
           {facsimileSelection.selection && facsimile.applyTo !== "current" && <><p className="help-text">Положение и угол можно настроить отдельно; размер, непрозрачность и удаление фона общие для выбранных страниц.</p><button className="secondary small" type="button" onClick={() => setFacsimile((current) => current && facsimileSelection.selection ? applyGeometryToPages(current, pageIndex, selectedFacsimilePages(facsimileSelection.selection, pageCount)) : current)}>Скопировать положение на выбранные страницы</button></>}
@@ -1519,8 +1560,8 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
             {documentReady && !showOriginal && facsimile && facsimile.applyTo !== "current" && facsimile.placementMode !== "manual" && facsimile.region && <div className="facsimile-region editable-geometry selected" role="button" tabIndex={0} aria-label="Область размещения факсимиле: перетаскивайте или изменяйте размер за углы" style={{ left: `${facsimile.region[0] * 100}%`, top: `${facsimile.region[1] * 100}%`, width: `${facsimile.region[2] * 100}%`, height: `${facsimile.region[3] * 100}%` }} onPointerDown={(event) => startRegionDrag("move", event)}><ResizeHandles onStart={(handle, event) => startRegionDrag(handle, event)} /></div>}
             {documentReady && !showOriginal && redactions.filter((entry) => entry.page === pageIndex).map((entry) => <div key={entry.id} className={`redaction-overlay editable-geometry ${selectedOverlay?.kind === "redaction" && selectedOverlay.id === entry.id ? "selected" : ""} ${entry.color}`} role="button" tabIndex={0} aria-label={`Область скрытия на странице ${entry.page + 1}`} style={{ left: `${entry.x * 100}%`, top: `${entry.y * 100}%`, width: `${entry.width * 100}%`, height: `${entry.height * 100}%` }} onKeyDown={(event) => nudgeOverlay("redaction", entry.id, event)} onPointerDown={(event) => startRectDrag("redaction", entry.id, "move", event)}>{selectedOverlay?.kind === "redaction" && selectedOverlay.id === entry.id && <ResizeHandles onStart={(handle, event) => startRectDrag("redaction", entry.id, handle, event)} />}</div>)}
             {documentReady && !showOriginal && annotations.filter((entry) => entry.page === pageIndex).map((entry) => <div key={entry.id} className={`annotation-overlay editable-geometry ${entry.kind} ${entry.shape} ${selectedOverlay?.kind === "annotation" && selectedOverlay.id === entry.id ? "selected" : ""}`} role="button" tabIndex={0} aria-label={`${{ marker: "Маркер", stroke: "Штрих", blur: "Размытие", print_blur: "Размытие для печати" }[entry.kind]} на странице ${entry.page + 1}`} style={{ left: `${entry.x * 100}%`, top: `${entry.y * 100}%`, width: `${entry.width * 100}%`, height: `${entry.height * 100}%`, backgroundColor: entry.kind === "marker" ? annotationColor(entry.kind, entry.color) : undefined, color: entry.kind === "stroke" ? annotationColor(entry.kind, entry.color) : undefined, opacity: entry.intensity, backdropFilter: entry.kind === "blur" ? `blur(${2 + entry.intensity * 10}px)` : entry.kind === "print_blur" ? `blur(${4 + entry.intensity * 14}px)` : undefined } as CSSProperties} onKeyDown={(event) => nudgeOverlay("annotation", entry.id, event)} onPointerDown={(event) => startRectDrag("annotation", entry.id, "move", event)}>{selectedOverlay?.kind === "annotation" && selectedOverlay.id === entry.id && <ResizeHandles onStart={(handle, event) => startRectDrag("annotation", entry.id, handle, event)} />}</div>)}
-            {documentReady && !showOriginal && visibleSavedFacsimiles.map(({ saved, placement }, index) => <div className="facsimile real saved" role="button" tabIndex={0} aria-label={`Изменить зафиксированное факсимиле ${saved.fileName}`} key={`${saved.id}-${index}`} style={facsimileOverlayStyle(positionFacsimileInRegion(placement, pageIndex), { pageAspect: previewAspect, imageAspect: saved.imageAspect })} onClick={() => editSavedFacsimile(saved)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") editSavedFacsimile(saved); }}><img src={placement.imageUrl} alt="Зафиксированное факсимиле" style={{ opacity: placement.opacity, mixBlendMode: placement.removeLightBackground ? "multiply" : "normal" }} /></div>)}
-            {documentReady && !showOriginal && visibleOnCurrentPage && workerFacsimile && currentFacsimileGeometry && <div className="facsimile real editable-geometry selected" role="button" tabIndex={0} aria-label="Факсимиле: перемещайте стрелками или мышью, меняйте размер и поворот ручками" style={facsimileOverlayStyle(positionFacsimileInRegion(workerFacsimile, pageIndex), { pageAspect: previewAspect, imageAspect: facsimile.imageAspect })} onKeyDown={nudge} onPointerDown={(event) => startFacsimileDrag("move", event)}><img src={facsimile.imageUrl} alt="Факсимиле" onLoad={(event) => { const aspect = event.currentTarget.naturalWidth / Math.max(1, event.currentTarget.naturalHeight); setFacsimile((current) => current && Math.abs(current.imageAspect - aspect) > .001 ? { ...current, imageAspect: aspect } : current); }} style={{ opacity: currentFacsimileGeometry.opacity, mixBlendMode: currentFacsimileGeometry.removeLightBackground ? "multiply" : "normal" }} /><button className="facsimile-resize-handle" type="button" aria-label="Изменить размер факсимиле" onPointerDown={(event) => startFacsimileDrag("resize", event)} /><button className="facsimile-rotate-handle" type="button" aria-label="Повернуть факсимиле" onPointerDown={(event) => startFacsimileDrag("rotate", event)}>↻</button></div>}
+            {documentReady && !showOriginal && visibleSavedFacsimiles.map(({ saved, placement }, index) => <div className="facsimile real saved" role="button" tabIndex={0} aria-label={`Изменить зафиксированное факсимиле ${saved.fileName}`} key={`${saved.id}-${index}`} style={facsimileOverlayStyle(positionFacsimileInRegion(placement, pageIndex), { pageAspect: previewAspect, imageAspect: saved.imageAspect })} onClick={() => editSavedFacsimile(saved)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") editSavedFacsimile(saved); }}><img src={placement.imageUrl} alt="Зафиксированное факсимиле" style={facsimileInkStyle(placement)} /></div>)}
+            {documentReady && !showOriginal && visibleOnCurrentPage && workerFacsimile && currentFacsimileGeometry && <div ref={activeStamp} className="facsimile real editable-geometry selected" role="button" tabIndex={0} aria-label="Факсимиле: перемещайте стрелками или мышью, меняйте размер и поворот ручками" style={facsimileOverlayStyle(positionFacsimileInRegion(workerFacsimile, pageIndex), { pageAspect: previewAspect, imageAspect: facsimile.imageAspect })} onKeyDown={nudge} onPointerDown={(event) => startFacsimileDrag("move", event)}><img src={facsimile.imageUrl} alt="Факсимиле" onLoad={(event) => { const aspect = event.currentTarget.naturalWidth / Math.max(1, event.currentTarget.naturalHeight); setFacsimile((current) => current && Math.abs(current.imageAspect - aspect) > .001 ? { ...current, imageAspect: aspect } : current); }} style={facsimileInkStyle(currentFacsimileGeometry)} /><button className="facsimile-resize-handle" type="button" aria-label="Изменить размер факсимиле" onPointerDown={(event) => startFacsimileDrag("resize", event)} /><button className="facsimile-rotate-handle" type="button" aria-label="Повернуть факсимиле" onPointerDown={(event) => startFacsimileDrag("rotate", event)}>↻</button></div>}
           </div>
           </div>
         </div>

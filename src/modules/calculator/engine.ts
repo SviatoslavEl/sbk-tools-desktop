@@ -1,3 +1,4 @@
+import { amountIssue, MAX_AMOUNT } from "./amount";
 import type {
   AmountType,
   CalculationIssue,
@@ -12,7 +13,6 @@ import type {
 } from "./types";
 
 const EPSILON = 1e-7;
-const MAX_PRICE = 1_000_000_000_000;
 const TARGET_TOLERANCE = 1e-5;
 
 export const toNet = (amount: number, vatRate: VatRate, type: AmountType) =>
@@ -109,20 +109,21 @@ function financingCostAtPrice(data: CalculatorData, directCosts: number, priceGr
 
 function validationIssues(data: CalculatorData): CalculationIssue[] {
   const issues: CalculationIssue[] = [];
-  if (!Number.isFinite(data.cost) || data.cost < 0) {
+  const costIssue = amountIssue(data.cost);
+  if (costIssue) {
     issues.push({
       code: "invalid-data",
       field: "cost",
       blocking: true,
-      message: "Себестоимость должна быть неотрицательным числом.",
+      message: `Проверьте себестоимость. ${costIssue}`,
     });
   }
-  if (!Number.isFinite(data.proposedPrice) || data.proposedPrice < 0) {
+  if (!Number.isFinite(data.proposedPrice) || data.proposedPrice < 0 || data.proposedPrice > MAX_AMOUNT) {
     issues.push({
       code: "invalid-data",
       field: "proposedPrice",
       blocking: true,
-      message: "Предлагаемая цена должна быть неотрицательным числом.",
+      message: "Предлагаемая цена должна быть от 0 до 1 000 000 000 000 ₽.",
     });
   }
   if (data.warningMargin < data.minMargin) {
@@ -307,10 +308,10 @@ export function solveTarget(data: CalculatorData): TargetSolution {
     return data.targetType === "margin" ? result.margin : result.markup;
   };
   let low = EPSILON;
-  let high = Math.max(1, resultAtPrice(data, 0).fullCosts * 2);
+  let high = Math.min(MAX_AMOUNT, Math.max(1, resultAtPrice(data, 0).fullCosts * 2));
   let attempts = 0;
-  while (metric(high) < target && high < MAX_PRICE && attempts < 80) {
-    high = Math.min(MAX_PRICE, high * 2);
+  while (metric(high) < target && high < MAX_AMOUNT && attempts < 80) {
+    high = Math.min(MAX_AMOUNT, high * 2);
     attempts += 1;
   }
   if (metric(high) < target) {
@@ -320,7 +321,7 @@ export function solveTarget(data: CalculatorData): TargetSolution {
         code: "unreachable-target",
         blocking: true,
         limitingCost: label,
-        message: "Целевая цена не найдена в безопасном диапазоне. Проверьте процентные расходы.",
+        message: "Для этой цели нужна цена выше 1 000 000 000 000 ₽ без НДС. Проверьте затраты и целевой процент.",
       },
     };
   }
@@ -330,7 +331,7 @@ export function solveTarget(data: CalculatorData): TargetSolution {
     else high = middle;
   }
   const achievedValue = metric(high);
-  if (!Number.isFinite(high) || high >= MAX_PRICE || Math.abs(achievedValue - target) > TARGET_TOLERANCE) {
+  if (!Number.isFinite(high) || high > MAX_AMOUNT || Math.abs(achievedValue - target) > TARGET_TOLERANCE) {
     return {
       ok: false,
       issue: {

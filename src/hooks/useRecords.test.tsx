@@ -137,6 +137,50 @@ describe("shared UI registry snapshots", () => {
     const command = kind === "save" ? "save_contract_with_company_directory_atomic" : "import_contracts_with_company_directory_atomic";
     expect(commands().indexOf("update_contracts_and_company_directory_atomic")).toBeLessThan(commands().indexOf(command));
   });
+  it("uses the editor attachment session and refuses to overwrite a newer company file list", async () => {
+    const company = { ...emptyCompany("2026-10-02", "client"), name: "Компания" };
+    current = { records: [], directory: { schemaVersion: 3, companies: [company] } };
+    hooks.editor = true; render(); await flush();
+    const previous = directory.companies[0];
+    const session = crypto.randomUUID();
+    const file = {
+      id: "doc1", type: "Лицензия" as const, name: "Лицензия", number: "", issuedAt: "", expiresAt: "", notes: "",
+      relativePath: `attachment-staging/contract-experience/${session}/test.pdf`, fileName: "test.pdf", sha256: "key", mimeType: "application/pdf", sizeBytes: 123,
+    };
+    await directory.save({ ...previous, documents: [file] }, previous, [], { attachmentSessionId: session });
+    await flush();
+    expect(vi.mocked(nativeInvoke)).toHaveBeenCalledWith("update_contracts_and_company_directory_atomic",
+      expect.objectContaining({ attachmentSessionId: session, records: [] }));
+    await expect(directory.save({ ...previous, name: "Изменение из старой формы" }, previous)).rejects.toThrow("Список документов компании изменился");
+    expect(current.directory!.companies[0].documents).toEqual([file]);
+    expect(commands().filter((command) => command === "update_contracts_and_company_directory_atomic")).toHaveLength(1);
+  });
+  it("does not overwrite a newer power of attorney from a stale company editor", async () => {
+    const signer = { id: "", fullName: "Директор", position: "", powerOfAttorneyNumber: "1", issuedAt: "", expiresAt: "", notes: "", document: { relativePath: "attachments/first.pdf" } };
+    const company = { ...emptyCompany("2026", "client"), name: "Компания", scope: "internal" as const, authorizedSigners: [signer] };
+    current = { records: [], directory: { schemaVersion: 3, companies: [company] } };
+    hooks.editor = true; render(); await flush();
+    const previous = directory.companies[0];
+    signer.document.relativePath = "attachments/second.pdf";
+    await expect(directory.save({ ...previous, name: "Старая форма" }, previous)).rejects.toThrow("доверенности");
+    expect(commands()).not.toContain("update_contracts_and_company_directory_atomic");
+    signer.document.relativePath = "attachments/first.pdf";
+    await directory.save({ ...previous, name: "Новое имя" }, previous, [], { restoring: true });
+    await flush();
+    expect(vi.mocked(nativeInvoke)).toHaveBeenCalledWith("update_contracts_and_company_directory_atomic",
+      expect.objectContaining({ restoreCompanyId: "client" }));
+  });
+  it.each([{ name: "Занято" }, { inn: "1234567890" }])("refuses a history snapshot conflicting with a fresh company %o", async (snapshot) => {
+    const company = { ...emptyCompany("2026", "client"), name: "Компания" };
+    current = { records: [], directory: { schemaVersion: 3, companies: [company] } };
+    hooks.editor = true; render(); await flush();
+    const previous = directory.companies[0];
+    const other = { ...emptyCompany("2026", "other"), name: "Занято", inn: "1234567890", notes: "Сохранить отдельно" };
+    current.directory!.companies.push(other);
+    await expect(directory.save({ ...previous, ...snapshot }, previous, [], { restoring: true })).rejects.toThrow("уже есть в справочнике");
+    expect(commands()).not.toContain("update_contracts_and_company_directory_atomic");
+    expect(current.directory!.companies).toEqual([company, other]);
+  });
   it("checks fresh archived references before deletion instead of trusting the cached visible list", async () => {
     const archived = { ...emptyCompany("2026-10-02", "archived-company"), name: "Архивная компания", archived: true };
     current = { records: [], directory: { schemaVersion: 3, companies: [archived] } };

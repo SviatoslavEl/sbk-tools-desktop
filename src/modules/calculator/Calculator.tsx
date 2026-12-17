@@ -1,4 +1,5 @@
-import { GroupedNumberInput } from "../../components/GroupedNumberInput";
+import { amountIssue, MAX_AMOUNT } from "./amount";
+import { GroupedNumberInput, numberRangeIssue } from "../../components/GroupedNumberInput";
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useRecords } from "../../hooks/useRecords";
 import { ConfirmDialog, Dialog } from "../../components/Dialog";
@@ -49,8 +50,10 @@ function NumberField({ value, onChange, min, max, suffix }: {
   const reportValidity = useContext(NumberValidityContext);
   const [text, setText] = useState(String(value));
   useEffect(() => setText((current) => current && Number(current) === value ? current : String(value)), [value]);
-  const parsed = Number(text.replace(/ /g, "").replace(",", "."));
-  const invalid = text.trim() === "" || !Number.isFinite(parsed) || (min != null && parsed < min) || (max != null && parsed > max);
+  const rubles = suffix === "₽";
+  const ceiling = max ?? (rubles ? MAX_AMOUNT : undefined);
+  const issue = !text.trim() ? "Введите число." : (rubles && amountIssue(text)) || numberRangeIssue(text, min, ceiling);
+  const invalid = Boolean(issue);
   useEffect(() => {
     reportValidity(id, invalid);
     return () => reportValidity(id, false);
@@ -58,17 +61,19 @@ function NumberField({ value, onChange, min, max, suffix }: {
   return <div className="number-field">
     <GroupedNumberInput
       min={min}
-      max={max}
+      max={ceiling}
+      step={rubles ? 0.01 : undefined}
+      aria-describedby={invalid ? id : undefined}
       value={text}
       aria-invalid={invalid}
       onValueChange={(next) => {
         setText(next);
         const numeric = Number(next);
-        if (next.trim() !== "" && Number.isFinite(numeric)) onChange(numeric);
+        if (next.trim() !== "" && Number.isFinite(numeric) && !(rubles && amountIssue(next))) onChange(numeric);
       }}
     />
     {suffix && <span>{suffix}</span>}
-    {invalid && <small className="field-error">Проверьте число{min != null || max != null ? ` (${min ?? "−∞"}…${max ?? "∞"})` : ""}</small>}
+    {invalid && <small id={id} role="alert" className="field-error">{issue}</small>}
   </div>;
 }
 

@@ -5,7 +5,7 @@ import { GlobalSearch } from "../search/GlobalSearch";
 import type { WorkspaceHealth } from "./health";
 import type { WorkspaceInfo } from "../../lib/storage";
 import type { SearchEntry } from "../search";
-import { clearActivities, getActivities, startActivity, trackedOperation } from "../../lib/activity";
+import { clearActivities, getActivities, markActivityErrorsRead, unreadErrors, startActivity, trackedOperation } from "../../lib/activity";
 import { setViewStateWorkspace, useViewState } from "../../hooks/useViewState";
 
 // Executes real component effects and callbacks with persistent state slots.
@@ -53,6 +53,19 @@ beforeEach(() => {
 afterEach(() => { runtime.slots.forEach((slot) => slot.cleanup?.()); clearActivities(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("status center lifecycle", () => {
+  it("acknowledges existing errors on entry, then lets the user acknowledge new arrivals", async () => {
+    startActivity("PDF")("failed");
+    render(); await flush();
+    expect(unreadErrors()).toHaveLength(0);
+    expect(text()).toContain("Ошибка · прочитано");
+    startActivity("XLSX")("failed again");
+    await flush();
+    expect(unreadErrors()).toHaveLength(1);
+    button("Отметить прочитанными (1)").props.onClick!();
+    await flush();
+    expect(unreadErrors()).toHaveLength(0);
+    expect(text()).toContain("failed again");
+  });
   it("does not invent a free editor or absent backups before the first response", async () => {
     const pending = deferred<WorkspaceHealth>(); runtime.health.mockReturnValue(pending.promise);
     render(); await flush(); expect(text()).not.toContain("Редактор свободен"); expect(text()).not.toContain("Копий не найдено");
@@ -122,6 +135,23 @@ describe("global search lifecycle", () => {
 });
 
 describe("session activity isolation", () => {
+  it("acknowledges only failures in view, keeping history and later failures", () => {
+    const old = startActivity("initial");
+    const concurrent = startActivity("later");
+    old("error one");
+    const snapshot = getActivities();
+    concurrent("error two");
+    markActivityErrorsRead(snapshot);
+    expect(unreadErrors().map(item => item.label)).toEqual(["later"]);
+    expect(getActivities()[0]).toMatchObject({ status: "error", read: true, message: "error one" });
+    markActivityErrorsRead(getActivities());
+    expect(unreadErrors()).toHaveLength(0);
+    expect(getActivities()).toHaveLength(2);
+    startActivity("initial")("error one");
+    expect(unreadErrors()).toHaveLength(1);
+    clearActivities();
+    expect(unreadErrors()).toHaveLength(0);
+  });
   it("ignores late completion from the previous workspace", () => { const finish = startActivity("old"); clearActivities(); startActivity("new"); finish(new Error("old error")); expect(getActivities()).toHaveLength(1); expect(getActivities()[0]).toMatchObject({ label: "new", status: "running" }); });
   it("retains all running work while bounding finished history", () => { startActivity("long"); for (let index = 0; index < 40; index++) startActivity(`finished-${index}`)(); expect(getActivities().filter((entry) => entry.status === "running").map((entry) => entry.label)).toEqual(["long"]); expect(getActivities().filter((entry) => entry.status !== "running")).toHaveLength(30); });
   it("records rejected operations as failures and preserves the original rejection", async () => { const error = new Error("Unavailable"); await expect(trackedOperation("read", async () => { throw error; })).rejects.toBe(error); expect(getActivities()[0]).toMatchObject({ status: "error", message: "Error: Unavailable" }); });

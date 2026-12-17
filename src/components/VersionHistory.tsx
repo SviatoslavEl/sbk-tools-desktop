@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { recordHistory, restoreHistoryVersion, type HistoryEntry, type ModuleId } from "../lib/storage";
 import { useWorkspaceAccess } from "../lib/workspaceAccess";
-import { historyChanges } from "../lib/historyDiff";
+import { historyChanges, historyDisplayValue } from "../lib/historyDiff";
 import { ConfirmDialog, Dialog } from "./Dialog";
 
 export function VersionHistory({ module, id, title, payload, onRestore }: {
@@ -50,8 +50,10 @@ export function VersionHistory({ module, id, title, payload, onRestore }: {
       {error && <div role="alert" className="notice error">{error}</div>}
       {busy && <p role="status">Загружаем историю…</p>}
       {!busy && !entries.length && <p>Сохранённых изменений пока нет. Для компаний история начинает накапливаться после обновления программы.</p>}
-      <div className="history-entry-list">{entries.map((item) => <button type="button" key={item.id} disabled={!item.snapshot || busy} aria-pressed={selected === item.id} onClick={() => setSelected(item.id)}>{new Date(item.createdAt).toLocaleString("ru-RU")} · {({ created: "Создание", updated: "Изменение", archived: "Архив", restored: "Восстановление", "version-restored": "Возврат версии" })[item.action]}{!item.snapshot ? " · без снимка" : ""}</button>)}</div>
-      {entry?.snapshot ? <><h3>Отличия от текущей карточки: {changes.length}</h3>{changes.length ? <div className="table-scroll"><table><thead><tr><th>Поле</th><th>Выбранное состояние</th><th>Сейчас</th></tr></thead><tbody>{changes.map((change) => <tr key={change.field}><th>{change.field}</th><td>{change.before}</td><td>{change.after}</td></tr>)}</tbody></table></div> : <p>Данные совпадают.</p>}<button className="primary" type="button" disabled={!access.editor || busy || !changes.length} onClick={() => setPending(true)}>Восстановить это состояние</button></> : null}
+      <div className="history-entry-list">{entries.map((item) => <button type="button" className="secondary small" key={item.id} disabled={!item.snapshot || busy} aria-pressed={selected === item.id} onClick={() => setSelected(item.id)}>{new Date(item.createdAt).toLocaleString("ru-RU")} · {({ created: "Создание", updated: "Изменение", archived: "Архив", restored: "Восстановление", "version-restored": "Возврат версии" })[item.action]}{!item.snapshot ? " · без снимка" : ""}</button>)}</div>
+      {entry?.snapshot ? <><h3>Отличия от текущей карточки: {changes.length}</h3>{changes.length ? <div className="table-scroll"><table><thead><tr><th>Поле</th><th>Выбранное состояние</th><th>Сейчас</th></tr></thead><tbody>{changes.map((change) => <tr key={change.field}><th>{change.field.replace(/ \/ Путь к файлу$/, " / Вложение")}</th>
+      <td title={change.before}>{historyDisplayValue(change, "before")}</td>
+      <td title={change.after}>{historyDisplayValue(change, "after")}</td></tr>)}</tbody></table></div> : <p>Данные совпадают.</p>}<button className="primary" type="button" disabled={!access.editor || busy || !changes.length} onClick={() => setPending(true)}>Восстановить это состояние</button></> : null}
       {!access.editor && <p>Просмотр истории доступен. Возврат версии — только текущему редактору базы.</p>}
     </div>
     {pending && <ConfirmDialog title="Вернуть сохранённое состояние?" message="Будут восстановлены данные выбранной карточки. Текущее состояние останется в истории. Для компании связанные реквизиты договоров также обновятся; несохранённые изменения в других открытых редакторах сюда не входят." confirmLabel="Восстановить" onClose={() => { if (!restoreOperation.current) setPending(false); }} onConfirm={restore} />}

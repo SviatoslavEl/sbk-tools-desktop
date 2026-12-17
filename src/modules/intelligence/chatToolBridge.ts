@@ -1,3 +1,4 @@
+import { MAX_AMOUNT } from "../calculator/amount";
 import { createContext } from "react";
 import { initialCalculatorData, vatRates, type CalculationResult, type CalculatorData, type VatRate } from "../calculator/types";
 import { scannerSourceType } from "../scanner/scannerSource";
@@ -88,7 +89,7 @@ export function chatCalculationValues(messages: readonly string[]): ChatCalculat
 }
 
 export function calculatorInput(values: ChatCalculatorValues): CalculatorData | undefined {
-  const amount = (text: string) => /^\d{1,13}(?:[.]\d{1,2})?$/u.test(text) && Number(text) <= 1_000_000_000_000;
+  const amount = (text: string) => /^\d{1,13}(?:[.]\d{1,2})?$/u.test(text) && Number(text) <= MAX_AMOUNT;
   if (!amount(values.cost) || values.vatRate === "" || !vatRates.includes(values.vatRate)) return;
   if (values.mode === "price-to-margin") {
     if (!amount(values.price) || Number(values.price) <= 0) return;

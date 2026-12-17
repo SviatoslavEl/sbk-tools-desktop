@@ -1,31 +1,20 @@
 from __future__ import annotations
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 from scandocument.models import FacsimilePlacement
 
 
-def _remove_light_background(image: Image.Image) -> Image.Image:
-    rgba = image.convert("RGBA")
-    pixels = rgba.load()
-    for y in range(rgba.height):
-        for x in range(rgba.width):
-            red, green, blue, alpha = pixels[x, y]
-            brightness = (red + green + blue) / 3
-            spread = max(red, green, blue) - min(red, green, blue)
-            if brightness > 210 and spread < 45:
-                fade = max(0.0, min(1.0, (255 - brightness) / 45))
-                alpha = round(alpha * fade)
-            pixels[x, y] = red, green, blue, alpha
-    return rgba
+# Match the preview's brightness(255 / 239). Light paper becomes white,
+# the neutral color for multiply. Keep the existing PNG alpha unchanged.
+_INK_CURVE = [min(255, round(channel * 255 / 239)) for channel in range(256)]
+_INK_TABLE = _INK_CURVE * 3 + list(range(256))
 
 
 def apply_facsimile(page: Image.Image, placement: FacsimilePlacement) -> Image.Image:
-    base = page.convert("RGBA")
+    base = page.convert("RGB")
     with Image.open(placement.image_path) as source:
         stamp = ImageOps.exif_transpose(source).convert("RGBA")
-    if placement.remove_light_background:
-        stamp = _remove_light_background(stamp)
 
     target_width = max(8, round(base.width * max(0.02, min(0.95, placement.width))))
     target_height = max(4, round(stamp.height * target_width / max(1, stamp.width)))
@@ -35,6 +24,8 @@ def apply_facsimile(page: Image.Image, placement: FacsimilePlacement) -> Image.I
         target_width = max(1, round(target_width * scale))
         target_height = max(1, round(target_height * scale))
     stamp = stamp.resize((target_width, target_height), Image.Resampling.LANCZOS)
+    if placement.remove_light_background:
+        stamp = stamp.point(_INK_TABLE)
     if placement.opacity < 1:
         alpha = stamp.getchannel("A").point(lambda value: round(value * max(0.05, placement.opacity)))
         stamp.putalpha(alpha)
@@ -65,5 +56,16 @@ def apply_facsimile(page: Image.Image, placement: FacsimilePlacement) -> Image.I
         # Rotated geometry is clamped too, so no ink escapes the user-selected area.
         left = max(region_left, min(left, region_right - stamp.width))
         top = max(region_top, min(top, region_bottom - stamp.height))
-    base.alpha_composite(stamp, (left, top))
-    return base.convert("RGB")
+    # Work only on the intersection. Rotation can shift the stamp outside
+    # the page; transparent corners and the cropped origin must stay aligned.
+    x0, y0 = max(0, left), max(0, top)
+    x1, y1 = min(base.width, left + stamp.width), min(base.height, top + stamp.height)
+    if x0 >= x1 or y0 >= y1:
+        return base
+    if (x1 - x0, y1 - y0) != stamp.size:
+        stamp = stamp.crop((x0 - left, y0 - top, x1 - left, y1 - top))
+    color = stamp.convert("RGB")
+    if placement.remove_light_background:
+        color = ImageChops.multiply(base.crop((x0, y0, x1, y1)), color)
+    base.paste(color, (x0, y0), stamp.getchannel("A"))
+    return base

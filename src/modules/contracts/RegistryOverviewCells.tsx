@@ -11,6 +11,7 @@ export function RegistryCellText({ text }: { text: string }) {
   </details>;
 }
 
-export function RegistryScrollHint({ id }: { id: string }) {
+export function RegistryScrollHint({ id, resizable = false }: { id: string; resizable?: boolean }) {
+  if (resizable) return <p id={id} className="registry-scroll-hint">Потяните границу столбца, чтобы изменить ширину. Двойной щелчок для сброса. Прокрутка ↔</p>;
   return <p id={id} className="registry-scroll-hint">Дополнительные столбцы — прокрутка по горизонтали <span aria-hidden="true">↔</span>. Номер / имя и действия закреплены.</p>;
 }

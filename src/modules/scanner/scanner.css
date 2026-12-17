@@ -85,7 +85,8 @@
 .scanner-layout .drop-empty p { max-width: 360px; margin: 0 0 22px; color: #64748b; font-size: 13px; line-height: 1.65; }
 .scanner-layout .fullscreen-preview { border-radius: 14px; border-color: #e2e8f0; box-shadow: 0 24px 80px #0f172a40; overflow-y: auto; }
 .scanner-layout .scanner-file-drop-overlay { border-color: #818cf8; background: #eef2fff5; color: #3730a3; }
-.scanner-layout .facsimile.real { background: #0f766e08; outline-color: #0f766e; }
+.scanner-layout .document-page.real-preview { isolation: isolate; }
+.scanner-layout .facsimile.real { background: transparent; outline-color: #0f766e; }
 
 /* Dense page actions wrap as groups instead of widening the document panel. */
 .scanner-layout .page-editor { gap: 6px; padding: 10px 14px; color: #64748b; background: #fff; border-color: #e2e8f0; font-size: 11px; }

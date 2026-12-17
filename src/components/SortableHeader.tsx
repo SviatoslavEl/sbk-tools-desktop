@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { SortDirection } from "../lib/tableSort";
 
 export function SortableHeader<Key extends string>({
@@ -6,12 +7,14 @@ export function SortableHeader<Key extends string>({
   active,
   direction,
   onSort,
+  resizeHandle,
 }: {
   label: string;
   column: Key;
   active: boolean;
   direction: SortDirection;
   onSort: (column: Key) => void;
+  resizeHandle?: ReactNode;
 }) {
   const currentOrder = active
     ? direction === "asc" ? "по возрастанию" : "по убыванию"
@@ -27,5 +30,6 @@ export function SortableHeader<Key extends string>({
     >
       <span>{label}</span><span aria-hidden="true">{active ? (direction === "asc" ? "↑" : "↓") : "↕"}</span>
     </button>
+    {resizeHandle}
   </th>;
 }

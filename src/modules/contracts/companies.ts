@@ -1,4 +1,4 @@
-import type { StoredRecord } from "../../lib/storage";
+import type { AttachmentInfo, StoredRecord } from "../../lib/storage";
 import { contractContactSummary, type ContractData } from "./types";
 
 export const affiliationTypes = ["Головная компания", "Дочерняя компания", "Филиал", "Компания группы", "Иная связь"] as const;
@@ -43,6 +43,34 @@ export interface AuthorizedSigner {
   document: PowerOfAttorneyDocument;
 }
 
+export const companyDocumentTypes = ["Учредительный документ", "Сертификат", "Лицензия", "Доверенность", "Прочее"] as const;
+export interface CompanyDocument extends AttachmentInfo {
+  id: string;
+  type: typeof companyDocumentTypes[number];
+  name: string;
+  number: string;
+  issuedAt: string;
+  expiresAt: string;
+  notes: string;
+}
+
+export function companyDocumentFields(company: CompanyCard) {
+  return (company.documents ?? []).flatMap((doc) => [doc.type, doc.name, doc.number, doc.fileName, doc.notes]);
+}
+
+// Missing or colliding legacy row IDs are regenerated on read. Compare the
+// actual file links and editable fields, not those transient identifiers.
+function rowContent({ id: _id, ...data }: CompanyDocument | AuthorizedSigner) {
+  return JSON.stringify(data);
+}
+
+export function companyAttachmentsChanged(before: CompanyCard, current: CompanyCard) {
+  const changed = (rows: (CompanyDocument | AuthorizedSigner)[], saved: (CompanyDocument | AuthorizedSigner)[]) =>
+    rows.length !== saved.length || rows.some((row, i) => rowContent(row) !== rowContent(saved[i]));
+  return changed(before.documents ?? [], current.documents ?? [])
+    || changed(before.authorizedSigners, current.authorizedSigners);
+}
+
 export interface CompanyCard {
   id: string;
   name: string;
@@ -58,6 +86,8 @@ export interface CompanyCard {
   affiliations: CompanyAffiliation[];
   decisionMakers: DecisionMaker[];
   authorizedSigners: AuthorizedSigner[];
+  // Keep the property absent on old cards so unrelated saves do not create history entries.
+  documents?: CompanyDocument[];
   archived: boolean;
   createdAt: string;
   updatedAt: string;
@@ -195,7 +225,27 @@ export function normalizeCompanyDirectory(value: CompanyDirectoryData | null | u
     existing.contact ||= company.contact;
     existing.notes ||= company.notes;
     if (!existing.decisionMakers.length && company.decisionMakers.length) existing.decisionMakers = company.decisionMakers;
-    if (!existing.authorizedSigners.length && company.authorizedSigners.length) existing.authorizedSigners = company.authorizedSigners;
+    if (company.authorizedSigners.length) {
+      const known = new Set(existing.authorizedSigners.map(rowContent));
+      const ids = new Set(existing.authorizedSigners.map((signer) => signer.id));
+      for (const signer of company.authorizedSigners) {
+        const key = rowContent(signer);
+        if (known.has(key)) continue;
+        const id = ids.has(signer.id) ? crypto.randomUUID() : signer.id;
+        existing.authorizedSigners.push({ ...signer, id });
+        ids.add(id);
+        known.add(key);
+      }
+    }
+    if (company.documents?.length) {
+      const documents = [...(existing.documents ?? [])];
+      for (const document of company.documents) {
+        if (documents.some((entry) => entry.relativePath === document.relativePath)) continue;
+        documents.push(documents.some((entry) => entry.id === document.id)
+          ? { ...document, id: crypto.randomUUID() } : document);
+      }
+      existing.documents = documents;
+    }
     if (!company.archived) existing.archived = false;
     if (company.scope === "internal") existing.scope = "internal";
     if (company.source === "manual") existing.source = "manual";
@@ -347,7 +397,9 @@ export function updateContractCompanyReference(contract: ContractData, previous:
     : normalizeCompanyName(name) === oldName;
   const isPerformer = matches(contract.performingLegalEntityId, contract.performingLegalEntity);
   const isCustomer = matches(contract.customerCompanyId, contract.customer);
-  if (!isPerformer && !isCustomer) return { contract, changed: false };
+  // Editing only a company's documents must not rewrite every related contract.
+  if ((!isPerformer || (contract.performingLegalEntityId === next.id && contract.performingLegalEntity === next.name))
+    && (!isCustomer || (contract.customerCompanyId === next.id && contract.customer === next.name))) return { contract, changed: false };
   return {
     changed: true,
     contract: {
@@ -383,6 +435,11 @@ export function validateCompany(company: CompanyCard, companies: CompanyCard[]):
   if (company.affiliations.some((item) => item.targetCompanyId === company.id)) errors.push("Компания не может быть связана сама с собой.");
   if (company.scope === "internal" && company.authorizedSigners.some((person) => !person.fullName.trim())) errors.push("Укажите ФИО каждого подписанта по доверенности.");
   if (company.scope === "internal" && company.authorizedSigners.some((person) => person.issuedAt && person.expiresAt && person.expiresAt < person.issuedAt)) errors.push("Срок доверенности не может заканчиваться раньше даты выдачи.");
+  for (const document of company.documents ?? []) {
+    if (!document.name.trim()) errors.push(`Укажите название для файла «${document.fileName}».`);
+    if (document.issuedAt && document.expiresAt && document.expiresAt < document.issuedAt)
+      errors.push(`В документе «${document.name.trim() || document.fileName}» окончание срока действия раньше даты выдачи.`);
+  }
   const relations = new Set<string>();
   for (const relation of company.affiliations) {
     const key = `${relation.targetCompanyId}|${relation.type}`;

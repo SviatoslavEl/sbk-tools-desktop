@@ -341,3 +341,18 @@
 .iw-chat-excerpt-list .iw-source-text-check { margin-block-start: 6px; color: var(--text); white-space: pre-wrap; }
 
 .iw-chat-citation-note { border-inline-start: 3px solid #c78616; margin: 8px 0; padding: 2px 8px; line-height: 1.5; font-size: 13px; }
+
+.iw-chat-sources .iw-project-delete {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 4px;
+  border-color: #f3c9ce;
+  color: var(--danger);
+  background: var(--surface);
+}
+.iw-chat-sources .iw-project-delete:enabled:hover {
+  color: #961b2c;
+  background: var(--danger-soft);
+  border-color: #e299a1;
+}

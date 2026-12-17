@@ -1,3 +1,4 @@
+import { MAX_AMOUNT, amountIssue } from "../calculator/amount";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
@@ -400,6 +401,8 @@ export function ProcurementEditor({
     try {
       if (item.nmcNotRequired === true && item.nmc === 0) throw new Error("Для переторжки нужна НМЦ, от которой считаются шаги снижения.");
       if (cost.trim() === "" || rebidVat === "") throw new Error("Укажите затраты без НДС и ставку НДС предложения.");
+      const issue = amountIssue(cost);
+      if (issue) throw new Error(issue);
       return { steps: buildRebidSteps(item.nmc, Number(cost), stepCount, reduction, rebidPreset, rebidVat), error: "" };
     } catch (reason) {
       return { steps: [], error: reason instanceof Error ? reason.message : String(reason) };
@@ -1086,7 +1089,7 @@ export function ProcurementEditor({
             <div className="form-grid">
               <label>
                 Затраты без НДС
-                <GroupedNumberInput min="0" step="0.01" value={cost}
+                <GroupedNumberInput min="0" max={MAX_AMOUNT} step="0.01" value={cost}
                   onValueChange={(numberText) => setCost(numberText)} />
               </label>
               <label>

@@ -30,6 +30,22 @@ const competitorNoVat = {
 };
 
 describe("calculator engine VAT model", () => {
+  it.each([1_000_000_000_000.01, 123.456, Number.POSITIVE_INFINITY])("refuses out-of-range or fractional kopeck costs %s", cost => {
+    const result = calculate(data({ cost, mode: "price-to-margin" }));
+    expect(result.valid).toBe(false);
+    expect(result.issues).toContainEqual(expect.objectContaining({ field: "cost", blocking: true }));
+  });
+  it.each([0, 0.29, 999_999_999_999.99, 1_000_000_000_000])("accepts valid currency costs %s", cost => {
+    const result = calculate(data({ cost, mode: "price-to-margin", proposedPrice: 1_000_000_000_000 }));
+    expect(result.issues.some(issue => issue.field === "cost")).toBe(false);
+  });
+  it("accepts a target price at the upper limit but does not silently cap a higher price", () => {
+    const atLimit = data({ cost: 1_000_000_000_000, targetValue: 0, priceVatRate: 0 });
+    expect(solveTarget(atLimit)).toMatchObject({ ok: true, priceNet: 1_000_000_000_000 });
+    expect(solveTarget({ ...atLimit, targetValue: 1 })).toMatchObject({
+      ok: false, issue: { code: "unreachable-target", blocking: true },
+    });
+  });
   it("blocks a calculation with a negative direct cost instead of silently clamping it", () => {
     const result = calculate(data({ cost: -1 }));
     expect(result.valid).toBe(false);

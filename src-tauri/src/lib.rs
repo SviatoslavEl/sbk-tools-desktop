@@ -50,6 +50,7 @@ mod proposals;
 mod publication;
 mod scanner_outputs;
 mod scanner_previews;
+mod scanner_warmup;
 mod workspace;
 #[cfg(test)]
 mod workspace_read_regression_tests;
@@ -953,6 +954,7 @@ fn disconnect_workspace_network_inner(
         authorize_network_disconnect(&workspace, gate, &password)?;
     }
     emit_network_status(&app);
+    scanner_warmup::stop();
     if let Ok(jobs) = state.scanner_jobs.lock() {
         for cancellation in jobs.values() {
             cancellation.store(true, Ordering::SeqCst);
@@ -2589,13 +2591,8 @@ fn validate_company_directory_payload(directory: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn write_company_directory(
-    transaction: &rusqlite::Transaction<'_>,
-    directory: &Value,
-    now: &str,
-) -> Result<(), String> {
-    validate_company_directory_payload(directory)?;
-    let previous: Option<String> = transaction
+fn stored_company_directory(connection: &Connection) -> Result<Value, String> {
+    let previous: Option<String> = connection
         .query_row(
             "SELECT payload FROM drafts WHERE key = ?1",
             [COMPANY_DIRECTORY_DRAFT_KEY],
@@ -2603,12 +2600,21 @@ fn write_company_directory(
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let previous: Value = previous
+    previous
         .as_deref()
         .map(serde_json::from_str)
         .transpose()
-        .map_err(|error| format!("Не удалось прочитать историю справочника: {error}"))?
-        .unwrap_or(Value::Null);
+        .map_err(|error| format!("Не удалось прочитать историю справочника: {error}"))
+        .map(|value| value.unwrap_or(Value::Null))
+}
+
+fn write_company_directory(
+    transaction: &rusqlite::Transaction<'_>,
+    directory: &Value,
+    now: &str,
+) -> Result<(), String> {
+    validate_company_directory_payload(directory)?;
+    let previous = stored_company_directory(transaction)?;
     let old_companies = previous
         .get("companies")
         .and_then(Value::as_array)
@@ -2828,7 +2834,9 @@ fn update_contract_bundle_transaction(
 fn update_contracts_and_company_directory_atomic(
     state: State<'_, AppState>,
     records: Vec<ImportRecord>,
-    mut directory: Value,
+    directory: Value,
+    attachment_session_id: Option<String>,
+    restore_company_id: Option<String>,
 ) -> Result<usize, String> {
     let _maintenance = state
         .maintenance
@@ -2836,17 +2844,123 @@ fn update_contracts_and_company_directory_atomic(
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     state.workspace.require_editor()?;
     let history_limit = configured_history_limit(&state.workspace.root);
-    let mut attachment_moves = Vec::new();
-    finalize_staged_attachments(
-        &mut directory,
+    update_company_bundle_with_attachments(
         &state.workspace.root,
+        records,
+        directory,
+        attachment_session_id.as_deref(),
+        restore_company_id.as_deref(),
+        history_limit,
+    )
+}
+
+fn company_in_directory<'a>(directory: &'a Value, id: &str) -> Result<&'a Value, String> {
+    directory["companies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|company| company["id"].as_str() == Some(id))
+        .ok_or_else(|| "Компания не найдена. Обновите справочник.".to_string())
+}
+
+fn company_files(company: &Value) -> impl Iterator<Item = &Value> {
+    company["documents"].as_array().into_iter().flatten().chain(
+        company["authorizedSigners"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|signer| signer.get("document"))
+            .filter(|doc| doc["relativePath"].as_str().is_some_and(|p| !p.is_empty())),
+    )
+}
+
+// Read only files being reintroduced by this restore. Checking unrelated or
+// unchanged files would turn a metadata edit into a scan of the network drive.
+fn verify_restored_company_files(root: &Path, old: &Value, restored: &Value) -> Result<(), String> {
+    for file in company_files(restored) {
+        let relative = file["relativePath"].as_str().unwrap_or_default();
+        let name = file["fileName"].as_str().unwrap_or("Документ");
+        if !relative.starts_with("attachments/contract-experience/")
+            || relative.contains(['\\', ':'])
+            || Path::new(relative)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(format!("Неверная ссылка на вложение «{name}» в истории."));
+        }
+        if company_files(old).any(|saved| {
+            file["relativePath"] == saved["relativePath"]
+                && file["sha256"] == saved["sha256"]
+                && file["sizeBytes"] == saved["sizeBytes"]
+        }) {
+            continue;
+        }
+        let path = authorized_document_path(root, &root.join(relative))
+            .map_err(|err| format!("Вложение «{name}» из истории недоступно. {err}"))?;
+        let module = root
+            .canonicalize()
+            .map_err(|_| "Рабочая папка недоступна")?
+            .join("attachments")
+            .join("contract-experience");
+        if !path.starts_with(module) {
+            return Err(format!("Вложение «{name}» вне папки договоров."));
+        }
+        if let Some(size) = file["sizeBytes"].as_u64() {
+            let metadata = path
+                .metadata()
+                .map_err(|_| format!("Не удалось прочитать «{name}»."))?;
+            if metadata.len() != size {
+                return Err(format!(
+                    "Размер вложения «{name}» изменился. Восстановление отменено."
+                ));
+            }
+        }
+        if let Some(hash) = file["sha256"].as_str().filter(|s| !s.is_empty()) {
+            let actual =
+                sha256_file(&path).map_err(|err| format!("Ошибка чтения «{name}». {err}"))?;
+            if !hash.eq_ignore_ascii_case(&actual) {
+                return Err(format!(
+                    "Вложение «{name}» изменилось. Восстановление отменено."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn update_company_bundle_with_attachments(
+    root: &Path,
+    records: Vec<ImportRecord>,
+    mut directory: Value,
+    attachment_session_id: Option<&str>,
+    restore_company_id: Option<&str>,
+    history_limit: i64,
+) -> Result<usize, String> {
+    // Each editor owns a staging UUID. Existing stored paths and the shared
+    // directory draft key stay unchanged, including legacy powers of attorney.
+    if attachment_session_id.is_some_and(|id| Uuid::parse_str(id).is_err()) {
+        return Err("Некорректный идентификатор сессии вложений компании".into());
+    }
+    let mut connection = open_database(root, "contract-experience")?;
+    if let Some(id) = restore_company_id {
+        let previous = stored_company_directory(&connection)?;
+        verify_restored_company_files(
+            root,
+            company_in_directory(&previous, id)?,
+            company_in_directory(&directory, id)?,
+        )?;
+    }
+    let mut attachment_moves = Vec::new();
+    let result = finalize_staged_attachments(
+        &mut directory,
+        root,
         "contract-experience",
-        COMPANY_DIRECTORY_DRAFT_KEY,
+        attachment_session_id.unwrap_or(COMPANY_DIRECTORY_DRAFT_KEY),
         &mut attachment_moves,
-    )?;
-    let mut connection = open_database(&state.workspace.root, "contract-experience")?;
-    let result =
-        update_contract_bundle_transaction(&mut connection, records, &directory, history_limit);
+    )
+    .and_then(|()| {
+        update_contract_bundle_transaction(&mut connection, records, &directory, history_limit)
+    });
     if result.is_err() {
         rollback_attachment_moves(&attachment_moves);
     }
@@ -3280,9 +3394,13 @@ fn stage_attachment(
     if source_size == 0 || source_size > MAX_ATTACHMENT_BYTES {
         return Err("Размер вложения должен быть больше нуля и не превышать 100 МБ".to_string());
     }
-    let original_name = if let Some((name, _)) = expected {
-        // Reserve bytes for the UUID prefix and suffix on filesystems with
-        // a byte-based file-name limit. The original display name is retained.
+    let name = expected
+        .map(|(name, _)| name)
+        .or_else(|| source.file_name().and_then(|name| name.to_str()))
+        .unwrap_or("file");
+    let original_name = if expected.is_some() || name.len() > 180 || name.chars().count() > 140 {
+        // A UUID prefix and the temporary extension count towards the byte
+        // limit, including for long Cyrillic names selected in the editor.
         let path = Path::new(name);
         let mut stem = safe_file_name(
             path.file_stem()
@@ -3292,17 +3410,16 @@ fn stage_attachment(
         while stem.len() > 160 {
             stem.pop();
         }
-        let extension = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("");
-        format!("{stem}.{extension}")
+        if let Some(extension) = path.extension().and_then(|value| value.to_str())
+            && !extension.is_empty()
+            && extension.len() <= 24
+        {
+            format!("{stem}.{}", safe_file_name(extension))
+        } else {
+            stem
+        }
     } else {
-        source
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(safe_file_name)
-            .unwrap_or_else(|| "file".to_string())
+        safe_file_name(name)
     };
     if !valid_attachment_session_id(record_id) {
         return Err("Некорректный идентификатор сессии вложений".to_string());
@@ -4634,6 +4751,41 @@ fn verify_runtime_file(path: &Path, expected: &RuntimeFileMeta) -> Result<(), St
     Ok(())
 }
 
+// Overlap hashing with local file I/O, but leave CPU for the foreground UI.
+// The two lanes are disjoint, both must succeed, and nothing persists across launches.
+fn verify_runtime_resources(
+    resources: &Path,
+    files: &BTreeMap<String, RuntimeFileMeta>,
+    parallel: bool,
+) -> Result<(), String> {
+    let check = |start, stride| {
+        for (relative, expected) in files.iter().skip(start).step_by(stride) {
+            let path = Path::new(relative);
+            if path
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+            {
+                return Err("Встроенный manifest содержит опасный путь".to_string());
+            }
+            verify_runtime_file(&resources.join(path), expected)?;
+        }
+        Ok(())
+    };
+    if !parallel {
+        return check(0, 1);
+    }
+    thread::scope(|scope| {
+        let Ok(other) = thread::Builder::new().spawn_scoped(scope, || check(1, 2)) else {
+            return check(0, 1);
+        };
+        let first = check(0, 2);
+        let second = other
+            .join()
+            .map_err(|_| "Проверка компонентов была прервана")?;
+        first.and(second)
+    })
+}
+
 fn verify_packaged_runtime(worker: &Path, runtime_root: &Path) -> Result<(), String> {
     RUNTIME_VERIFICATION
         .get_or_init(|| {
@@ -4646,18 +4798,11 @@ fn verify_packaged_runtime(worker: &Path, runtime_root: &Path) -> Result<(), Str
                     );
                 }
                 verify_runtime_file(worker, &manifest.worker)?;
-                let resources = runtime_root.join("resources");
-                for (relative, expected) in &manifest.resources {
-                    let relative_path = Path::new(relative);
-                    if relative_path
-                        .components()
-                        .any(|component| !matches!(component, Component::Normal(_)))
-                    {
-                        return Err("Встроенный manifest содержит опасный путь".to_string());
-                    }
-                    verify_runtime_file(&resources.join(relative_path), expected)?;
-                }
-                Ok(())
+                verify_runtime_resources(
+                    &runtime_root.join("resources"),
+                    &manifest.resources,
+                    thread::available_parallelism().is_ok_and(|count| count.get() >= 4),
+                )
             })
         })
         .clone()
@@ -5156,9 +5301,50 @@ fn run_scanner_worker(
     if cancellation.load(Ordering::Relaxed) {
         return Err("Обработка отменена. Исходный документ не изменён.".to_string());
     }
-    let mut child = command
+    let mut receive = |child, standby| {
+        receive_scanner_job(
+            child,
+            &operation,
+            &cancellation,
+            preview_output.as_deref(),
+            &mut guard,
+            standby,
+            |event| {
+                let _ = app.emit(
+                    "scanner-progress",
+                    serde_json::json!({ "jobId": job_id, "event": event }),
+                );
+            },
+        )
+    };
+    if operation == "preview"
+        && packaged_worker
+        && let Some(runtime) = runtime_root.as_deref()
+        && let Some(prepared) = scanner_warmup::acquire(&worker_path, runtime, &config_path)
+        && let Some(result) = receive(prepared, true)?
+    {
+        return Ok(result);
+    }
+    if cancellation.load(Ordering::Relaxed) {
+        return Err("Обработка отменена. Исходный документ не изменён.".to_string());
+    }
+    let child = command
         .spawn()
         .map_err(|error| format!("Не удалось запустить локальный модуль обработки: {error}"))?;
+    receive(child, false)?.ok_or_else(|| "Worker не вернул завершённый результат".to_string())
+}
+
+// Only an unused standby that exited without accepting the job can fall back
+// to the normal file-based launch. A document failure must never be replayed.
+fn receive_scanner_job(
+    mut child: Child,
+    operation: &str,
+    cancellation: &AtomicBool,
+    preview_output: Option<&Path>,
+    guard: &mut ScannerJobGuard,
+    standby: bool,
+    progress: impl Fn(&Value),
+) -> Result<Option<Value>, String> {
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         terminate_scanner_tree(&mut child);
         let _ = child.wait();
@@ -5175,7 +5361,7 @@ fn run_scanner_worker(
         let _ = BufReader::new(stderr).read_to_string(&mut text);
         text
     });
-    let expected_type = match operation.as_str() {
+    let expected_type = match operation {
         "preview" => "preview",
         "preparePreview" => "prepared",
         "extract" => "extraction",
@@ -5183,10 +5369,12 @@ fn run_scanner_worker(
     };
     let mut final_event = None;
     let mut error_event = None;
-    let accept_event = |event: Value,
-                        final_event: &mut Option<Value>,
-                        error_event: &mut Option<Value>| {
+    let mut accepted = false;
+    let mut accept_event = |event: Value,
+                            final_event: &mut Option<Value>,
+                            error_event: &mut Option<Value>| {
         match event.get("type").and_then(Value::as_str) {
+            Some("previewAccepted") => accepted = true,
             Some(kind) if kind == expected_type => *final_event = Some(event),
             Some("error") => *error_event = Some(event),
             _ => {}
@@ -5195,10 +5383,7 @@ fn run_scanner_worker(
     loop {
         while let Ok(line) = receiver.try_recv() {
             if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                let _ = app.emit(
-                    "scanner-progress",
-                    serde_json::json!({ "jobId": job_id, "event": &event }),
-                );
+                progress(&event);
                 accept_event(event, &mut final_event, &mut error_event);
             }
         }
@@ -5206,7 +5391,7 @@ fn run_scanner_worker(
             terminate_scanner_tree(&mut child);
             let _ = stdout_thread.join();
             let _ = stderr_thread.join();
-            if let Some(path) = &preview_output {
+            if let Some(path) = preview_output {
                 let _ = fs::remove_file(path);
             }
             return Err("Обработка отменена. Исходный документ не изменён.".to_string());
@@ -5229,8 +5414,11 @@ fn run_scanner_worker(
                 }
             }
             let stderr_text = stderr_thread.join().unwrap_or_default();
+            if standby && !accepted && error_event.is_none() && final_event.is_none() {
+                return Ok(None);
+            }
             if !status.success() {
-                if let Some(path) = &preview_output {
+                if let Some(path) = preview_output {
                     let _ = fs::remove_file(path);
                 }
                 let message = error_event
@@ -5252,13 +5440,13 @@ fn run_scanner_worker(
                 return Err(message);
             }
             let Some(mut event) = final_event else {
-                if let Some(path) = &preview_output {
+                if let Some(path) = preview_output {
                     let _ = fs::remove_file(path);
                 }
                 return Err("Worker не вернул завершённый результат".to_string());
             };
-            if let Err(error) = validate_scanner_result(&operation, &event) {
-                if let Some(path) = &preview_output {
+            if let Err(error) = validate_scanner_result(operation, &event) {
+                if let Some(path) = preview_output {
                     let _ = fs::remove_file(path);
                 }
                 return Err(error);
@@ -5275,7 +5463,7 @@ fn run_scanner_worker(
                 }
             }
             guard.keep_outputs = true;
-            return Ok(event);
+            return Ok(Some(event));
         }
         thread::sleep(Duration::from_millis(60));
     }
@@ -5819,6 +6007,7 @@ pub fn run() {
                     rotate_backups,
                     verify_backup,
                     restore_backup,
+                    scanner_warmup::scanner_prepare_preview,
                     scanner_run,
                     scanner_source_revision,
                     scanner_plan_outputs,
@@ -5835,8 +6024,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("SBK Tools could not start")
         .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit)
-                && let Some(state) = app.try_state::<AppState>()
+            if !matches!(event, tauri::RunEvent::Exit) {
+                return;
+            }
+            scanner_warmup::stop();
+            if let Some(state) = app.try_state::<AppState>()
                 && let Ok(_maintenance) = state.maintenance.lock()
                 && let Ok(workspace) = state.active_workspace()
             {
@@ -6028,6 +6220,51 @@ mod tests {
     }
 
     #[test]
+    fn scanner_runtime_checks_both_lanes_before_allowing_any_process() {
+        let root =
+            TemporaryDirectory(std::env::temp_dir().join(format!("sbk-check-{}", Uuid::new_v4())));
+        fs::create_dir(&root.0).unwrap();
+        let mut files = BTreeMap::new();
+        for index in 0..5 {
+            let file = format!("component-{index}");
+            let path = root.0.join(&file);
+            fs::write(&path, b"expected").unwrap();
+            files.insert(
+                file,
+                RuntimeFileMeta {
+                    size_bytes: 8,
+                    sha256: sha256_file(&path).unwrap(),
+                },
+            );
+        }
+        for parallel in [false, true] {
+            verify_runtime_resources(&root.0, &files, parallel).unwrap();
+            for name in files.keys() {
+                let path = root.0.join(name);
+                fs::write(&path, b"tampered").unwrap();
+                assert!(
+                    verify_runtime_resources(&root.0, &files, parallel)
+                        .unwrap_err()
+                        .contains(name)
+                );
+                fs::write(&path, b"expected").unwrap();
+            }
+        }
+        files.insert(
+            "../escape".into(),
+            RuntimeFileMeta {
+                size_bytes: 0,
+                sha256: String::new(),
+            },
+        );
+        assert!(
+            verify_runtime_resources(&root.0, &files, true)
+                .unwrap_err()
+                .contains("опасный путь")
+        );
+    }
+
+    #[test]
     fn scanner_runtime_falls_back_to_bundle_resources() {
         let executable =
             Path::new("/Applications/СБК Инструменты.app/Contents/MacOS/СБК Инструменты");
@@ -6056,6 +6293,134 @@ mod tests {
             "schemaVersion": 1,
             "companies": [{ "id": company_id, "name": name }]
         })
+    }
+
+    #[test]
+    fn company_files_are_isolated_retriable_and_preserved_in_history() {
+        let scratch = TemporaryDirectory(
+            std::env::temp_dir().join(format!("sbk-company-docs-{}", Uuid::new_v4())),
+        );
+        let root = &scratch.0;
+        ensure_workspace(root).unwrap();
+        let module = "contract-experience";
+        let company_id = Uuid::new_v4().to_string();
+        let session = Uuid::new_v4().to_string();
+        let other_session = Uuid::new_v4().to_string();
+        let source = root.join(format!("Устав {}.pdf", "Я".repeat(110)));
+        fs::write(&source, b"charter").unwrap();
+        let file = stage_attachment(root, &source, module, &session, None).unwrap();
+        fs::write(&source, b"authorization").unwrap();
+        let signer = stage_attachment(root, &source, module, &session, None).unwrap();
+        let mut directory = company_directory_value(&company_id, "Тест");
+        let company = &mut directory["companies"][0];
+        company["documents"] = serde_json::json!([file]);
+        company["authorizedSigners"] = serde_json::json!([{"document": signer}]);
+        let save = |value: Value, id: &str| {
+            update_company_bundle_with_attachments(root, vec![], value, Some(id), None, 100)
+        };
+        assert!(save(directory.clone(), &other_session).is_err());
+        let mut broken = directory.clone();
+        broken["companies"][0]["documents"][0]["relativePath"] =
+            Value::String(format!("attachment-staging/{module}/{session}/missing.pdf"));
+        assert!(save(broken, &session).is_err());
+        assert!(root.join(&signer.relative_path).is_file());
+        let mut invalid_company = directory.clone();
+        invalid_company["companies"][0]["name"] = Value::String(String::new());
+        assert!(save(invalid_company, &session).is_err());
+        assert!(root.join(&file.relative_path).is_file());
+        assert!(root.join(&signer.relative_path).is_file());
+        save(directory, &session).unwrap();
+        let connection = open_database(root, module).unwrap();
+        let raw: String = connection
+            .query_row(
+                "SELECT payload FROM drafts WHERE key = ?1",
+                [COMPANY_DIRECTORY_DRAFT_KEY],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut saved: Value = serde_json::from_str(&raw).unwrap();
+        let previous = saved["companies"][0].clone();
+        let read = |file: &Value| {
+            let path = root.join(file["relativePath"].as_str().unwrap());
+            fs::read(authorized_document_path(root, &path).unwrap()).unwrap()
+        };
+        assert_eq!(read(&previous["documents"][0]), b"charter");
+        assert_eq!(
+            read(&previous["authorizedSigners"][0]["document"]),
+            b"authorization"
+        );
+        saved["companies"][0]["documents"] = serde_json::json!([]);
+        save(saved, &other_session).unwrap();
+        let snapshot: String = connection
+            .query_row(
+                "SELECT snapshot FROM history WHERE record_id = ?1 AND action = 'updated'",
+                [format!("company:{company_id}")],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&snapshot).unwrap(), previous);
+        assert_eq!(
+            attachments::audit(root, &[module], true)
+                .unwrap()
+                .removed_files,
+            0
+        );
+        assert_eq!(read(&previous["documents"][0]), b"charter");
+
+        let restored = serde_json::json!({"schemaVersion": 1, "companies": [previous]});
+        let restore = |value| {
+            update_company_bundle_with_attachments(
+                root,
+                vec![],
+                value,
+                None,
+                Some(&company_id),
+                100,
+            )
+        };
+        let file_path = root.join(previous["documents"][0]["relativePath"].as_str().unwrap());
+        let signer_path = root.join(
+            previous["authorizedSigners"][0]["document"]["relativePath"]
+                .as_str()
+                .unwrap(),
+        );
+        let mut wrong_module = restored.clone();
+        wrong_module["companies"][0]["documents"][0]["relativePath"] =
+            serde_json::json!("attachments/staff/test.pdf");
+        assert!(
+            restore(wrong_module)
+                .unwrap_err()
+                .contains("Неверная ссылка")
+        );
+        fs::write(&file_path, b"changed").unwrap();
+        assert!(
+            restore(restored.clone())
+                .unwrap_err()
+                .contains("изменилось")
+        );
+        fs::remove_file(&file_path).unwrap();
+        assert!(
+            restore(restored.clone())
+                .unwrap_err()
+                .contains("недоступно")
+        );
+        assert_eq!(
+            stored_company_directory(&connection).unwrap()["companies"][0]["documents"],
+            serde_json::json!([])
+        );
+        fs::write(&file_path, b"charter").unwrap();
+        fs::remove_file(&signer_path).unwrap();
+        let mut with_optional_signer = restored.clone();
+        with_optional_signer["companies"][0]["authorizedSigners"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"document": {}}));
+        restore(with_optional_signer)
+            .expect("unchanged signer and empty file fields should not be read");
+        let mut without_signers = restored.clone();
+        without_signers["companies"][0]["authorizedSigners"] = serde_json::json!([]);
+        save(without_signers, &session).unwrap();
+        assert!(restore(restored).unwrap_err().contains("недоступно"));
     }
 
     #[test]

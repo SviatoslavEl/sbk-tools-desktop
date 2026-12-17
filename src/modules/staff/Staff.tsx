@@ -71,6 +71,7 @@ import { pruneStaffDocumentSelection, selectedStaffAttachmentPaths } from "./doc
 import { staffEmailHint, validateStaffEmail } from "./emailValidation";
 import { StaffReadCard } from "./StaffReadCard";
 import { StaffOptionalDateField } from "./StaffOptionalDateField";
+import { useRegistryColumnWidths } from "../contracts/RegistryColumnWidths";
 import { RegistryTableView, useRegistryColumns, type RegistryColumn } from "../contracts/RegistryTableView";
 import { RegistryExportMenu } from "../contracts/RegistryExportMenu";
 import { RegistryCellText, RegistryScrollHint } from "../contracts/RegistryOverviewCells";
@@ -143,12 +144,21 @@ const requiredStaffImportFields: ImportRequiredField<StaffData>[] = [
   },
 ];
 
-const registryColumns: RegistryColumn[] = [
-  { key: "name", label: "ФИО", compact: true }, { key: "legalEntity", label: "Юрлицо", compact: false }, { key: "department", label: "Отдел", compact: false }, { key: "position", label: "Должность", compact: true }, { key: "basis", label: "Основание", compact: true }, { key: "status", label: "Статус", compact: false }, { key: "qualification", label: "Квалификация", compact: false }, { key: "document", label: "Документы", compact: false }, { key: "readiness", label: "Полнота карточки", compact: true },
+const registryColumns: (RegistryColumn & { key: StaffSortKey; width: number; heading?: string })[] = [
+  { key: "name", label: "ФИО", compact: true, width: 143 },
+  { key: "legalEntity", label: "Юрлицо", compact: false, width: 154 },
+  { key: "department", label: "Отдел", compact: false, width: 144 },
+  { key: "position", label: "Должность", heading: "Должность / роль", compact: true, width: 117 },
+  { key: "basis", label: "Основание", compact: true, width: 111 },
+  { key: "status", label: "Статус", compact: false, width: 124 },
+  { key: "qualification", label: "Квалификация", compact: false, width: 170 },
+  { key: "document", label: "Документы", heading: "Самый срочный документ", compact: false, width: 170 },
+  { key: "readiness", label: "Полнота карточки", compact: true, width: 129 },
 ];
 
 export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandoff, onIntelligenceHandoffConsumed }: { openRecordId?: string; onRecordOpened?: () => void; intelligenceHandoff?: Extract<IntelligenceHandoff, { destination: "staff" }>; onIntelligenceHandoffConsumed?: () => void } = {}) {
   const tableColumns = useRegistryColumns("staff", registryColumns);
+  const sizing = useRegistryColumnWidths("staff", registryColumns, tableColumns.selected);
   const workspaceAccess = useWorkspaceAccess();
   const readOnly = !workspaceAccess.editor;
   const store = useRecords<StaffData>("staff");
@@ -906,18 +916,20 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
         </div>
       )}
       <div className="surface table-surface registry-overview-surface">
-        <RegistryTableView count={filtered.length} cacheNotice={store.cacheNotice} columns={registryColumns} selected={tableColumns.selected} onChange={tableColumns.update} />
-        <RegistryScrollHint id="staff-scroll-hint" />
-        <div className="table-scroll registry-overview-scroll" role="region" aria-label="Кадровый реестр" aria-describedby="staff-scroll-hint" tabIndex={0}>
-          <table className="registry-staff-table registry-compact-table registry-overview-table">
+        <RegistryTableView count={filtered.length} cacheNotice={store.cacheNotice} columns={registryColumns} selected={tableColumns.selected} onChange={tableColumns.update} resetWidths={sizing.resetButton} />
+        <RegistryScrollHint resizable id="staff-scroll-hint" />
+        <div {...sizing.scrollProps} className="table-scroll registry-overview-scroll" role="region" aria-label="Кадровый реестр" aria-describedby="staff-scroll-hint" tabIndex={0}>
+          <table className="registry-staff-table registry-compact-table registry-overview-table" {...sizing.tableProps}>
+            {sizing.colgroup}
             <thead>
               <tr>
                 <th className="selection-cell"><input type="checkbox" aria-label="Выбрать все найденные кадровые карточки" checked={filtered.length > 0 && filtered.every((record) => selectedRegistryStaff.has(record.id))} ref={(input) => { if (input) input.indeterminate = filtered.some((record) => selectedRegistryStaff.has(record.id)) && !filtered.every((record) => selectedRegistryStaff.has(record.id)); }} onChange={(event) => { const checked = event.target.checked; setSelectedRegistryStaff((current) => { const next = new Set(current); filtered.forEach((record) => checked ? next.add(record.id) : next.delete(record.id)); return next; }); }} /></th>
-                {([[
-                  "name", "ФИО"], ["legalEntity", "Юрлицо"], ["department", "Отдел"],
-                  ["position", "Должность / роль"], ["basis", "Основание"], ["status", "Статус"],
-                  ["qualification", "Квалификация"], ["document", "Самый срочный документ"], ["readiness", "Полнота карточки"],
-                ] as Array<[StaffSortKey, string]>).filter(([column]) => tableColumns.visible(column)).map(([column, label]) => <SortableHeader key={column} label={label} column={column} active={sort.key === column} direction={sort.direction} onSort={(key) => setSort((current) => toggleSort(current, key))} />)}
+                {registryColumns.filter(({ key }) => tableColumns.visible(key)).map(({ key: column, label, heading }) => (
+                  <SortableHeader key={column} label={heading || label} column={column}
+                    active={sort.key === column} direction={sort.direction}
+                    onSort={(key) => setSort((current) => toggleSort(current, key))}
+                    resizeHandle={sizing.grip(column, heading || label)} />
+                ))}
                 <th className="registry-row-actions" scope="col">Действия</th>
               </tr>
             </thead>
@@ -1010,24 +1022,24 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                       </td>}
                       <td className="registry-row-actions">
                         <div className="row-actions">
-                            <button
-                              className="secondary small"
-                              type="button"
-                              aria-label={`${readOnly ? "Открыть" : "Редактировать"} сотрудника ${item.fullName}`}
-                              onClick={() => setEditing(record)}
-                            >
-                              Открыть
-                            </button>
-                            {!readOnly && <button
-                              className="icon-button danger"
-                              type="button"
-                              aria-label={`Архивировать ${item.fullName}`}
-                              onClick={() => setArchiving(record)}
-                            >
-                              ×
-                            </button>}
-                          </div>
-                        <VersionHistory module="staff" id={record.id} title={record.title} payload={record.payload} />
+                          <button
+                            className="secondary small"
+                            type="button"
+                            aria-label={`${readOnly ? "Открыть" : "Редактировать"} сотрудника ${item.fullName}`}
+                            onClick={() => setEditing(record)}
+                          >
+                            Открыть
+                          </button>
+                          <VersionHistory module="staff" id={record.id} title={record.title} payload={record.payload} />
+                          {!readOnly && <button
+                            className="icon-button danger"
+                            type="button"
+                            aria-label={`Архивировать ${item.fullName}`}
+                            onClick={() => setArchiving(record)}
+                          >
+                            ×
+                          </button>}
+                        </div>
                       </td>
                     </tr>
                   </Fragment>

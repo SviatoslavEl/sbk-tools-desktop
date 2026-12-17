@@ -11,11 +11,13 @@ import { documentExpiry } from "../staff/requirements";
 import type { StaffData } from "../staff/types";
 import { ToolIcon } from "../../components/ToolIcon";
 import { buildTaskQueue, taskPeriods, type DashboardTool } from "./tasks";
+import { prepareAfterDashboardPaint } from "../scanner/previewWarmup";
 import "./dashboard.css";
 
 const date = (value: string) => value ? new Date(`${value}T00:00:00`).toLocaleDateString("ru-RU") : "—";
 
 export function Dashboard({ onNavigate }: { onNavigate?: (tool: DashboardTool, recordId?: string) => void }) {
+  useEffect(prepareAfterDashboardPaint, []);
   const procurements = useRecords<ProcurementData>("procurement");
   const contracts = useRecords<ContractData>("contract-experience");
   const staff = useRecords<StaffData>("staff");

@@ -79,6 +79,7 @@ beforeEach(() => {
   runtime.slots = []; runtime.effects = []; runtime.preview.mockReset(); runtime.invoke.mockReset(); runtime.chooseOpen.mockReset().mockResolvedValue("/synthetic/unrelated.pdf"); runtime.chooseSave.mockReset().mockResolvedValue("/synthetic/ocr.pdf"); runtime.journalSave.mockReset().mockResolvedValue(undefined); ready.mockReset();
   runtime.listenForDrop.mockReset().mockResolvedValue(() => undefined);
   runtime.invoke.mockImplementation(async (command: string) => {
+    if (command === "scanner_prepare_preview") return;
     if (command === "scanner_source_revision") return runtime.outputRevision;
     if (command === "scanner_run") return { outputPath: "/synthetic/ocr.pdf", outputSha256: "c".repeat(64), ocrText: "Распознанный синтетический текст", outputBytes: 900, originalBytes: 1000 };
     if (command === "scanner_cancel" || command === "delete_runtime_file") return;
@@ -92,6 +93,22 @@ beforeEach(() => {
 afterEach(() => { for (const slot of runtime.slots) slot.cleanup?.(); vi.unstubAllGlobals(); });
 
 describe("scanner image inputs", () => {
+  it("only requests an empty local standby for an active, connected desktop scanner", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {} });
+    props = { active: false }; render(); await flush();
+    runtime.paused = true; props = { active: true }; render(); await flush();
+    expect(runtime.invoke.mock.calls.some(([name]) => name === "scanner_prepare_preview")).toBe(false);
+    runtime.paused = false; render(); await flush();
+    expect(runtime.invoke.mock.calls.filter(([name]) => name === "scanner_prepare_preview")).toEqual([["scanner_prepare_preview", { background: false }]]);
+    expect(runtime.preview).not.toHaveBeenCalled();
+    runtime.chooseOpen.mockResolvedValue("/synthetic/Образец.pdf");
+    button("Выбрать файл").props.onClick!(); await flush();
+    props = { active: false }; render(); await flush();
+    props = { active: true }; render(); await flush();
+    expect(runtime.invoke.mock.calls.filter(([name]) => name === "scanner_prepare_preview")).toHaveLength(1);
+    expect(runtime.preview).toHaveBeenCalledExactlyOnceWith("/synthetic/Образец.pdf");
+  });
+
   it("offers both JPEG extensions and PNG in the file picker and opens the selected JPEG", async () => {
     props = {};
     runtime.chooseOpen.mockResolvedValue("/synthetic/Оборот.JPEG");

@@ -222,6 +222,13 @@ export function facsimilePreviewGeometry(placement: FacsimilePlacementPayload, m
     y: top + (rotatedHeight - height) / 2, width: width / pageAspect, height, rotation: placement.rotation };
 }
 
+export function facsimileInkStyle(placement: Pick<FacsimileGeometry, "opacity" | "removeLightBackground">) {
+  return {
+    opacity: placement.opacity,
+    filter: placement.removeLightBackground ? `brightness(${255 / 239})` : "none",
+  };
+}
+
 export function facsimileOverlayStyle(placement: FacsimilePlacementPayload, metrics?: FacsimilePreviewMetrics) {
   const derived = metrics ? facsimilePreviewGeometry(placement, metrics) : undefined;
   const displayed = derived || placement;
@@ -235,6 +242,9 @@ export function facsimileOverlayStyle(placement: FacsimilePlacementPayload, metr
       ? { height: `${derived.height * 100}%`, minHeight: 0 } : {}),
     transform: `rotate(${displayed.rotation}deg)`,
     transformOrigin: "center center",
+    // The rotated wrapper creates a stacking context. Blend the wrapper
+    // with the page, otherwise the image only sees the wrapper background.
+    mixBlendMode: placement.removeLightBackground ? "multiply" : "normal",
   } as const;
 }
 

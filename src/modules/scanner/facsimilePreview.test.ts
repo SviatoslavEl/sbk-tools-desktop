@@ -6,6 +6,7 @@ import {
   buildFacsimilePlacements,
   facsimileAppliesTo,
   facsimileGeometry,
+  facsimileInkStyle,
   facsimileOverlayStyle,
   facsimilePreviewGeometry,
   previewCacheKey,
@@ -111,6 +112,15 @@ describe("facsimile preview model", () => {
       expect(bounds.left + 1e-12).toBeGreaterThanOrEqual(x); expect(bounds.top + 1e-12).toBeGreaterThanOrEqual(y);
       expect(bounds.right - 1e-12).toBeLessThanOrEqual(x + width); expect(bounds.bottom - 1e-12).toBeLessThanOrEqual(y + height);
     }
+  });
+
+  it("blends the entire rotated layer and keeps the opacity on the image", () => {
+    const placement = buildFacsimilePlacement({ ...editable, removeLightBackground: true }, { application: "all", pages: [] });
+    expect(facsimileOverlayStyle(placement).mixBlendMode).toBe("multiply");
+    expect(facsimileInkStyle(placement)).toEqual({ opacity: editable.opacity, filter: `brightness(${255 / 239})` });
+    const withPaper = { ...placement, removeLightBackground: false };
+    expect(facsimileOverlayStyle(withPaper).mixBlendMode).toBe("normal");
+    expect(facsimileInkStyle(withPaper).filter).toBe("none");
   });
 
   it("keeps the latest rotation in both the DOM overlay and worker payload", () => {

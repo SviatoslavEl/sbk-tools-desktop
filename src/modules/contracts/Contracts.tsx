@@ -58,6 +58,7 @@ import { CompanyNameField, useCompanyDirectory } from "./CompanyDirectory";
 import { contractCompanySelectionErrors, normalizeCompanyName, resolveCompanyReference, type CompanyCard } from "./companies";
 import { ContractReadCard } from "./RegistryReadCard";
 import { contractAmountText } from "./contractAmount";
+import { useRegistryColumnWidths } from "./RegistryColumnWidths";
 import { RegistryTableView, useRegistryColumns, type RegistryColumn } from "./RegistryTableView";
 import { RegistryExportMenu } from "./RegistryExportMenu";
 import { RegistryCellText, RegistryScrollHint } from "./RegistryOverviewCells";
@@ -72,8 +73,18 @@ const money = (value: number) =>
 const date = (value: string) =>
   value ? new Date(`${value}T00:00:00`).toLocaleDateString("ru-RU") : "—";
 type ContractSortKey = "number" | "performer" | "customer" | "subject" | "amount" | "period" | "stage" | "payment" | "acts" | "importantDate" | "responsible";
-const registryColumns: RegistryColumn[] = [
-  { key: "number", label: "Номер и дата", compact: true }, { key: "performer", label: "Юрлицо", compact: false }, { key: "customer", label: "Заказчик", compact: true }, { key: "subject", label: "Предмет", compact: false }, { key: "amount", label: "Сумма", compact: true }, { key: "period", label: "Период", compact: false }, { key: "stage", label: "Стадия", compact: true }, { key: "payment", label: "Оплата", compact: false }, { key: "acts", label: "Акты", compact: false }, { key: "importantDate", label: "Важная дата", compact: false }, { key: "responsible", label: "Ответственный", compact: false },
+const registryColumns: (RegistryColumn & { key: ContractSortKey; width: number; heading?: string })[] = [
+  { key: "number", label: "Номер и дата", compact: true, width: 123 },
+  { key: "performer", label: "Юрлицо", heading: "Юрлицо-исполнитель", compact: false, width: 165 },
+  { key: "customer", label: "Заказчик", compact: true, width: 143 },
+  { key: "subject", label: "Предмет", compact: false, width: 220 },
+  { key: "amount", label: "Сумма", compact: true, width: 127 },
+  { key: "period", label: "Период", compact: false, width: 180 },
+  { key: "stage", label: "Стадия", compact: true, width: 107 },
+  { key: "payment", label: "Оплата", compact: false, width: 118 },
+  { key: "acts", label: "Акты", compact: false, width: 120 },
+  { key: "importantDate", label: "Важная дата", compact: false, width: 128 },
+  { key: "responsible", label: "Ответственный", compact: false, width: 150 },
 ];
 const contractHeaders = [
   "Юрлицо-исполнитель",
@@ -389,6 +400,7 @@ export function mergeContractImportUpdate(
 export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHandoff, onIntelligenceHandoffConsumed }: { openRecordId?: string; onRecordOpened?: () => void; intelligenceHandoff?: Extract<IntelligenceHandoff, { destination: "contracts" }>; onIntelligenceHandoffConsumed?: () => void } = {}) {
   const store = useRecords<ContractData>("contract-experience");
   const tableColumns = useRegistryColumns("contracts", registryColumns);
+  const sizing = useRegistryColumnWidths("contracts", registryColumns, tableColumns.selected);
   const companyDirectory = useCompanyDirectory(store.records);
   const [search, setSearch] = useViewState("contracts.search", "");
   const [stageFilter, setStageFilter] = useViewState("contracts.stageFilter", "");
@@ -1175,18 +1187,20 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
         </div>
       )}
       <div className="surface table-surface registry-overview-surface">
-        <RegistryTableView count={filtered.length} cacheNotice={store.cacheNotice} columns={registryColumns} selected={tableColumns.selected} onChange={tableColumns.update} />
-        <RegistryScrollHint id="contracts-scroll-hint" />
-        <div className="table-scroll registry-overview-scroll" role="region" aria-label="Список договоров" aria-describedby="contracts-scroll-hint" tabIndex={0}>
-          <table className="registry-contracts-table registry-compact-table registry-overview-table">
+        <RegistryTableView count={filtered.length} cacheNotice={store.cacheNotice} columns={registryColumns} selected={tableColumns.selected} onChange={tableColumns.update} resetWidths={sizing.resetButton} />
+        <RegistryScrollHint resizable id="contracts-scroll-hint" />
+        <div {...sizing.scrollProps} className="table-scroll registry-overview-scroll" role="region" aria-label="Список договоров" aria-describedby="contracts-scroll-hint" tabIndex={0}>
+          <table className="registry-contracts-table registry-compact-table registry-overview-table" {...sizing.tableProps}>
+            {sizing.colgroup}
             <thead>
               <tr>
                 <th className="selection-cell"><input type="checkbox" aria-label="Выбрать все найденные договоры" checked={filtered.length > 0 && filtered.every((record) => selectedRegistryContracts.has(record.id))} onChange={(event) => setSelectedRegistryContracts((current) => { const next = new Set(current); filtered.forEach((record) => event.target.checked ? next.add(record.id) : next.delete(record.id)); return next; })} /></th>
-                {([[
-                  "number", "Номер и дата"], ["performer", "Юрлицо-исполнитель"], ["customer", "Заказчик"],
-                  ["subject", "Предмет"], ["amount", "Сумма"], ["period", "Период"], ["stage", "Стадия"],
-                  ["payment", "Оплата"], ["acts", "Акты"], ["importantDate", "Важная дата"], ["responsible", "Ответственный"],
-                ] as Array<[ContractSortKey, string]>).filter(([column]) => tableColumns.visible(column)).map(([column, label]) => <SortableHeader key={column} label={label} column={column} active={sort?.key === column} direction={sort?.direction || "asc"} onSort={(key) => setSort((current) => toggleSort(current, key))} />)}
+                {registryColumns.filter(({ key }) => tableColumns.visible(key)).map(({ key: column, label, heading }) => (
+                  <SortableHeader key={column} label={heading || label} column={column}
+                    active={sort?.key === column} direction={sort?.direction || "asc"}
+                    onSort={(key) => setSort((current) => toggleSort(current, key))}
+                    resizeHandle={sizing.grip(column, heading || label)} />
+                ))}
                 <th className="registry-row-actions" scope="col">Действия</th>
               </tr>
             </thead>
@@ -1213,7 +1227,6 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                           <small>{date(item.date)}</small>
                         </button>
                       )}
-                      <VersionHistory module="contract-experience" id={record.id} title={record.title} payload={record.payload} />
                     </td>
                     {tableColumns.visible("performer") && <td>
                       {item.performingLegalEntity ? <RegistryCellText text={item.performingLegalEntity} /> : <span className="field-error">Не указано</span>}
@@ -1260,23 +1273,24 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                     {tableColumns.visible("responsible") && <td><RegistryCellText text={item.responsible || "—"} /></td>}
                     <td className="registry-row-actions">
                       <div className="row-actions">
-                          <button
-                            className="secondary small"
-                            type="button"
-                            aria-label={`${readOnly ? "Открыть" : "Редактировать"} договор ${item.number}`}
-                            onClick={() => setEditing(record)}
-                          >
-                            Открыть
-                          </button>
-                          {!readOnly && <button
-                            className="icon-button danger"
-                            type="button"
-                            aria-label={`Архивировать ${item.number}`}
-                            onClick={() => setArchiving(record)}
-                          >
-                            ×
-                          </button>}
-                        </div>
+                        <button
+                          className="secondary small"
+                          type="button"
+                          aria-label={`${readOnly ? "Открыть" : "Редактировать"} договор ${item.number}`}
+                          onClick={() => setEditing(record)}
+                        >
+                          Открыть
+                        </button>
+                        <VersionHistory module="contract-experience" id={record.id} title={record.title} payload={record.payload} />
+                        {!readOnly && <button
+                          className="icon-button danger"
+                          type="button"
+                          aria-label={`Архивировать ${item.number}`}
+                          onClick={() => setArchiving(record)}
+                        >
+                          ×
+                        </button>}
+                      </div>
                     </td>
                   </tr>
                 );

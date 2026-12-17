@@ -1,3 +1,4 @@
+import { MAX_AMOUNT, amountIssue } from "../calculator/amount";
 import { useContext, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Dialog } from "../../components/Dialog";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
@@ -152,13 +153,13 @@ export function ChatCalculator({ messages, onClose, onOpenRegular, onUseCalculat
         <label className="wide">Цель расчёта<select value={values.mode} onChange={(e) => update({ mode: e.target.value as CalculatorData["mode"] })}>
           <option value="price-to-margin">Прибыль по известной цене</option><option value="margin-to-price">Цена по марже или наценке</option>
         </select></label>
-        <label>Себестоимость без НДС, ₽<GroupedNumberInput value={values.cost} min={0} required placeholder="Укажите сумму" onValueChange={(cost) => update({ cost })} /></label>
+        <label>Себестоимость без НДС, ₽<GroupedNumberInput value={values.cost} min={0} max={MAX_AMOUNT} step={0.01} required placeholder="Укажите сумму" onValueChange={(cost) => update({ cost })} />{amountIssue(values.cost) && <small className="field-error" role="alert">{amountIssue(values.cost)}</small>}</label>
         <label>НДС заказчику<select value={values.vatRate} required onChange={(e) => update({ vatRate: e.target.value === "" ? "" : Number(e.target.value) as CalculatorData["priceVatRate"] })}>
           <option value="">Выберите ставку</option>
           {vatRates.map((rate) => <option value={rate} key={rate}>{rate === 0 ? "Без НДС" : `${rate}%`}</option>)}
         </select></label>
         {byPrice ? <>
-          <label>Предлагаемая цена, ₽<GroupedNumberInput value={values.price} min={0.01} required placeholder="Укажите сумму" onValueChange={(price) => update({ price })} /></label>
+          <label>Предлагаемая цена, ₽<GroupedNumberInput value={values.price} min={0.01} max={MAX_AMOUNT} step={0.01} required placeholder="Укажите сумму" onValueChange={(price) => update({ price })} />{amountIssue(values.price) && <small className="field-error" role="alert">{amountIssue(values.price)}</small>}</label>
           <label>Формат цены<select value={values.priceType} onChange={(e) => update({ priceType: e.target.value as CalculatorData["priceAmountType"] })}>
             <option value="with-vat">С НДС</option><option value="without-vat">Без НДС</option>
           </select></label>

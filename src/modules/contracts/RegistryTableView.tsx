@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 export interface RegistryColumn { key: string; label: string; compact: boolean }
 export function normalizeRegistryColumns(value: unknown, columns: RegistryColumn[]): string[] {
@@ -21,12 +21,13 @@ export function useRegistryColumns(name: "contracts" | "staff", columns: Registr
   return { selected, update, visible: (key: string) => selected.includes(key) };
 }
 
-export function RegistryTableView({ columns, selected, onChange, count, cacheNotice = "" }: { columns: RegistryColumn[]; selected: string[]; onChange: (keys: string[]) => void; count: number; cacheNotice?: string }) {
+export function RegistryTableView({ columns, selected, onChange, count, cacheNotice = "", resetWidths }: { columns: RegistryColumn[]; selected: string[]; onChange: (keys: string[]) => void; count: number; cacheNotice?: string; resetWidths?: ReactNode }) {
   return <div className="registry-display-options" data-workspace-viewer-allowed>
     <strong role="status">Найдено: {count}</strong>
     {cacheNotice && <small role="status" title={cacheNotice}>{cacheNotice}</small>}
     <button className="secondary small" type="button" onClick={() => onChange(columns.filter((column) => column.compact).map((column) => column.key))}>Кратко</button>
     <button className="secondary small" type="button" onClick={() => onChange(columns.map((column) => column.key))}>Подробно</button>
+    {resetWidths}
     <details><summary>Столбцы ({selected.length})</summary><div className="column-options">{columns.map((column, index) => <label className="checkbox-row" key={column.key}><input type="checkbox" disabled={index === 0} checked={selected.includes(column.key)} onChange={(event) => onChange(event.target.checked ? [...selected, column.key] : selected.filter((key) => key !== column.key))} />{column.label}</label>)}</div></details>
   </div>;
 }

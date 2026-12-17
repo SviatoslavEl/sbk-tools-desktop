@@ -49,17 +49,23 @@ def run_smoke(worker: Path, runtime: Path, directory: Path) -> dict:
     environment["SCANDOCUMENT_RESOURCE_ROOT"] = str(runtime.resolve())
     reports = []
 
-    def run(operation: str, config: dict, label: str, expect_success: bool = True) -> tuple[dict, list[dict]]:
+    def run(operation: str, config: dict, label: str, expect_success: bool = True, *, standby: bool = False) -> tuple[dict, list[dict]]:
         config_path = directory / f"{label}.json"
         config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         started = time.perf_counter()
-        result = subprocess.run([str(worker.resolve()), operation, "--config", str(config_path)],
+        arguments = ["--standby"] if standby else ["--config", str(config_path)]
+        result = subprocess.run([str(worker.resolve()), operation, *arguments],
+                                input=str(config_path) if standby else None,
                                 env=environment, capture_output=True, text=True, encoding="utf-8", timeout=300)
         elapsed = time.perf_counter() - started
         (directory / f"{label}.jsonl").write_text(result.stdout, encoding="utf-8")
         (directory / f"{label}.stderr.log").write_text(result.stderr, encoding="utf-8")
         events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
         assert events, f"{label}: worker returned no events: {result.stderr[-1500:]}"
+        if standby:
+            assert events[:2] == [{"type": kind, "protocolVersion": 2} for kind in ("previewReady", "previewAccepted")], (
+                f"{label}: standby process did not accept its private job"
+            )
         if expect_success:
             assert result.returncode == 0, f"{label}: {events[-1]}"
         else:
@@ -88,7 +94,8 @@ def run_smoke(worker: Path, runtime: Path, directory: Path) -> dict:
         base = {"protocolVersion": 2, "inputPath": str(source), "preset": "Офисный скан", "seed": 42,
                 "previewCacheDir": str(cache), "settings": {"dpi": 96, "jpeg_quality": 40}}
         first_path = directory / f"{kind}-first.png"
-        first, _ = run("preview", {**base, "pageIndex": 0, "outputPath": str(first_path)}, f"{kind}-first")
+        first, _ = run("preview", {**base, "pageIndex": 0, "outputPath": str(first_path)}, f"{kind}-first",
+                       standby=kind == "pdf")
         count = first["pageCount"]
         assert count >= 3, f"{kind}: fixture has too few pages"
         fingerprint = first["sourceFingerprint"]
