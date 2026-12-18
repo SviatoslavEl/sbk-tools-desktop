@@ -57,7 +57,7 @@ export function ServerSettings({ server, locked, editing, onEdit, onSave }: Prop
   }
 
   return (
-    <div className="devices-server" data-workspace-managed-disabled="true">
+    <div className="devices-server">
       <div className="devices-server-title">
         <span>Сервер ID · <strong>{profile?.host ?? (server.kind === "public" ? "Публичный RustDesk" : "Недоступен")}</strong></span>
         {!editing && !locked && <button className="secondary" type="button" onClick={edit}>Настроить</button>}

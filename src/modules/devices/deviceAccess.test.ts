@@ -230,6 +230,17 @@ describe("Saved RustDesk computer", () => {
 });
 
 describe("RustDesk server profile", () => {
+  it.each([false, true])("lets the workspace restore server controls after reconnect (editing=%s)", (editing) => {
+    const form = renderToStaticMarkup(createElement(ServerSettings, {
+      server: { kind: "saved", profile }, locked: false, editing, onEdit: vi.fn(), onSave: vi.fn(),
+    }));
+    expect(form).toContain(editing ? "Сохранить" : "Настроить");
+    // The form's disabled state is not driven by network status in React.
+    // Both disabling and restoring its controls belong to the network boundary.
+    expect(form).not.toContain("data-workspace-managed-disabled");
+    expect(form).not.toContain("data-network-offline-allowed");
+  });
+
   it("shows the selected host, keeps the key collapsed and locks settings during a session", () => {
     const render = (locked: boolean, editing: boolean) => renderToStaticMarkup(createElement(ServerSettings, {
       server: { kind: "saved", profile }, locked, editing, onEdit: vi.fn(), onSave: vi.fn(),
