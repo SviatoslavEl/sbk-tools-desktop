@@ -37,6 +37,7 @@ mod attachments;
 mod backup_regression_tests;
 mod backup_restore;
 mod database;
+mod device_access;
 mod diagnostics;
 mod diagnostics_commands;
 mod file_sync;
@@ -886,7 +887,8 @@ fn network_access_status() -> network_diagnostics::NetworkStatus {
 }
 
 fn emit_network_status(app: &AppHandle) {
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "main",
         "network-access-changed",
         network_diagnostics::gate().status(),
     );
@@ -5310,7 +5312,8 @@ fn run_scanner_worker(
             &mut guard,
             standby,
             |event| {
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "main",
                     "scanner-progress",
                     serde_json::json!({ "jobId": job_id, "event": event }),
                 );
@@ -5850,6 +5853,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .manage(device_access::DeviceAccess::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                device_access::destroyed(window.app_handle(), window.label());
+            }
+        })
         .setup(move |app| {
             start_runtime_verification(app.handle());
             #[cfg(not(feature = "installed-fast-start"))]
@@ -5881,6 +5890,14 @@ pub fn run() {
             workspace_observations: Arc::new(Mutex::new(WorkspaceObservationCache::default())),
         })
         .invoke_handler(|invoke| {
+            // Third-party operator windows have no SBK capabilities, even
+            // for custom commands that do not use Tauri plugin permissions.
+            if invoke.message.webview().label() != "main" {
+                invoke
+                    .resolver
+                    .reject("Команда доступна только в основном окне СБК.");
+                return true;
+            }
             // Admission is acquired before queueing, so disconnect also waits
             // for already queued work. Sync handlers run on blocking workers,
             // never on the native GUI thread. True async handlers additionally
@@ -5924,6 +5941,10 @@ pub fn run() {
                     }
                 };
                 let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                    device_access::device_access_status,
+                    device_access::device_access_open,
+                    device_access::device_access_close,
+                    device_access::device_access_downloads,
                     proposals::proposal_render,
                     proposals::proposal_working_render,
                     proposal_working::proposal_working_context,

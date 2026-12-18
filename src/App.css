@@ -816,6 +816,17 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { cursor: not-allo
   .workload-row > :last-child { justify-self: start; }
 }
 
+/* Keep the last registry and all auxiliary tools visible at 1024 × 720.
+   The main group remains scrollable at larger OS text sizes. */
+@media (max-height: 859px) {
+  .sidebar { padding-block: 10px; }
+  .sidebar .brand { padding-bottom: 12px; }
+  .nav-caption { padding-bottom: 6px; }
+  .tool-nav, .settings-nav { gap: 2px; }
+  .sidebar .tool-nav button, .sidebar .settings-nav button { min-height: 34px; padding-block: 4px; }
+  .settings-nav { padding-top: 8px; }
+  .sidebar-workspace { margin-top: 8px; min-height: 42px; padding-block: 6px; }
+}
 @media (max-height: 680px) {
   .sidebar { padding-top: 12px; }
   .brand { padding-bottom: 12px; }

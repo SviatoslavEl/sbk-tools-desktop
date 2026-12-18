@@ -7,6 +7,7 @@ import { AdministrationNotice } from "./components/AdministrationNotice";
 import { ToolIcon } from "./components/ToolIcon";
 import { ChatToolContext, type ChatScan } from "./modules/intelligence/chatToolBridge";
 import { GlobalSearch } from "./modules/search/GlobalSearch";
+import { MyDevices } from "./modules/devices/MyDevices";
 import { StatusCenter } from "./modules/status/StatusCenter";
 import { StatusIndicator } from "./modules/status/StatusIndicator";
 import { Proposals, type ProposalHandoff } from "./modules/proposals/Proposals";
@@ -66,6 +67,7 @@ type ToolId =
   | "archive"
   | "proposals"
   | "intelligence"
+  | "devices"
   | "status"
   | "settings"
   | "about";
@@ -110,6 +112,7 @@ const toolTitles: Record<ToolId, [string, string]> = {
   staff: ["Кадры", "Люди, основания сотрудничества и подтверждающие документы"],
   proposals: ["Коммерческие предложения", "Состав, стоимость, условия и клиентские документы"],
   intelligence: ["Рабочее окно ИИ", "Документы, анализ и подготовка карточек для всех разделов"],
+  devices: ["Мои устройства", "Удалённое управление и передача файлов"],
   status: ["Центр состояния", "Рабочая папка, редактор, резервные копии и операции"],
   archive: ["Архив", "Восстановление и окончательное удаление записей"],
   settings: ["Настройки", "Рабочая папка, интерфейс и резервные копии"],
@@ -117,7 +120,7 @@ const toolTitles: Record<ToolId, [string, string]> = {
 };
 
 const chatTools = (Object.keys(toolTitles) as ToolId[])
-  .filter((id) => id !== "intelligence")
+  .filter((id) => id !== "intelligence" && id !== "devices")
   .map((id) => ({ id, label: toolTitles[id][0] }));
 
 const helpText: Record<ToolId, string> = {
@@ -139,6 +142,7 @@ const helpText: Record<ToolId, string> = {
     "Архивные расчёты, договоры и кадровые карточки можно восстановить. Окончательное удаление также удаляет историю и связанные файлы.",
   proposals: "Создавайте предложение по шагам. Данные сторон и цены сохраняются снимком; изменения справочника не меняют готовое КП. Внутренние заметки не включаются в клиентский документ.",
   intelligence: "Добавьте материал и задачу, выберите подключение к модели. Проверьте ответ, отметьте нужные поля и откройте новую карточку в нужном разделе. Карточка сохраняется обычной кнопкой после проверки. Ключ подключения хранится только до закрытия программы.",
+  devices: "Выберите один и тот же сервис на Windows и Mac. На ПК запустите клиент с правами текущего пользователя. На Mac нажмите «Подключиться». Временные данные введите только в окне сервиса. В браузере загрузками управляет браузер. Закрытие СБК не завершает работу внешнего клиента или браузера.",
   status: "Центр состояния только читает сведения. Он не перехватывает редактора и не снимает блокировки. Состояние сетевой папки проверяется отдельно от наличия резервной копии.",
   settings:
     "Резервная копия включает базы и вложения. Перед восстановлением приложение автоматически создаёт страховочную копию текущих данных.",
@@ -705,6 +709,13 @@ function App() {
             ))}
           </nav>
           <nav className="settings-nav">
+            <button type="button" aria-label="Мои устройства" title="Мои устройства"
+              aria-current={activeTool === "devices" ? "page" : undefined}
+              className={activeTool === "devices" ? "active" : ""}
+              onClick={() => selectTool("devices")}>
+              <span className="nav-icon" aria-hidden="true"><ToolIcon name="devices" /></span>
+              <span className="nav-label">Мои устройства</span>
+            </button>
             <button aria-label="Центр состояния" aria-current={activeTool === "status" ? "page" : undefined} title="Центр состояния" className={activeTool === "status" ? "active" : ""} onClick={() => selectTool("status")} type="button"><span className="nav-icon" aria-hidden="true"><ToolIcon name="status" /></span><span className="nav-label">Центр состояния</span><StatusIndicator /></button>
             <button
               aria-label="Архив"
@@ -845,6 +856,7 @@ function App() {
               {activeTool === "counterparties" && <CounterpartiesRegistry key={`counterparties-${workspace.root}`} intelligenceHandoff={intelligenceHandoff?.destination === "counterparties" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "counterparties" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
               {activeTool === "staff" && <StaffRegistry key={`staff-${workspace.root}`} intelligenceHandoff={intelligenceHandoff?.destination === "staff" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "staff" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
               {activeTool === "archive" && <Archive />}
+              {activeTool === "devices" && <MyDevices />}
               {activeTool === "status" && <StatusCenter key={`status-${workspace.root}`} workspace={workspace} onSettings={() => selectTool("settings")} />}
               {activeTool === "settings" && (
                 <Settings collapsed={collapsed} onCollapsed={updateCollapsed} workspace={workspace} onWorkspaceChange={setWorkspace} onOpenIntelligence={() => selectTool("intelligence")} />
