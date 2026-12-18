@@ -3,6 +3,7 @@ name: Release desktop builds
 on:
   workflow_dispatch:
   push:
+    branches: ["codex/windows-preview/my-devices"]
     tags: ["v*"]
 
 permissions:
@@ -43,7 +44,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             python scripts/check_versions.py --tag="$GITHUB_REF_NAME"
             echo "artifact_version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           else
@@ -87,6 +88,7 @@ jobs:
           path: demo-data/
 
   build:
+    if: github.ref != 'refs/heads/codex/windows-preview/my-devices'
     needs: quality-gate
     env:
       ARTIFACT_VERSION: ${{ needs.quality-gate.outputs.artifact_version }}
