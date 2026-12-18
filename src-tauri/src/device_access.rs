@@ -1,6 +1,6 @@
-//! Attended sessions only. The provider owns its UI, authentication, remote
-//! transport and consent. The app only manages the lifetime of an isolated
-//! operator window and the destination of files saved by that window.
+//! User-initiated sessions. The provider owns its UI, authentication, remote
+//! transport and consent. The app manages the isolated operator window,
+//! browser handoff for sign-in and the destination for explicit downloads.
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
@@ -8,6 +8,17 @@ use tauri_plugin_opener::OpenerExt;
 
 #[cfg(target_os = "macos")]
 mod downloads;
+#[cfg(any(windows, test))]
+mod host_config;
+#[cfg(any(target_os = "macos", test))]
+mod login;
+mod profile;
+mod saved;
+#[cfg(windows)]
+pub(crate) mod windows_client;
+#[cfg(windows)]
+mod windows_running;
+use profile::ServerProfile;
 
 const LABEL: &str = "device-operator";
 
@@ -24,6 +35,37 @@ pub(crate) enum Target {
     Operator,
     Browser,
     Client,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SavedMode {
+    #[default]
+    Desktop,
+    FileTransfer,
+}
+
+fn validate_open(
+    provider: Provider,
+    target: Target,
+    profile: Option<&ServerProfile>,
+    bookmark_revision: Option<uuid::Uuid>,
+    saved_mode: Option<SavedMode>,
+) -> Result<(), String> {
+    if saved_mode.is_some() && bookmark_revision.is_none() {
+        return Err("Сначала сохраните компьютер.".into());
+    }
+    if bookmark_revision.is_some()
+        && !(matches!(target, Target::Operator)
+            && provider == Provider::RustDesk
+            && profile.is_some())
+    {
+        return Err("Сохранённый компьютер доступен только на настроенном сервере во встроенном окне RustDesk.".into());
+    }
+    if let Some(config) = profile {
+        config.validate(provider, target)?;
+    }
+    Ok(())
 }
 
 impl Provider {
@@ -82,6 +124,8 @@ impl Provider {
 enum Notice {
     #[cfg(target_os = "macos")]
     BrowserRequired,
+    #[cfg(target_os = "macos")]
+    LoginFailed,
     #[cfg(target_os = "macos")]
     DownloadFailed,
 }
@@ -151,10 +195,19 @@ pub(crate) fn destroyed(app: &AppHandle, label: &str) {
 }
 
 #[cfg(target_os = "macos")]
-fn open_operator(app: &AppHandle, provider: Provider) -> Result<(), String> {
+fn open_operator(
+    app: &AppHandle,
+    provider: Provider,
+    profile: Option<&ServerProfile>,
+    bookmark_revision: Option<uuid::Uuid>,
+    mode: SavedMode,
+) -> Result<(), String> {
     use tauri::webview::{DownloadEvent, NewWindowResponse};
     use tauri::{WebviewUrl, WebviewWindowBuilder};
     if let Some(window) = app.get_webview_window(LABEL) {
+        if bookmark_revision.is_some() {
+            return Err("Сначала закройте текущее окно подключения.".into());
+        }
         if device_access_status(app.clone()).window != Some(provider) {
             return Err("Сначала закройте окно другого сервиса.".into());
         }
@@ -164,10 +217,21 @@ fn open_operator(app: &AppHandle, provider: Provider) -> Result<(), String> {
             .and_then(|_| window.set_focus())
             .map_err(|_| "Окно закрывается. Повторите подключение.".into());
     }
-    let url = tauri::Url::parse(provider.operator()).map_err(|_| "Адрес сервиса недоступен.")?;
+    let bookmark = bookmark_revision
+        .map(|r| saved::launch(app, profile, r, mode))
+        .transpose()?;
+    let url = match &bookmark {
+        Some(launch) => launch.url.clone(),
+        None => tauri::Url::parse(provider.operator()).map_err(|_| "Адрес сервиса недоступен.")?,
+    };
     let navigation_app = app.clone();
     let popup_app = app.clone();
+    let login = std::sync::Arc::new(login::Prompts::default());
+    let profile_script = profile.map(ServerProfile::script).transpose()?;
     let title = match provider {
+        Provider::RustDesk if mode == SavedMode::FileTransfer => {
+            "Передача файлов · RustDesk — СБК Инструменты"
+        }
         Provider::RustDesk => "Мои устройства · RustDesk — СБК Инструменты",
         Provider::Kontur => "Мои устройства · Контур.Админ — СБК Инструменты",
     };
@@ -175,15 +239,41 @@ fn open_operator(app: &AppHandle, provider: Provider) -> Result<(), String> {
         s.window = Some(provider);
         s.notice = None;
     });
-    let result = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
+    let pending = downloads::Pending::default();
+    let mut operator = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url));
+    if let Some(launch) = &bookmark {
+        operator = operator.data_store_identifier(launch.store);
+    } else {
+        operator = operator.incognito(true);
+    }
+    if provider == Provider::RustDesk {
+        if let Some(script) = profile_script {
+            operator = operator.initialization_script(script);
+        }
+        // Keep the transfer and RustDesk heartbeat alive while using other
+        // windows. This applies only to the lifetime of the operator webview.
+        operator = operator
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+            // Restore the desktop focus before interpreting physical Control keys.
+            .initialization_script(include_str!("device_access/rustdesk-clipboard.js"))
+            .initialization_script(include_str!("device_access/rustdesk-mac.js"))
+            .initialization_script(include_str!("device_access/rustdesk-upload.js"))
+            .initialization_script(include_str!("device_access/rustdesk-reconnect.js"));
+    }
+    let result = operator
         .title(title)
         .inner_size(1152., 760.)
         .min_inner_size(720., 500.)
         .center()
-        .incognito(true)
         .devtools(false)
         .on_navigation(move |url| {
-            if provider.permits(url, true) {
+            // The navigation callback holds the local lease for the lifetime
+            // of the saved WebView, also across two instances of SBK.
+            if provider.permits(url, true)
+                && bookmark
+                    .as_ref()
+                    .is_none_or(|b| saved::allows_page(url, &b.url))
+            {
                 return true;
             }
             update(&navigation_app, |s| {
@@ -191,8 +281,14 @@ fn open_operator(app: &AppHandle, provider: Provider) -> Result<(), String> {
             });
             false
         })
-        .on_new_window(move |_, _| {
-            update(&popup_app, |s| s.notice = Some(Notice::BrowserRequired));
+        .on_new_window(move |url, _| {
+            if let Some(identity) = login::provider_for(provider, &url) {
+                login::confirm(&popup_app, &login, identity, url);
+            } else {
+                update(&popup_app, |s| s.notice = Some(Notice::BrowserRequired));
+            }
+            // The operator stays on the page polling RustDesk. Even accepted
+            // sign-in URLs never load in this webview or a child webview.
             NewWindowResponse::Deny
         })
         .on_download(move |webview, event| {
@@ -200,21 +296,31 @@ fn open_operator(app: &AppHandle, provider: Provider) -> Result<(), String> {
             match event {
                 DownloadEvent::Requested { url, destination } => {
                     let allowed =
-                        provider.permits_download(&url) && downloads::prepare(destination).is_ok();
+                        provider.permits_download(&url) && pending.start(&url, destination).is_ok();
                     if !allowed {
                         update(app, |s| s.notice = Some(Notice::DownloadFailed));
                     }
                     allowed
                 }
-                DownloadEvent::Finished { success, url, .. } => {
-                    update(app, |s| {
-                        if success && provider.permits_download(&url) {
+                DownloadEvent::Finished { success, url, path } => {
+                    let saved = provider.permits_download(&url)
+                        && pending.finish(&url, success, path.as_deref());
+                    let snapshot = update(app, |s| {
+                        if saved {
                             s.received += 1;
                             s.notice = None;
                         } else {
                             s.notice = Some(Notice::DownloadFailed);
                         }
                     });
+                    if let Some(window) = app.get_webview_window(LABEL) {
+                        let outcome = if saved {
+                            format!("Получено на Mac — {}", snapshot.received)
+                        } else {
+                            "Не удалось сохранить файл на Mac".to_owned()
+                        };
+                        let _ = window.set_title(&format!("{title} · {outcome}"));
+                    }
                     true
                 }
                 _ => false,
@@ -240,11 +346,27 @@ pub(crate) fn device_access_open(
     app: AppHandle,
     provider: Provider,
     target: Target,
+    profile: Option<ServerProfile>,
+    bookmark_revision: Option<uuid::Uuid>,
+    saved_mode: Option<SavedMode>,
 ) -> Result<Status, String> {
+    validate_open(
+        provider,
+        target,
+        profile.as_ref(),
+        bookmark_revision,
+        saved_mode,
+    )?;
     match target {
         Target::Operator => {
             #[cfg(target_os = "macos")]
-            open_operator(&app, provider)?;
+            open_operator(
+                &app,
+                provider,
+                profile.as_ref(),
+                bookmark_revision,
+                saved_mode.unwrap_or_default(),
+            )?;
             #[cfg(not(target_os = "macos"))]
             return Err("Для управления откройте сервис в браузере.".into());
         }
@@ -259,6 +381,42 @@ pub(crate) fn device_access_open(
         }
     }
     Ok(device_access_status(app))
+}
+
+#[tauri::command]
+pub(crate) fn device_access_saved(
+    app: AppHandle,
+    profile: Option<ServerProfile>,
+) -> Result<saved::Summary, String> {
+    saved::status(&app, profile.as_ref())
+}
+
+fn require_closed(app: &AppHandle) -> Result<(), String> {
+    if device_access_status(app.clone()).window.is_some() || app.get_webview_window(LABEL).is_some()
+    {
+        return Err("Сначала закройте окно подключения.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn device_access_save(
+    app: AppHandle,
+    profile: ServerProfile,
+    name: String,
+    peer_id: String,
+) -> Result<saved::Summary, String> {
+    require_closed(&app)?;
+    saved::save(&app, &profile, name, peer_id)
+}
+
+#[tauri::command]
+pub(crate) async fn device_access_forget(
+    app: AppHandle,
+    bookmark_revision: uuid::Uuid,
+) -> Result<saved::Summary, String> {
+    require_closed(&app)?;
+    saved::forget(&app, bookmark_revision).await
 }
 
 #[tauri::command]
@@ -291,6 +449,32 @@ pub(crate) fn device_access_downloads(app: AppHandle) -> Result<Status, String> 
 mod tests {
     use super::*;
     use Provider::{Kontur, RustDesk};
+
+    #[test]
+    fn file_transfer_requires_a_bookmark_and_the_embedded_rustdesk_profile() {
+        let mode = Some(serde_json::from_str::<SavedMode>(r#""fileTransfer""#).unwrap());
+        assert_eq!(mode, Some(SavedMode::FileTransfer));
+        assert_eq!(SavedMode::default(), SavedMode::Desktop);
+        assert!(serde_json::from_str::<SavedMode>(r#""file-transfer/123456""#).is_err());
+        let revision = Some(uuid::Uuid::new_v4());
+        let profile: ServerProfile = serde_json::from_value(serde_json::json!({
+            "host":"rd.example.org","key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        }))
+        .unwrap();
+        let server = Some(&profile);
+        assert!(validate_open(RustDesk, Target::Operator, server, revision, mode).is_ok());
+        assert!(validate_open(RustDesk, Target::Operator, server, revision, None).is_ok());
+        assert!(validate_open(RustDesk, Target::Operator, None, None, None).is_ok());
+        for (provider, target, config, bookmark) in [
+            (RustDesk, Target::Operator, server, None),
+            (RustDesk, Target::Operator, None, revision),
+            (Kontur, Target::Operator, server, revision),
+            (RustDesk, Target::Client, server, revision),
+            (RustDesk, Target::Browser, server, revision),
+        ] {
+            assert!(validate_open(provider, target, config, bookmark, mode).is_err());
+        }
+    }
 
     #[test]
     fn only_fixed_services_and_actions_can_be_requested() {

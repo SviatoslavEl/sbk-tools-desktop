@@ -1,6 +1,8 @@
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
+import { ToolIcon } from "../../components/ToolIcon";
+import { MyDevices } from "../devices/MyDevices";
 import { useRecords } from "../../hooks/useRecords";
 import packageInfo from "../../../package.json";
 import { chooseDirectory, chooseOpenPath } from "../../lib/files";
@@ -42,6 +44,15 @@ import "./settings.css";
 
 const releaseConfirmed = "Ваш сеанс редактора завершён.";
 
+const sections = [
+  ["workspace", "Рабочая папка"],
+  ["devices", "Мои устройства"],
+  ["backups", "Резервные копии"],
+  ["interface", "Интерфейс"],
+  ["advanced", "Обслуживание"],
+] as const;
+export type SettingsSection = (typeof sections)[number][0];
+
 interface AppSettings {
   expiryDays: 30 | 60 | 90;
   collapsedSidebar: boolean;
@@ -49,12 +60,16 @@ interface AppSettings {
 }
 
 export function Settings({
+  section: controlledSection,
+  onSectionChange,
   collapsed,
   onCollapsed,
   workspace,
   onWorkspaceChange: setWorkspace,
   onOpenIntelligence,
 }: {
+  section?: SettingsSection;
+  onSectionChange?: (section: SettingsSection) => void;
   collapsed: boolean;
   onCollapsed: (value: boolean) => void;
   workspace: WorkspaceInfo;
@@ -64,7 +79,10 @@ export function Settings({
   const workspaceAccess = useWorkspaceAccess();
   const store = useRecords<AppSettings>("settings");
   const [accessBusy, setAccessBusy] = useState(false);
-  const [section, setSection] = useState("workspace");
+  const [localSection, setLocalSection] = useState<SettingsSection>("workspace");
+  const section = controlledSection ?? localSection;
+  const setSection = onSectionChange ?? setLocalSection;
+  const devicesVisible = section === "devices";
   const [backupLoading, setBackupLoading] = useState(true);
   const [backupError, setBackupError] = useState("");
   const [verificationMessage, setVerificationMessage] = useState("");
@@ -358,10 +376,23 @@ export function Settings({
 
   return (
     <div className="module-stack settings-module">
-      <nav className="settings-sections" aria-label="Разделы настроек">{[["workspace", "Рабочая папка"], ["backups", "Резервные копии"], ["interface", "Интерфейс"], ["advanced", "Обслуживание"]].map(([id, label]) => <button type="button" key={id} aria-pressed={section === id} onClick={() => setSection(id)}>{label}</button>)}</nav>
+      <nav className="settings-sections" aria-label="Разделы настроек" data-network-offline-allowed>
+        {sections.map(([id, label]) => (
+          <button type="button" key={id} aria-pressed={section === id} onClick={() => setSection(id)}
+            title={id === "devices" ? "Удалённый доступ через RustDesk и Контур.Админ" : undefined}>
+            {id === "devices" && <ToolIcon name="devices" width="17" height="17" />}
+            {label}
+          </button>
+        ))}
+      </nav>
+      {devicesVisible && (
+        <section aria-label="Мои устройства" data-workspace-viewer-allowed>
+          <MyDevices />
+        </section>
+      )}
       {message && <div className={`notice ${/Ошибка|не выполнено|не завершено|Не удалось/.test(message) ? "error" : "neutral"}`} role="status">{message}</div>}
       {store.error && <div className="notice error" role="alert"><span>Настройки не прочитаны: {store.error}. Их изменение остановлено, чтобы не заменить сохранённые значения.</span><button type="button" onClick={() => void store.reload()}>Повторить загрузку настроек</button></div>}
-      <div className="settings-grid">
+      <div className="settings-grid" hidden={devicesVisible}>
       <section className="surface" hidden={section !== "workspace"}>
         <div className="surface-title">
           <h2>Общая рабочая папка</h2>
@@ -774,7 +805,7 @@ export function Settings({
         </div>
       </section>
       </div>
-      <div id="workspace-owner-panel" ref={ownerPanelRef}><OwnerPanel key={workspace.root} workspace={workspace} expanded={ownerPanelExpanded} onExpandedChange={setOwnerPanelExpanded} /></div>
+      <div id="workspace-owner-panel" ref={ownerPanelRef} hidden={devicesVisible}><OwnerPanel key={workspace.root} workspace={workspace} expanded={ownerPanelExpanded} onExpandedChange={setOwnerPanelExpanded} /></div>
       {workspaceAccess.editor && restorePath && (
         <ConfirmDialog
           title="Заменить данные?"

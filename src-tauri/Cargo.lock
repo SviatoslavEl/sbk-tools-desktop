@@ -3511,6 +3511,8 @@ dependencies = [
  "fs2",
  "futures-util",
  "getrandom 0.3.4",
+ "objc2-app-kit",
+ "objc2-foundation",
  "printpdf",
  "quick-xml 0.37.5",
  "reqwest",
@@ -3527,6 +3529,7 @@ dependencies = [
  "tokio",
  "uuid",
  "walkdir",
+ "windows-sys 0.59.0",
  "zeroize",
  "zip 2.4.2",
 ]

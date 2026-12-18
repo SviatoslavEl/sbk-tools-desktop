@@ -1,7 +1,7 @@
 //! Destinations for explicit downloads in the isolated operator window.
 //! Never open a downloaded file or accept a directory from the remote page.
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -120,6 +120,59 @@ pub(super) fn prepare(destination: &mut PathBuf) -> Result<(), String> {
     Ok(())
 }
 
+// WKDownload does not supply a destination on completion. Keep the approved
+// paths only while in flight and never retain the source URL or its query.
+// The operator owns this table, so closing the window drops abandoned requests.
+#[derive(Default)]
+pub(super) struct Pending(Mutex<HashMap<[u8; 32], PathBuf>>);
+
+const MAX_PENDING: usize = 128;
+const BUSY: &str = "Дождитесь завершения текущих загрузок и повторите передачу.";
+
+impl Pending {
+    pub(super) fn start(&self, url: &tauri::Url, destination: &mut PathBuf) -> Result<(), String> {
+        self.start_with(url, destination, prepare)
+    }
+
+    fn start_with(
+        &self,
+        url: &tauri::Url,
+        destination: &mut PathBuf,
+        reserve: impl FnOnce(&mut PathBuf) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let key: [u8; 32] = Sha256::digest(url.as_str()).into();
+        let mut pending = self.0.lock().map_err(|_| BUSY)?;
+        // A pathless completion could not distinguish two requests for the
+        // same URL. Never evict an active request to admit a different one.
+        if pending.len() >= MAX_PENDING || pending.contains_key(&key) {
+            return Err(BUSY.into());
+        }
+        reserve(destination)?;
+        if pending.values().any(|other| other == destination) {
+            return Err(BUSY.into());
+        }
+        pending.insert(key, destination.clone());
+        Ok(())
+    }
+
+    pub(super) fn finish(&self, url: &tauri::Url, success: bool, path: Option<&Path>) -> bool {
+        let key: [u8; 32] = Sha256::digest(url.as_str()).into();
+        // Every completion consumes its reservation, including failures.
+        let Some(expected) = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.remove(&key))
+        else {
+            return false;
+        };
+        success
+            && path.is_none_or(|actual| actual.as_os_str() == expected.as_os_str())
+            && expected.ancestors().skip(1).all(real_directory)
+            && fs::symlink_metadata(expected).is_ok_and(|metadata| metadata.is_file())
+    }
+}
+
 pub(super) fn reveal(app: &tauri::AppHandle) -> Result<(), String> {
     let folder = inbox(&downloads_folder()?)?;
     app.opener()
@@ -139,6 +192,77 @@ mod tests {
         fs::create_dir(&tmp).unwrap();
         test(&tmp.join("Downloads"));
         fs::remove_dir_all(tmp).unwrap();
+    }
+
+    fn source(index: usize) -> tauri::Url {
+        tauri::Url::parse(&format!("blob:https://rustdesk.com/test-{index}")).unwrap()
+    }
+
+    fn reserve(pending: &Pending, downloads: &Path, index: usize) -> Result<PathBuf, String> {
+        let mut path = PathBuf::from(format!("test-{index}.txt"));
+        pending.start_with(&source(index), &mut path, |p| {
+            *p = prepare_at(downloads, p)?;
+            Ok(())
+        })?;
+        Ok(path)
+    }
+
+    #[test]
+    fn verifies_pathless_out_of_order_completions_once_in_the_originating_window() {
+        with_downloads(|downloads| {
+            let pending = Pending::default();
+            let first = reserve(&pending, downloads, 1).unwrap();
+            let second = reserve(&pending, downloads, 2).unwrap();
+            assert!(reserve(&pending, downloads, 1).is_err());
+            fs::write(&second, []).unwrap(); // Empty files are valid too.
+            assert!(!Pending::default().finish(&source(2), true, None));
+            assert!(pending.finish(&source(2), true, None));
+            assert!(!pending.finish(&source(2), true, None));
+            fs::write(&first, b"test").unwrap();
+            assert!(pending.finish(&source(1), true, Some(&first)));
+        });
+    }
+
+    #[test]
+    fn rejects_missing_mismatched_and_failed_downloads_and_frees_slots() {
+        with_downloads(|downloads| {
+            let pending = Pending::default();
+            for index in 0..MAX_PENDING {
+                reserve(&pending, downloads, index).unwrap();
+            }
+            assert!(reserve(&pending, downloads, MAX_PENDING).is_err());
+            assert!(!pending.finish(&source(0), true, None));
+            let file = reserve(&pending, downloads, 0).unwrap();
+            fs::write(&file, b"test").unwrap();
+            assert!(!pending.finish(&source(0), true, Some(&downloads.join("wrong"))));
+            assert!(!pending.finish(&source(0), true, Some(&file)));
+            let retry = reserve(&pending, downloads, 0).unwrap();
+            fs::write(&retry, b"test").unwrap();
+            assert!(!pending.finish(&source(0), false, None));
+            assert!(!pending.finish(&source(0), true, None));
+            let directory = reserve(&pending, downloads, 0).unwrap();
+            fs::create_dir(directory).unwrap();
+            assert!(!pending.finish(&source(0), true, None));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_replaced_file_and_parent_symlinks_at_completion() {
+        use std::os::unix::fs::symlink;
+        with_downloads(|downloads| {
+            let pending = Pending::default();
+            let first = reserve(&pending, downloads, 1).unwrap();
+            let second = reserve(&pending, downloads, 2).unwrap();
+            fs::write(&second, b"test").unwrap();
+            symlink(&second, first).unwrap();
+            assert!(!pending.finish(&source(1), true, None));
+            let folder = downloads.join(FOLDER);
+            let other = downloads.join("moved");
+            fs::rename(&folder, &other).unwrap();
+            symlink(other, folder).unwrap();
+            assert!(!pending.finish(&source(2), true, None));
+        });
     }
 
     #[test]

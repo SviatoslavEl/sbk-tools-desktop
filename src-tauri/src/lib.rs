@@ -5861,6 +5861,8 @@ pub fn run() {
         })
         .setup(move |app| {
             start_runtime_verification(app.handle());
+            #[cfg(windows)]
+            device_access::windows_client::on_start(app.handle());
             #[cfg(not(feature = "installed-fast-start"))]
             if let Some(marker) = gui_ready_marker_path() {
                 let window = app.get_webview_window("main").ok_or_else(|| {
@@ -5942,9 +5944,16 @@ pub fn run() {
                 };
                 let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
                     device_access::device_access_status,
+                    device_access::device_access_saved,
+                    device_access::device_access_save,
+                    device_access::device_access_forget,
                     device_access::device_access_open,
                     device_access::device_access_close,
                     device_access::device_access_downloads,
+                    #[cfg(windows)]
+                    device_access::windows_client::device_access_windows_settings,
+                    #[cfg(windows)]
+                    device_access::windows_client::device_access_windows_open,
                     proposals::proposal_render,
                     proposals::proposal_working_render,
                     proposal_working::proposal_working_context,

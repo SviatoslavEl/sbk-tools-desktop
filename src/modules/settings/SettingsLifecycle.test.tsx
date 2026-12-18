@@ -6,6 +6,7 @@ import { About, Settings } from "./Settings";
 import { applicationBuild } from "../../lib/buildInfo";
 import { ConfirmDialog } from "../../components/Dialog";
 import { OwnerPanel } from "./OwnerPanel";
+import { MyDevices } from "../devices/MyDevices";
 import type { BackupListItem, WorkspaceInfo } from "../../lib/storage";
 
 const hooks = vi.hoisted(() => ({
@@ -131,7 +132,7 @@ describe("settings navigation and backup confidence", () => {
     expect(hooks.saveTimers).not.toHaveBeenCalled();
   });
 
-  it("shows only the selected one of four groups and enforces hidden in scoped CSS", async () => {
+  it("shows only the selected settings group and enforces hidden in scoped CSS", async () => {
     render(); await flush();
     const groups: Array<[string, string[]]> = [
       ["Рабочая папка", ["Общая рабочая папка", "Обновление данных"]],
@@ -146,6 +147,30 @@ describe("settings navigation and backup confidence", () => {
     }
     const css = readFileSync(new URL("./settings.css", import.meta.url), "utf8");
     expect(css).toMatch(/\.settings-module \[hidden\]\s*\{\s*display:\s*none\s*!important/);
+  });
+
+  it("opens devices for viewers without sharing the workspace grid or admin controls", async () => {
+    hooks.editor = false;
+    currentWorkspace = { ...workspace, editor: false, writable: false };
+    render(); await flush();
+    const devices = () => nodes().find((node) => node.type === MyDevices);
+    const grid = () => nodes().find((node) => node.props.className === "settings-grid")!;
+    const admin = () => nodes().find((node) => node.type === "div" && isValidElement(node.props.children) && node.props.children.type === OwnerPanel)!;
+    expect(devices()).toBeUndefined();
+    const tab = button("Мои устройства");
+    expect(tab.props.disabled).not.toBe(true);
+    expect(tab.props).toMatchObject({ "aria-pressed": false, title: expect.stringMatching(/RustDesk.*Контур\.Админ/) });
+    tab.props.onClick?.(); await flush();
+    expect(button("Мои устройства").props).toMatchObject({ "aria-pressed": true });
+    expect(devices()).toBeDefined();
+    expect(grid().props.hidden).toBe(true);
+    expect(admin().props.hidden).toBe(true);
+    button("Рабочая папка").props.onClick?.(); await flush();
+    expect(devices()).toBeUndefined();
+    expect(grid().props.hidden).toBe(false);
+    expect(admin().props.hidden).toBe(false);
+    expect(hooks.save).not.toHaveBeenCalled();
+    expect(hooks.savePolicy).not.toHaveBeenCalled();
   });
 
   it("does not call a loading or failed backup list empty; explicit retry can confirm emptiness", async () => {

@@ -88,18 +88,41 @@ function accepted(request: ReturnType<typeof handoff>): ProposalTaskSessionChang
   return { session, data: request.data, writeId: "writeA" };
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   runtime.slots = []; runtime.effects = []; runtime.phase = "connected"; runtime.workspace.mockResolvedValue(workspace());
   const storage = new Map([["sbk-tools:last-tool", "intelligence"]]);
   const events = new EventTarget();
   vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
   vi.stubGlobal("window", { addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events), setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 1, clearTimeout: () => {} });
   vi.stubGlobal("document", { querySelector: () => null });
-  render(); await flush();
 });
 afterEach(() => { for (const slot of runtime.slots) slot.cleanup?.(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
+describe("App settings navigation", () => {
+  it.each(["devices", "settings:devices"])("restores %s inside settings with its own help and no separate sidebar button", async (saved) => {
+    localStorage.setItem("sbk-tools:last-tool", saved);
+    render(); await flush();
+    const settings = () => child<Parameters<typeof Settings>[0]>(Settings);
+    expect(pageTitles()).toEqual(["Настройки"]);
+    expect(settings().props.section).toBe("devices");
+    const sidebar = nodes().find((node) => node.type === "aside")!;
+    expect(text(sidebar)).not.toContain("Мои устройства");
+    expect(nodes(sidebar).find((node) => node.props["aria-current"] === "page")?.props["aria-label"]).toBe("Настройки");
+    const help = await openHelp("Настройки");
+    expect(text(help.props.children)).toContain("RustDesk");
+    help.props.onClose(); await flush();
+    settings().props.onSectionChange!("backups"); await flush();
+    expect(localStorage.getItem("sbk-tools:last-tool")).toBe("settings");
+    settings().props.onSectionChange!("devices"); await flush();
+    expect(localStorage.getItem("sbk-tools:last-tool")).toBe("settings:devices");
+    await navigate("Главная"); await navigate("Настройки");
+    expect(settings().props.section).toBe("workspace");
+  });
+});
+
 describe("App task document routing", () => {
+  beforeEach(async () => { render(); await flush(); });
+
   it("uses scheduled ticks for lists without duplicating the running access monitor", async () => {
     const ticks: Array<() => void> = [];
     const timer = vi.spyOn(window, "setInterval").mockImplementation((callback, ms) => {

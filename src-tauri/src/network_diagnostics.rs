@@ -214,7 +214,11 @@ pub(crate) fn local_command(command: &str) -> bool {
         command,
         "network_access_status"
             | "device_access_status"
+            | "device_access_windows_settings"
             | "device_access_close"
+            | "device_access_saved"
+            | "device_access_save"
+            | "device_access_forget"
             | "disconnect_workspace_network"
             | "reconnect_workspace_network"
             | "diagnostic_status"
@@ -310,6 +314,7 @@ mod tests {
             "open_document_path",
             "future_command",
             "device_access_open",
+            "device_access_windows_open",
             "device_access_downloads",
         ] {
             assert!(!local_command(command), "{command}");
@@ -317,7 +322,11 @@ mod tests {
         for command in [
             "network_access_status",
             "device_access_status",
+            "device_access_windows_settings",
             "device_access_close",
+            "device_access_saved",
+            "device_access_save",
+            "device_access_forget",
             "disconnect_workspace_network",
             "reconnect_workspace_network",
             "diagnostic_status",
