@@ -305,7 +305,18 @@ mod tests {
         let root = folder();
         assert!(slot_path(&root.0, false, ROOM, "host").is_err());
         assert!(slot_path(Path::new("."), true, ROOM, "host").is_err());
-        assert!(slot_path(&root.0.join(".."), true, ROOM, "host").is_err());
+        // Windows canonical paths have a verbatim prefix. PathBuf::join on
+        // those paths resolves ".." before the input reaches slot_path.
+        // Construct the literal input and check rejection before filesystem I/O.
+        let mut raw = root.0.as_os_str().to_os_string();
+        raw.push(std::path::MAIN_SEPARATOR_STR);
+        raw.push("..");
+        let traversal = Path::new(&raw);
+        assert_eq!(
+            traversal.components().next_back(),
+            Some(Component::ParentDir)
+        );
+        assert_eq!(slot_path(traversal, true, ROOM, "host"), Err(CONFIG.into()));
         for slot in ["", "Guest", "../host", "host/..", "host:other", "guest.tmp"] {
             assert!(slot_path(&root.0, true, ROOM, slot).is_err());
         }
