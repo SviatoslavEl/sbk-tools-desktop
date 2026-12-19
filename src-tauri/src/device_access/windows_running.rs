@@ -18,6 +18,10 @@ fn session_id(pid: u32) -> Option<u32> {
 // establish the identity of an executable or the visibility of its window.
 pub(super) fn is_running(selected: &Path) -> Result<bool, String> {
     let selected = selected.file_name().ok_or(CHECK_FAILED)?.to_string_lossy();
+    in_current_session(|name| matches_client(name, &selected))
+}
+
+pub(super) fn in_current_session(matches: impl Fn(&str) -> bool) -> Result<bool, String> {
     let current = session_id(std::process::id())
         .filter(|id| *id != 0)
         .ok_or(CHECK_FAILED)?;
@@ -41,7 +45,7 @@ pub(super) fn is_running(selected: &Path) -> Result<bool, String> {
             .split(|c| *c == 0)
             .next()
             .unwrap_or_default();
-        if matches_client(&String::from_utf16_lossy(name), &selected)
+        if matches(&String::from_utf16_lossy(name))
             && session_id(entry.th32ProcessID) == Some(current)
         {
             return Ok(true);

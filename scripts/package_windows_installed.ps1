@@ -1,6 +1,7 @@
 param(
     [string]$Target = "x86_64-pc-windows-msvc",
-    [string]$Version
+    [string]$Version,
+    [string]$MeshCentralArchive
 )
 
 $ErrorActionPreference = "Stop"
@@ -81,12 +82,12 @@ function Assert-AsInvoker([string]$Executable, [string]$Label) {
     $inspection = Join-Path $InspectionRoot "sbk-fast-$Label.manifest"
     & $ManifestTool -nologo "-inputresource:$Executable;#1" "-out:$inspection"
     if ($LASTEXITCODE -ne 0) { throw "Failed to extract $Label manifest" }
-    $text = Get-Content -Raw $inspection
-    if ($text -notmatch 'requestedExecutionLevel' -or $text -notmatch 'level="asInvoker"') {
-        throw "$Label is not marked asInvoker"
-    }
-    if ($text -match 'requireAdministrator|highestAvailable') {
-        throw "$Label unexpectedly requests elevation"
+    # Some manifests have commented examples of other UAC levels.
+    $manifest = [xml](Get-Content -Raw $inspection)
+    $levels = $manifest.SelectNodes("//*[local-name()='requestedExecutionLevel']")
+    if ($levels.Count -ne 1 -or $levels[0].GetAttribute('level') -cne 'asInvoker' -or
+        $levels[0].GetAttribute('uiAccess') -notin @('', 'false')) {
+        throw "$Label must run asInvoker without UI access privileges"
     }
 }
 
@@ -123,6 +124,13 @@ Copy-Item -Recurse $Runtime (Join-Path $Payload "scanner-runtime")
 Copy-Item -Recurse (Join-Path $Root "src-tauri\webview2-runtime") (Join-Path $Payload "webview2-runtime")
 Copy-Item (Join-Path $Root "LICENSE") $Payload
 Copy-Item (Join-Path $Root "THIRD_PARTY_LICENSES.md") $Payload
+
+$assistantArguments = @('--root', $Payload)
+if ($MeshCentralArchive) { $assistantArguments += @('--archive', $MeshCentralArchive) }
+python (Join-Path $Root 'scripts\stage_meshcentral_assistant.py') @assistantArguments
+if ($LASTEXITCODE -ne 0) { throw 'Could not stage the official MeshCentral Assistant package' }
+& (Join-Path $Root 'scripts\check_meshcentral_assistant.ps1') -Root $Payload
+Assert-AsInvoker (Join-Path $Payload 'MeshCentral Assistant\MeshCentralAssistant.exe') 'meshcentral-assistant'
 
 $Archive = Join-Path $Stage "payload.tar.zst"
 python (Join-Path $Root "scripts\create_payload_archive.py") --root $Payload --output $Archive
@@ -170,7 +178,7 @@ $NsisLog = Join-Path $InspectionRoot "sbk-fast-nsis.log"
 Remove-Item $NsisLog -Force -ErrorAction SilentlyContinue
 Push-Location $NsisStage
 try {
-    & $MakeNsis "/INPUTCHARSET" "UTF8" "/DPRODUCT_VERSION=$SafeVersion" "/DVERSION_QUAD=$VersionQuad" "-V4" "windows-installed.nsi" 2>&1 |
+    & $MakeNsis "/INPUTCHARSET" "UTF8" "/DPRODUCT_VERSION=$SafeVersion" "/DVERSION_QUAD=$VersionQuad" "/DBUNDLE_MESHCENTRAL_ASSISTANT" "-V4" "windows-installed.nsi" 2>&1 |
         Tee-Object -FilePath $NsisLog
     if ($LASTEXITCODE -ne 0) {
         $BuildLog = $NsisLog

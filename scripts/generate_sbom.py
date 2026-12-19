@@ -45,6 +45,9 @@ def main() -> int:
         item = component(name, version, "pypi")
         components[item["purl"]] = item
     bundled = [
+        {**component("MeshCentralAssistant", "0.1.0.1", "generic", "Apache-2.0",
+                     "b4a974f75435a50b2ebdcdc862eeb5ac310a4b68b44a8b3bce8e46b9e60dcb99"),
+         "type": "application"},
         component("NSIS", "3.11", "generic", "zlib/libpng"),
         component("LibreOffice", "26.2.5", "generic", "MPL-2.0 OR LGPL-3.0-or-later"),
         component("Tesseract OCR", "5", "generic", "Apache-2.0"),

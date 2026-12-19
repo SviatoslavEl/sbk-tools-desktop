@@ -6,12 +6,14 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-#[cfg(target_os = "macos")]
 mod downloads;
 #[cfg(any(windows, test))]
 mod host_config;
 #[cfg(any(target_os = "macos", test))]
 mod login;
+#[cfg(any(windows, test))]
+pub(crate) mod mesh_assistant;
+pub(crate) mod mesh_portal;
 mod profile;
 mod saved;
 #[cfg(windows)]
@@ -22,11 +24,12 @@ use profile::ServerProfile;
 
 const LABEL: &str = "device-operator";
 
+// Keep the IPC field required. Unknown or retired values must fail
+// deserialization instead of opening a different service by default.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Provider {
     RustDesk,
-    Kontur,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -72,19 +75,17 @@ impl Provider {
     fn operator(self) -> &'static str {
         match self {
             Self::RustDesk => "https://rustdesk.com/web/",
-            Self::Kontur => "https://dostup.kontur.ru/operator",
         }
     }
 
     fn client(self) -> &'static str {
         match self {
             Self::RustDesk => "https://rustdesk.com/download",
-            Self::Kontur => "https://help.kontur.ru/dostup",
         }
     }
 
     #[cfg(any(target_os = "macos", test))]
-    fn permits(self, url: &tauri::Url, login: bool) -> bool {
+    fn permits(self, url: &tauri::Url) -> bool {
         if url.scheme() != "https"
             || url.port().is_some()
             || !url.username().is_empty()
@@ -92,20 +93,8 @@ impl Provider {
         {
             return false;
         }
-        let host = url.host_str().unwrap_or_default();
         match self {
-            Self::RustDesk => matches!(host, "rustdesk.com" | "www.rustdesk.com"),
-            Self::Kontur => {
-                host == "dostup.kontur.ru"
-                    || (login
-                        && matches!(
-                            host,
-                            "identity.kontur.ru"
-                                | "auth.kontur.ru"
-                                | "id.kontur.ru"
-                                | "passport.kontur.ru"
-                        ))
-            }
+            Self::RustDesk => matches!(url.host_str(), Some("rustdesk.com" | "www.rustdesk.com")),
         }
     }
 
@@ -113,8 +102,8 @@ impl Provider {
     fn permits_download(self, url: &tauri::Url) -> bool {
         // WebKit can initiate downloads without passing through on_navigation.
         match url.scheme() {
-            "blob" => tauri::Url::parse(url.path()).is_ok_and(|inner| self.permits(&inner, false)),
-            _ => self.permits(url, false),
+            "blob" => tauri::Url::parse(url.path()).is_ok_and(|inner| self.permits(&inner)),
+            _ => self.permits(url),
         }
     }
 }
@@ -209,7 +198,7 @@ fn open_operator(
             return Err("Сначала закройте текущее окно подключения.".into());
         }
         if device_access_status(app.clone()).window != Some(provider) {
-            return Err("Сначала закройте окно другого сервиса.".into());
+            return Err("Окно закрывается. Повторите подключение.".into());
         }
         return window
             .unminimize()
@@ -228,12 +217,9 @@ fn open_operator(
     let popup_app = app.clone();
     let login = std::sync::Arc::new(login::Prompts::default());
     let profile_script = profile.map(ServerProfile::script).transpose()?;
-    let title = match provider {
-        Provider::RustDesk if mode == SavedMode::FileTransfer => {
-            "Передача файлов · RustDesk — СБК Инструменты"
-        }
-        Provider::RustDesk => "Мои устройства · RustDesk — СБК Инструменты",
-        Provider::Kontur => "Мои устройства · Контур.Админ — СБК Инструменты",
+    let title = match mode {
+        SavedMode::FileTransfer => "Передача файлов · RustDesk — СБК Инструменты",
+        SavedMode::Desktop => "Мои устройства · RustDesk — СБК Инструменты",
     };
     update(app, |s| {
         s.window = Some(provider);
@@ -246,21 +232,18 @@ fn open_operator(
     } else {
         operator = operator.incognito(true);
     }
-    if provider == Provider::RustDesk {
-        if let Some(script) = profile_script {
-            operator = operator.initialization_script(script);
-        }
-        // Keep the transfer and RustDesk heartbeat alive while using other
-        // windows. This applies only to the lifetime of the operator webview.
-        operator = operator
-            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
-            // Restore the desktop focus before interpreting physical Control keys.
-            .initialization_script(include_str!("device_access/rustdesk-clipboard.js"))
-            .initialization_script(include_str!("device_access/rustdesk-mac.js"))
-            .initialization_script(include_str!("device_access/rustdesk-upload.js"))
-            .initialization_script(include_str!("device_access/rustdesk-reconnect.js"));
+    if let Some(script) = profile_script {
+        operator = operator.initialization_script(script);
     }
     let result = operator
+        // Keep the transfer and RustDesk heartbeat alive while using other
+        // windows. This applies only to the lifetime of the operator webview.
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        // Restore the desktop focus before interpreting physical Control keys.
+        .initialization_script(include_str!("device_access/rustdesk-clipboard.js"))
+        .initialization_script(include_str!("device_access/rustdesk-mac.js"))
+        .initialization_script(include_str!("device_access/rustdesk-upload.js"))
+        .initialization_script(include_str!("device_access/rustdesk-reconnect.js"))
         .title(title)
         .inner_size(1152., 760.)
         .min_inner_size(720., 500.)
@@ -269,7 +252,7 @@ fn open_operator(
         .on_navigation(move |url| {
             // The navigation callback holds the local lease for the lifetime
             // of the saved WebView, also across two instances of SBK.
-            if provider.permits(url, true)
+            if provider.permits(url)
                 && bookmark
                     .as_ref()
                     .is_none_or(|b| saved::allows_page(url, &b.url))
@@ -448,7 +431,7 @@ pub(crate) fn device_access_downloads(app: AppHandle) -> Result<Status, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Provider::{Kontur, RustDesk};
+    use Provider::RustDesk;
 
     #[test]
     fn file_transfer_requires_a_bookmark_and_the_embedded_rustdesk_profile() {
@@ -465,27 +448,27 @@ mod tests {
         assert!(validate_open(RustDesk, Target::Operator, server, revision, mode).is_ok());
         assert!(validate_open(RustDesk, Target::Operator, server, revision, None).is_ok());
         assert!(validate_open(RustDesk, Target::Operator, None, None, None).is_ok());
-        for (provider, target, config, bookmark) in [
-            (RustDesk, Target::Operator, server, None),
-            (RustDesk, Target::Operator, None, revision),
-            (Kontur, Target::Operator, server, revision),
-            (RustDesk, Target::Client, server, revision),
-            (RustDesk, Target::Browser, server, revision),
+        for (target, config, bookmark) in [
+            (Target::Operator, server, None),
+            (Target::Operator, None, revision),
+            (Target::Client, server, revision),
+            (Target::Browser, server, revision),
         ] {
-            assert!(validate_open(provider, target, config, bookmark, mode).is_err());
+            assert!(validate_open(RustDesk, target, config, bookmark, mode).is_err());
         }
     }
 
     #[test]
-    fn only_fixed_services_and_actions_can_be_requested() {
-        for p in [RustDesk, Kontur] {
-            let name = serde_json::to_string(&p).unwrap();
-            assert_eq!(serde_json::from_str::<Provider>(&name).unwrap(), p);
-            let operator = tauri::Url::parse(p.operator()).unwrap();
-            assert!(p.permits(&operator, true));
-            assert_ne!(p.operator(), p.client());
-        }
+    fn ipc_accepts_only_rustdesk_and_fixed_actions() {
+        assert_eq!(
+            serde_json::from_str::<Provider>(r#""rustdesk""#).unwrap(),
+            RustDesk
+        );
+        assert_eq!(RustDesk.operator(), "https://rustdesk.com/web/");
+        assert_eq!(RustDesk.client(), "https://rustdesk.com/download");
         for input in [
+            "kontur",
+            "unknown",
             "https://example.org",
             "javascript:alert(1)",
             "file:///etc/hosts",
@@ -498,26 +481,32 @@ mod tests {
     }
 
     #[test]
-    fn providers_are_isolated_and_login_domains_cannot_save_files() {
-        let auth = tauri::Url::parse("https://auth.kontur.ru/login").unwrap();
-        assert!(Kontur.permits(&auth, true));
-        assert!(!Kontur.permits_download(&auth));
-        assert!(!RustDesk.permits(&auth, true));
-        for (own, other, url) in [
-            (RustDesk, Kontur, "blob:https://rustdesk.com/a"),
-            (Kontur, RustDesk, "blob:https://dostup.kontur.ru/b"),
-            (Kontur, RustDesk, "https://dostup.kontur.ru/file"),
-        ] {
+    fn only_rustdesk_pages_and_their_blobs_can_save_files() {
+        for url in [RustDesk.operator(), "https://www.rustdesk.com/web/"] {
             let url = tauri::Url::parse(url).unwrap();
-            assert!(own.permits_download(&url));
-            assert!(!other.permits_download(&url));
+            assert!(RustDesk.permits(&url));
+            assert!(RustDesk.permits_download(&url));
+            let blob = tauri::Url::parse(&format!("blob:{url}")).unwrap();
+            assert!(!RustDesk.permits(&blob));
+            assert!(RustDesk.permits_download(&blob));
+        }
+    }
+
+    #[test]
+    fn retired_provider_origins_cannot_navigate_or_download() {
+        for host in ["dostup", "help", "identity", "auth", "id", "passport"] {
+            let url = tauri::Url::parse(&format!("https://{host}.kontur.ru/operator")).unwrap();
+            let blob = tauri::Url::parse(&format!("blob:{url}")).unwrap();
+            assert!(!RustDesk.permits(&url));
+            assert!(!RustDesk.permits_download(&url));
+            assert!(!RustDesk.permits_download(&blob));
         }
     }
 
     #[test]
     fn reject_untrusted_addresses_including_opaque_downloads() {
         for url in [
-            "https://dostup.kontur.ru.fake.invalid/",
+            "https://rustdesk.com.fake.invalid/",
             "https://rustdesk.com@localhost/",
             "https://evil@rustdesk.com/",
             "https://rustdesk.com:4443/",
@@ -527,16 +516,13 @@ mod tests {
             "file:///tmp/test",
             "blob:null/abc",
             "data:text/html,test",
-            "blob:https://auth.kontur.ru/a",
             "blob:https://rustdesk.com.evil.example/a",
             "blob:http://rustdesk.com/b",
             "blob:blob:https://rustdesk.com/a",
         ] {
             let url = tauri::Url::parse(url).unwrap();
-            for provider in [Kontur, RustDesk] {
-                assert!(!provider.permits(&url, true), "{url}");
-                assert!(!provider.permits_download(&url), "{url}");
-            }
+            assert!(!RustDesk.permits(&url), "{url}");
+            assert!(!RustDesk.permits_download(&url), "{url}");
         }
     }
 

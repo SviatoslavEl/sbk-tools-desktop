@@ -38,7 +38,7 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|_| STORAGE.into())
 }
 
-fn ensure_local(path: &Path) -> Result<(), String> {
+pub(super) fn ensure_local(path: &Path) -> Result<(), String> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return Err(LOCAL.into());
     };
@@ -188,16 +188,16 @@ pub(crate) fn on_start(app: &AppHandle) {
             return;
         };
         let result = config_path(&app).and_then(|path| launch(&path, true));
-        if let Err(message) = result {
-            if let Some(main) = app.get_webview_window("main") {
-                app.dialog()
-                    .message(format!(
-                        "{message}\n\nПроверьте «Настройки» → «Мои устройства»."
-                    ))
-                    .title("СБК не запустила RustDesk")
-                    .parent(&main)
-                    .show(|_| {});
-            }
+        if let Err(message) = result
+            && let Some(main) = app.get_webview_window("main")
+        {
+            app.dialog()
+                .message(format!(
+                    "{message}\n\nПроверьте «Настройки» → «Мои устройства»."
+                ))
+                .title("СБК не запустила RustDesk")
+                .parent(&main)
+                .show(|_| {});
         }
     });
 }

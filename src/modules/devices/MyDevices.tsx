@@ -5,7 +5,7 @@ import { ToolIcon } from "../../components/ToolIcon";
 import { isDesktopRuntime, useNetworkAccess } from "../../lib/networkDiagnostics";
 import {
   deviceAction, deviceNotice, forgetComputer, latestStatus, openSavedComputer, readDeviceStatus, readSavedComputer,
-  saveComputer, services, type Action, type DeviceStatus, type Provider, type SavedComputerStatus,
+  saveComputer, type Action, type DeviceStatus, type SavedComputerStatus,
 } from "./deviceAccess";
 import { SavedComputer } from "./SavedComputer";
 import { WindowsClient } from "./WindowsClient";
@@ -13,7 +13,6 @@ import { readServer, serverProfileKey, type ServerState } from "./serverProfile"
 import { ServerSettings } from "./ServerSettings";
 import "./devices.css";
 
-const providers: Provider[] = ["rustdesk", "kontur"];
 type Operation = Action | "save" | "saved" | "fileTransfer" | "forget";
 
 function DevicesIllustration() {
@@ -40,7 +39,6 @@ export function MyDevices() {
   const desktop = isDesktopRuntime();
   const paused = useNetworkAccess().phase !== "connected";
   const [status, setStatus] = useState<DeviceStatus | null>(null);
-  const [choice, setChoice] = useState<Provider>("rustdesk");
   const [busy, setBusy] = useState<Operation | null>(null);
   const pending = useRef(false);
   const [message, setMessage] = useState("");
@@ -60,7 +58,10 @@ export function MyDevices() {
       return;
     }
     const refresh = (event: StorageEvent) => {
-      if (event.key === serverProfileKey || event.key === null) setServer(readServer());
+      if (event.key !== serverProfileKey && event.key !== null) return;
+      setServer(readServer());
+      setMessage("");
+      setError("");
     };
     setServer(readServer());
     window.addEventListener("storage", refresh);
@@ -98,27 +99,25 @@ export function MyDevices() {
     };
   }, [desktop, retry]);
 
-  useEffect(() => {
-    if (status?.window) setChoice(status.window);
-  }, [status?.window]);
-
   if (!desktop) return <p className="notice">Для подключения к компьютеру откройте «Мои устройства» в настольном приложении СБК.</p>;
-  if (!status && loadError) return <div className="notice error" role="alert">Не удалось проверить состояние окна.<button type="button" className="secondary" onClick={() => setRetry((n) => n + 1)}>Повторить</button></div>;
+  const retryStatus = loadError && <div className="notice warning devices-lookup-error" role="alert" data-network-offline-allowed>
+    Не удалось обновить состояние окна RustDesk.
+    <button type="button" className="secondary small" onClick={() => setRetry((n) => n + 1)}>Повторить</button>
+  </div>;
+  if (!status && loadError) return retryStatus;
   if (!status) return <p role="status">Проверяем состояние окна…</p>;
 
   const mac = status.platform === "macos";
   const host = status.platform === "windows";
-  const provider = status.window ?? choice;
-  const service = services[provider];
-  const rustdesk = provider === "rustdesk";
   const windowOpen = status.window !== null;
   const unavailable = paused || busy !== null;
-  const profile = mac && rustdesk && server?.kind === "saved" ? server.profile : null;
-  const serverBlocked = mac && rustdesk && (editing || (server?.kind !== "public" && server?.kind !== "saved"));
+  const profile = mac && server?.kind === "saved" ? server.profile : null;
+  const serverBlocked = mac && (editing || (server?.kind !== "public" && server?.kind !== "saved"));
   // Never reuse a previous server's match while the new address/key is being checked.
   const saved = lookup?.server === server ? lookup.result : undefined;
-  const checkComputer = mac && rustdesk && server && !editing && !windowOpen;
+  const checkComputer = mac && server && !editing && !windowOpen;
   const showComputer = checkComputer && saved?.supported && (saved.computer || profile);
+  const canTransfer = Boolean(showComputer && profile && saved.computer?.matches && saved.computer.suffix);
 
   async function act(action: Operation, draft?: { name: string; peerId: string }) {
     if (pending.current || (paused && action !== "close" && action !== "save" && action !== "forget")) return;
@@ -149,10 +148,10 @@ export function MyDevices() {
         if (!computer?.matches || !computer.suffix) return;
         next = await openSavedComputer(profile, computer.revision, action === "fileTransfer" ? action : "desktop");
       } else {
-        next = await deviceAction(action, provider, profile);
+        next = await deviceAction(action, profile);
       }
       setStatus((previous) => latestStatus(previous, next));
-      if (action === "browser") setMessage("Сервис открыт в браузере. Для завершения сеанса используйте его панель управления. Файлы сохраняются по правилам браузера.");
+      if (action === "browser") setMessage("RustDesk открыт в браузере. Скачанные файлы будут в загрузках браузера.");
       if (action === "client") setMessage("Страница загрузки открыта в браузере. Запустите клиент вручную и проверьте, кто запрашивает доступ.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message
@@ -166,135 +165,135 @@ export function MyDevices() {
   return (
     <div className="devices" data-workspace-viewer-allowed>
       <section className="devices-panel" aria-label="Подключение к компьютеру">
-        <div className="devices-switch">
-          <fieldset disabled={busy !== null || windowOpen || editing}>
-            <legend>Сервис подключения</legend>
-            <div className="devices-options">
-              {providers.map((id) => (
-                <label key={id} className={provider === id ? "is-selected" : ""}>
-                  <input type="radio" name="device-provider" value={id} checked={provider === id}
-                    onChange={() => { setChoice(id); setMessage(""); setError(""); }} />
-                  {services[id].name}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <span className="devices-kind"><ToolIcon name="lock" />
-            {host && rustdesk ? "Только на этом ПК" : showComputer ? saved.computer ? "Сохранено на этом Mac" : "Только на этом Mac" : windowOpen ? "Окно открыто" : "Разовый доступ"}
-          </span>
-        </div>
+        {paused && <p className="notice warning" role="status">Доступ к сети приостановлен. Запуск новых подключений из СБК недоступен.</p>}
         <div className="devices-summary">
           <div>
-            {host && rustdesk ? <WindowsClient paused={unavailable} onDownload={() => void act("client")} /> : showComputer ? (
+            {showComputer && <span className="devices-kind"><ToolIcon name="lock" />
+              {saved.computer ? "Сохранено на этом Mac" : "Только на этом Mac"}
+            </span>}
+            {host ? <WindowsClient paused={unavailable} onDownload={() => void act("client")} /> : showComputer ? (
               <SavedComputer computer={saved.computer} paused={paused} busy={busy !== null}
                 onSave={(name, peerId) => void act("save", { name, peerId })}
                 onConnect={() => void act("saved")} onTransfer={() => void act("fileTransfer")}
                 onForget={() => act("forget")} />
             ) : <>
-              <h2>{host ? "Дать доступ к этому ПК" : editing ? "Настроить RustDesk" : "Управлять рабочим ПК"}</h2>
-              {!editing && !windowOpen && <p>{host
-                ? service.windows
-                : "На рабочем ПК откройте " + service.name + ". В окне сервиса вы увидите " + service.credentials + "."}</p>}
+              <h2>{editing ? "Настроить RustDesk" : windowOpen ? "Окно RustDesk открыто" : "Управлять рабочим ПК"}</h2>
+              {!editing && !windowOpen && !serverBlocked && <p>Откройте RustDesk на рабочем ПК. Для разового подключения понадобятся его ID и подтверждение доступа.</p>}
               {checkComputer && saved === undefined && <p role="status">Проверяем сохранённый ПК…</p>}
               {checkComputer && saved === null && <div className="devices-lookup-error" data-network-offline-allowed>
                 <p className="devices-server-error" role="alert">Не удалось проверить сохранённый ПК.</p>
                 <button type="button" className="secondary small" disabled={busy !== null}
                   onClick={() => setServer(readServer())}>Повторить</button>
               </div>}
-              {checkComputer && saved?.supported && !profile && <p className="devices-live">Чтобы сохранить рабочий ПК, укажите свой сервер RustDesk через «Настроить».</p>}
+              {checkComputer && saved?.supported && server.kind === "public" && <p className="devices-live">Чтобы сохранить рабочий ПК, укажите свой сервер RustDesk через «Настроить».</p>}
               {checkComputer && saved?.supported === false && <p className="devices-live">Для сохранения ПК нужна macOS 14 или новее.</p>}
             </>}
-            {provider === "kontur" && <p className="devices-licence">Оператору нужна учётная запись с доступом к Контур.Админу.</p>}
-            {mac && rustdesk && server && <ServerSettings server={server} locked={windowOpen || busy !== null}
+            {mac && server && <ServerSettings server={server} locked={windowOpen || busy !== null}
               editing={editing} onEdit={(value) => { setEditing(value); setError(""); setMessage(""); }}
               onSave={(value) => {
                 setServer(value);
                 setEditing(false);
                 setMessage(value.kind === "saved" ? "Сервер сохранён на этом Mac." : "Выбран публичный сервер RustDesk.");
               }} />}
-            {rustdesk && !mac && <p className="devices-licence">Публичный сервер RustDesk предназначен только для тестов. Не передавайте через него рабочие документы.</p>}
-            {!(host && rustdesk) && !editing && !(checkComputer && saved === undefined) && <div className="devices-actions" data-workspace-managed-disabled="true">
-              {host ? (
-                <button className="primary" type="button" disabled={unavailable} onClick={() => void act("client")}>
-                  {busy === "client" ? "Открываем…" : service.site}<ToolIcon name="arrow-right" />
-                </button>
-              ) : (
-                <>
-                  {mac && <button className={showComputer ? "secondary" : "primary"} type="button" disabled={unavailable || (serverBlocked && !windowOpen)} onClick={() => void act("operator")}>
-                    {busy === "operator" ? "Открываем…" : windowOpen ? "Вернуться к окну" : showComputer ? "Разовое подключение" : "Подключиться"}
-                    {!showComputer && <ToolIcon name="arrow-right" />}
-                  </button>}
-                  {windowOpen && <button type="button" className="secondary devices-close" data-network-offline-allowed
-                    disabled={busy === "close"} onClick={() => void act("close")}>Закрыть окно</button>}
-                  <button className={mac ? "secondary" : "primary"} type="button" disabled={unavailable || editing}
-                    onClick={() => void act("browser")}>{busy === "browser" ? "Открываем…" : mac && rustdesk ? "Отдельный сеанс в браузере" : "Открыть в браузере"}</button>
-                </>
-              )}
+            {!mac && <p className="devices-licence">Публичный сервер RustDesk предназначен только для тестов. Не передавайте через него рабочие документы.</p>}
+            {!host && !editing && !(checkComputer && saved === undefined) && <div className="devices-actions" data-workspace-managed-disabled="true">
+              {mac && <button className={showComputer ? "secondary" : "primary"} type="button" disabled={unavailable || (serverBlocked && !windowOpen)} onClick={() => void act("operator")}>
+                {busy === "operator" ? "Открываем…" : windowOpen ? "Вернуться к окну" : showComputer ? "Разовое подключение" : "Подключиться"}
+                {!showComputer && <ToolIcon name="arrow-right" />}
+              </button>}
+              {windowOpen && <button type="button" className="secondary devices-close" data-network-offline-allowed
+                disabled={busy !== null} onClick={() => void act("close")}>Закрыть окно</button>}
+              <button className={mac ? "secondary" : "primary"} type="button" disabled={unavailable}
+                onClick={() => void act("browser")}>{busy === "browser" ? "Открываем…" : mac ? "Отдельный сеанс в браузере" : "Открыть в браузере"}</button>
             </div>}
-            {windowOpen && <p className="devices-live" role="status">{rustdesk
-              ? "Окно RustDesk открыто. Чтобы сменить режим подключения, изменить сервер или забыть ПК, закройте окно."
-              : "Окно " + service.name + " открыто. Состояние связи видно в нём. Чтобы сменить сервис, закройте окно."}</p>}
+            {windowOpen && <p className="devices-live" role="status">Состояние соединения видно в RustDesk. Для смены режима, настройки сервера или удаления записи о ПК закройте окно.</p>}
           </div>
           <DevicesIllustration />
         </div>
       </section>
 
-      {loadError && <p className="notice warning" role="status">Состояние окна могло измениться. Вернитесь в раздел для обновления.</p>}
+      {retryStatus}
       {error && <p className="notice error" role="alert">{error}</p>}
       {message && <p className="notice" role="status">{message}</p>}
-      {status.notice && <p role="alert" className={status.notice === "browserRequired" ? "notice warning" : "notice error"}>{deviceNotice(status.notice, provider)}</p>}
+      {status.notice && <p role="alert" className={status.notice === "browserRequired" ? "notice warning" : "notice error"}>{deviceNotice(status.notice)}</p>}
 
       <div className="devices-detail">
         <section className="devices-panel">
           <h3>{host ? "Подключение с Mac" : "Как подключиться"}</h3>
           <ol>
-            {host && rustdesk ? <>
-              <li>Откройте RustDesk на этом ПК и проверьте, что он показывает «Готов». Настройки сервера и пароль остаются в самом RustDesk.</li>
-              <li>На Mac откройте «Настройки» → «Мои устройства». В карточке ПК нажмите «Подключиться» или «Передать файлы».</li>
-              <li>Для первого подключения укажите ID этого ПК в СБК на Mac и пройдите проверку в RustDesk.</li>
-            </> : mac && rustdesk && serverBlocked && !editing ? <li>Для встроенного подключения восстановите профиль сервера в разделе «Настроить».</li> : profile && saved?.supported ? <>
-              <li>На ПК проверьте, что в настройках RustDesk указаны тот же сервер ID и открытый ключ. Дождитесь статуса «Готов».</li>
-              <li>Для входа в один клик задайте постоянный пароль в настройках безопасности RustDesk на ПК. Одноразовый пароль для этого не подойдёт.</li>
-              <li>На Mac при первом входе выберите «Запомнить пароль» в RustDesk. В следующий раз нажмите «Подключиться». ПК должен быть включён, а RustDesk — запущен.</li>
-              <li>Для другого ПК выберите «Разовое подключение». Введите его ID и подтвердите запрос на ПК или используйте одноразовый пароль.</li>
-            </> : profile ? <>
-              <li>На Windows проверьте, что в настройках сети RustDesk указаны тот же сервер ID и открытый ключ. Дождитесь статуса «Готов».</li>
-              <li>На Mac нажмите «Подключиться» и введите ID рабочего ПК. Подтвердите запрос на ПК или введите одноразовый пароль в RustDesk.</li>
-            </> : <>
-              <li>{host ? "На Mac откройте «Настройки» → «Мои устройства» и выберите " + service.name + "." : "На Windows в разделе «Настройки» → «Мои устройства» выберите " + service.name + " и откройте сайт. " + service.windows}</li>
-              {rustdesk && <li>На Mac нажмите {showComputer ? "«Разовое подключение»" : "«Подключиться»"}. Оставьте окно RustDesk открытым.</li>}
-              <li>{service.mac}</li>
-              {rustdesk && <li>Подтвердите вход в браузере и вернитесь в то же окно СБК. Введите удалённый ID. Подтвердите запрос на ПК или введите одноразовый пароль.</li>}
+            {host ? <>
+              <li>Запустите RustDesk и дождитесь статуса «Готов». Настройки сервера и пароль остаются в самом RustDesk.</li>
+              <li>На Mac откройте «Настройки» → «Мои устройства». При первом подключении укажите ID этого ПК и пройдите проверку в RustDesk.</li>
+              <li>Если ПК уже сохранён на Mac, нажмите на его карточке «Подключиться» или «Передать файлы».</li>
+            </> : mac ? <MacConnectionSteps server={server} saved={saved} editing={editing} windowOpen={windowOpen} paused={paused} /> : <>
+              <li>Запустите RustDesk на рабочем ПК и дождитесь статуса «Готов».</li>
+              <li>Нажмите «Открыть в браузере», введите ID рабочего ПК и подтвердите доступ в RustDesk.</li>
             </>}
-            {mac && rustdesk && <li>При обрыве связи оставьте окно открытым. Для переподключения может потребоваться новое подтверждение на ПК.</li>}
-            {!(host && rustdesk) && <li>После работы завершите сеанс в {service.name}{profile && saved?.supported ? "." : " и закройте клиент на ПК."}</li>}
           </ol>
         </section>
         <section className="devices-panel">
           <h3><ToolIcon name="folder" />Передача файлов</h3>
-          <p>{host && rustdesk ? "Для обмена файлами разрешите передачу в настройках безопасности RustDesk на этом ПК. На Mac нажмите «Передать файлы»." : profile && saved?.computer?.matches
+          <p>{host ? "Для обмена файлами разрешите передачу в настройках безопасности RustDesk на этом ПК. На Mac нажмите «Передать файлы»." : paused
+            ? "Перед запуском файлового менеджера из СБК возобновите доступ к сети."
+            : canTransfer
             ? "На карточке ПК нажмите «Передать файлы». Откроется файловый менеджер RustDesk. Чтобы получить файл на Mac, отметьте его и нажмите «Скачать»."
-            : service.transfer}</p>
+            : "В меню компьютера в RustDesk выберите «Передать файлы». Отметьте нужный файл на ПК и нажмите «Скачать»."}</p>
           {mac && <>
             <p>Папка на Mac — <strong>Загрузки → СБК Инструменты</strong>. Сверьте число полученных файлов в заголовке окна СБК.</p>
             <div className="devices-actions" data-workspace-managed-disabled="true">
               <button type="button" className="secondary" disabled={unavailable} onClick={() => void act("downloads")}>Открыть загрузки</button>
               <span role="status" className={status.received ? "" : "devices-waiting"}>Получено на Mac — {status.received}</span>
             </div>
-            {rustdesk && <div className="devices-keys">
+            <div className="devices-keys">
               <h3>Клавиатура Windows</h3>
               <p>Для вставки текста с Mac нажмите <kbd>⌘V</kbd>. Сочетания внутри Windows работают через <kbd>Control</kbd>.</p>
               <p>Щёлкните внутри удалённого рабочего стола. Для сохранения нажмите <kbd>Control</kbd> + <kbd>S</kbd> (Ы). Для выделения всего текста — <kbd>Control</kbd> + <kbd>A</kbd> (Ф).</p>
               <p>Если вместо команды вводятся буквы, выберите «Режим сопоставления» в настройках клавиатуры RustDesk.</p>
-            </div>}
+            </div>
           </>}
           {host && <p>Разрешайте передачу файлов только своему устройству. Остановить доступ можно в клиенте Windows.</p>}
         </section>
       </div>
       <div className="devices-note">
         <ToolIcon name="about" />
-        <p>Соединение проходит через {service.name}. Нужен интернет. {profile && saved?.supported && "Для сохранённого ПК RustDesk может запомнить вход в отдельном профиле на этом Mac. "}СБК не добавляет данные входа и полученные файлы в общую базу.</p>
+        <p>Соединение проходит через RustDesk. {canTransfer && "Для сохранённого ПК RustDesk может запомнить вход в отдельном профиле на этом Mac. "}СБК не добавляет данные входа и полученные файлы в общую базу.</p>
       </div>
     </div>
   );
+}
+
+export function MacConnectionSteps({ server, saved, editing, windowOpen, paused }: {
+  server: ServerState | null;
+  saved: SavedComputerStatus | null | undefined;
+  editing: boolean;
+  windowOpen: boolean;
+  paused: boolean;
+}) {
+  if (paused) return <li>{windowOpen
+    ? "Приостановка доступа к сети в СБК не завершает открытый сеанс RustDesk. Завершите его в RustDesk или нажмите «Закрыть окно»."
+    : "Возобновите доступ к сети в СБК перед новым подключением."}</li>;
+  if (windowOpen) return <>
+    <li>Нажмите «Вернуться к окну», чтобы проверить соединение в RustDesk.</li>
+    <li>При обрыве связи оставьте окно открытым. Для переподключения может потребоваться новое подтверждение на ПК.</li>
+    <li>Завершите сеанс в RustDesk перед закрытием окна.</li>
+  </>;
+  if (editing) return <li>Проверьте адрес сервера и открытый ключ по настройкам RustDesk на рабочем ПК, затем нажмите «Сохранить».</li>;
+  if (!server || saved === undefined) return <li>Дождитесь проверки настроек на этом Mac.</li>;
+  if (server.kind === "invalid" || server.kind === "unavailable") {
+    return <li>Восстановите профиль сервера через «Настроить».</li>;
+  }
+  if (!saved) return <li>Нажмите «Повторить», чтобы проверить сохранённый ПК.</li>;
+  if (saved.computer && (!saved.computer.matches || !saved.computer.suffix)) {
+    return <li>Пока карточка недоступна, можно выбрать «Разовое подключение» к ПК на текущем сервере.</li>;
+  }
+  if (server.kind === "saved" && saved.supported) return <>
+    <li>На ПК проверьте, что в настройках RustDesk указаны тот же сервер ID и открытый ключ. Дождитесь статуса «Готов».</li>
+    <li>{saved.computer ? "Нажмите «Подключиться» для управления ПК или «Передать файлы»." : "Укажите ID рабочего ПК и нажмите «Сохранить и подключиться»."}</li>
+    <li>Для другого ПК выберите «Разовое подключение». Подтвердите запрос на ПК или используйте одноразовый пароль.</li>
+  </>;
+  return <>
+    <li>Дождитесь статуса «Готов» в RustDesk на рабочем ПК и нажмите «Подключиться» на Mac.</li>
+    {server.kind === "public" && <li>Если RustDesk попросит войти, выберите «Настройки» → «Аккаунт» → «Войти». Подтвердите вход в браузере и вернитесь в то же окно RustDesk.</li>}
+    <li>Введите ID рабочего ПК. Подтвердите запрос на ПК или используйте одноразовый пароль в RustDesk.</li>
+  </>;
 }

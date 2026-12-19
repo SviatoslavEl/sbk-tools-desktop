@@ -6,7 +6,7 @@ import { About, Settings } from "./Settings";
 import { applicationBuild } from "../../lib/buildInfo";
 import { ConfirmDialog } from "../../components/Dialog";
 import { OwnerPanel } from "./OwnerPanel";
-import { MyDevices } from "../devices/MyDevices";
+import { DeviceHub } from "../collaboration/Collaboration";
 import type { BackupListItem, WorkspaceInfo } from "../../lib/storage";
 
 const hooks = vi.hoisted(() => ({
@@ -153,13 +153,13 @@ describe("settings navigation and backup confidence", () => {
     hooks.editor = false;
     currentWorkspace = { ...workspace, editor: false, writable: false };
     render(); await flush();
-    const devices = () => nodes().find((node) => node.type === MyDevices);
+    const devices = () => nodes().find((node) => node.type === DeviceHub);
     const grid = () => nodes().find((node) => node.props.className === "settings-grid")!;
     const admin = () => nodes().find((node) => node.type === "div" && isValidElement(node.props.children) && node.props.children.type === OwnerPanel)!;
     expect(devices()).toBeUndefined();
     const tab = button("Мои устройства");
     expect(tab.props.disabled).not.toBe(true);
-    expect(tab.props).toMatchObject({ "aria-pressed": false, title: expect.stringMatching(/RustDesk.*Контур\.Админ/) });
+    expect(tab.props).toMatchObject({ "aria-pressed": false, title: "RustDesk, веб-портал MeshCentral и совместная работа" });
     tab.props.onClick?.(); await flush();
     expect(button("Мои устройства").props).toMatchObject({ "aria-pressed": true });
     expect(devices()).toBeDefined();

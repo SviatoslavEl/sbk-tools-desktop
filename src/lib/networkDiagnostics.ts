@@ -123,6 +123,8 @@ export const setDiagnosticLogging = (enabled: boolean) => nativeInvoke<Diagnosti
 export const exportDiagnosticBundle = (path: string) => nativeInvoke<void>("export_diagnostic_bundle", { path });
 
 const localCommands = new Set(["startup_status", "report_startup_ui_visible", "quit_application",
+  "mesh_portal_status", "mesh_portal_close",
+  "mesh_assistant_status", "mesh_assistant_stop",
   "device_access_status", "device_access_close", "device_access_saved", "device_access_save", "device_access_forget",
   "device_access_windows_settings",
   "test_intelligence_connection", "run_intelligence_analysis", "run_intelligence_chat", "cancel_intelligence_request"]);

@@ -1,5 +1,5 @@
 use super::*;
-use Provider::{Kontur, RustDesk};
+use Provider::RustDesk;
 
 const GOOGLE: &str = "accounts.google.com/o/oauth2/v2/auth";
 
@@ -39,11 +39,8 @@ fn identity_pages_are_only_for_rustdesk_browser_sign_in() {
     ] {
         let url = request(endpoint, scope);
         assert_eq!(provider_for(RustDesk, &url), Some(identity));
-        assert_eq!(provider_for(Kontur, &url), None);
-        for operator in [RustDesk, Kontur] {
-            assert!(!operator.permits(&url, true));
-            assert!(!operator.permits_download(&url));
-        }
+        assert!(!RustDesk.permits(&url));
+        assert!(!RustDesk.permits_download(&url));
     }
 }
 

@@ -2,7 +2,7 @@ import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
 import { ToolIcon } from "../../components/ToolIcon";
-import { MyDevices } from "../devices/MyDevices";
+import { DeviceHub } from "../collaboration/Collaboration";
 import { useRecords } from "../../hooks/useRecords";
 import packageInfo from "../../../package.json";
 import { chooseDirectory, chooseOpenPath } from "../../lib/files";
@@ -379,7 +379,7 @@ export function Settings({
       <nav className="settings-sections" aria-label="Разделы настроек" data-network-offline-allowed>
         {sections.map(([id, label]) => (
           <button type="button" key={id} aria-pressed={section === id} onClick={() => setSection(id)}
-            title={id === "devices" ? "Удалённый доступ через RustDesk и Контур.Админ" : undefined}>
+            title={id === "devices" ? "RustDesk, веб-портал MeshCentral и совместная работа" : undefined}>
             {id === "devices" && <ToolIcon name="devices" width="17" height="17" />}
             {label}
           </button>
@@ -387,7 +387,7 @@ export function Settings({
       </nav>
       {devicesVisible && (
         <section aria-label="Мои устройства" data-workspace-viewer-allowed>
-          <MyDevices />
+          <DeviceHub />
         </section>
       )}
       {message && <div className={`notice ${/Ошибка|не выполнено|не завершено|Не удалось/.test(message) ? "error" : "neutral"}`} role="status">{message}</div>}
@@ -865,8 +865,14 @@ export function About() {
             материал получает выбранный сервис.
           </p>
           <p>
-            В «Моих устройствах» вы сами открываете RustDesk или Контур.Админ.
-            Выбранный сервис обслуживает удалённый сеанс и передачу файлов по своим правилам.
+            В «Моих устройствах» для совместной работы требуется согласие второго участника.
+            Имена, сообщения, задачи и ссылки шифруются на устройстве. В зависимости от выбора
+            обмен идёт через общую папку или сервер СБК. На сервер не отправляются карточки и файлы.
+          </p>
+          <p>
+            Для удалённой помощи доступны RustDesk и MeshCentral. В установщик Windows входит
+            MeshCentral Assistant. Он открывается вручную по приглашению из «Моих устройств».
+            Совместный запуск RustDesk и СБК на Windows включается отдельно.
             Пароли и полученные файлы СБК не записывает в рабочую базу.
           </p>
         </div>

@@ -39,11 +39,14 @@ export function WindowsControls({ prefs, paused, pending, error, onAction, onDow
   onAction: (action: WindowsAction) => void;
 }) {
   const busy = pending !== null;
+  const checking = pending === "inspect";
+  const running = !error && !checking && prefs?.running;
   return <div className="devices-windows" data-workspace-managed-disabled="true">
     <h2>RustDesk на этом ПК</h2>
     <div data-network-offline-allowed>
-      <p role="status" className={prefs?.running ? "devices-running" : ""}>
-        {prefs ? prefs.running ? "Клиент запущен" : "Клиент не запущен" : error ? "Статус недоступен" : "Проверяем клиент…"}
+      <p role="status" className={running ? "devices-running" : ""}>
+        {error ? "Статус недоступен. Нажмите «Обновить статус»."
+          : checking || !prefs ? "Проверяем клиент…" : running ? "Клиент запущен" : "Клиент не запущен"}
       </p>
       <div className="devices-windows-file">
         {prefs?.path ? <bdi>{prefs.path}</bdi> : <span>Выберите тот файл RustDesk, которым уже пользуетесь.</span>}
@@ -56,12 +59,12 @@ export function WindowsControls({ prefs, paused, pending, error, onAction, onDow
           onChange={event => onAction(event.target.checked ? "enable" : "disable")} />
         Запускать RustDesk вместе с СБК
       </label>
-      <p>При следующем запуске СБК откроет выбранный клиент с его текущими настройками доступа. Если он уже работает, второе окно не откроется.</p>
+      <p>Если включить этот параметр, СБК при запуске откроет выбранный клиент с текущими настройками доступа. Второй экземпляр запускаться не будет.</p>
       <p className="devices-live">При закрытии СБК RustDesk продолжит работу. Чтобы прекратить доступ, выйдите из RustDesk через его значок рядом с часами.</p>
       {error && <p className="devices-server-error" role="alert">{error}</p>}
     </div>
     <div className="devices-actions">
-      {prefs?.path && !prefs.running && <button className="primary" type="button" disabled={busy || paused} onClick={() => onAction("open")}>
+      {prefs?.path && !prefs.running && !error && <button className="primary" type="button" disabled={busy || paused} onClick={() => onAction("open")}>
         {pending === "open" ? "Запускаем…" : "Запустить RustDesk"}
       </button>}
       <button className="secondary" type="button" data-network-offline-allowed disabled={busy} onClick={() => onAction("inspect")}>Обновить статус</button>

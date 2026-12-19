@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{INSTALL_MARKER, diagnostic, locks, unpack, verify_existing_install, verify_payload};
+use crate::{
+    INSTALL_MARKER, assistant, diagnostic, locks, unpack, verify_existing_install, verify_payload,
+};
 
 // Only application-owned roots may enter the transaction. In particular, neither
 // the installation directory itself nor ProductData is renamed or removed.
@@ -78,7 +80,7 @@ fn acquire_install_lock(destination: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn reject_link(path: &Path) -> Result<(), String> {
+pub(super) fn reject_link(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             #[cfg(windows)]
@@ -176,6 +178,14 @@ fn check_destination(
     for name in PAYLOAD_ROOTS.iter().copied().chain([INSTALL_MARKER]) {
         verify_replaceable_tree(&destination.join(name), &mut inspect)?;
     }
+    if assistant::owned(destination)? {
+        verify_replaceable_tree(&destination.join(assistant::DIRECTORY), &mut inspect)?;
+    } else if let Some(incoming) = staging
+        && assistant::present(incoming)?
+        && assistant::present(destination)?
+    {
+        return Err("Папка MeshCentral Assistant уже существует и не принадлежит этой установке СБК. Сохраните её в другом месте и повторите обновление.".into());
+    }
     // NSIS writes these after the payload transaction. Do not defer a known
     // lock on them until the new application files have already been installed.
     verify_replaceable_tree(&destination.join("uninstall.exe"), &mut inspect)?;
@@ -260,6 +270,11 @@ fn components(root: &Path, stable: &StableDirs) -> Result<Vec<PathBuf>, String> 
         return Err(
             "Состав папок программы изменился во время проверки. Повторите установку.".to_string(),
         );
+    }
+    // The pinned 3.1.1 installer-repair payload predates the assistant. Plan
+    // each tree separately so adding or retiring the folder is reversible.
+    if assistant::owned(root)? {
+        parts.push(PathBuf::from(assistant::DIRECTORY));
     }
     Ok(parts)
 }
@@ -355,7 +370,11 @@ fn replace_roots(
     Ok(())
 }
 
-pub(crate) fn install(archive: &Path, destination: &Path) -> Result<(), String> {
+pub(crate) fn install(
+    archive: &Path,
+    destination: &Path,
+    with_assistant: bool,
+) -> Result<(), String> {
     let destination = normalize_destination(destination)?;
     let _lock = acquire_install_lock(&destination)?;
     diagnostic(&format!(
@@ -382,8 +401,11 @@ pub(crate) fn install(archive: &Path, destination: &Path) -> Result<(), String> 
     let prepared = unpack(archive, &staging)
         .and_then(|()| verify_payload(&staging))
         .and_then(|()| {
-            fs::write(staging.join(INSTALL_MARKER), b"SBK Tools Fast\n")
-                .map_err(|error| format!("Не удалось записать маркер установки: {error}"))
+            fs::write(
+                staging.join(INSTALL_MARKER),
+                assistant::installation_marker(&staging, with_assistant)?,
+            )
+            .map_err(|error| format!("Не удалось записать маркер установки: {error}"))
         })
         .and_then(|()| check_destination(&destination, Some(&staging), &mut retries));
     let stable = prepared.inspect_err(|_| cleanup(&staging))?;
@@ -465,6 +487,82 @@ mod tests {
         fs::write(destination.join("setup.exe"), b"keep installer").unwrap();
         fs::write(destination.join(PENDING_MARKER), b"test journal").unwrap();
         (root, destination, staging, backup)
+    }
+
+    #[test]
+    fn older_installations_never_claim_independently_created_assistant_folders() {
+        let (root, destination, staging, backup) = fixture();
+        fs::remove_file(destination.join(PENDING_MARKER)).unwrap();
+        let folder = destination.join(assistant::DIRECTORY);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("user.txt"), b"keep").unwrap();
+        assert!(!assistant::owned(&destination).unwrap());
+        assert!(assistant::check_uninstall(&destination).is_err());
+        // A payload that doesn't have the component may still repair the app.
+        check_destination(&destination, Some(&staging), &mut locks::RetryBudget::new()).unwrap();
+        replace_roots(
+            &staging,
+            &destination,
+            &backup,
+            &StableDirs::new(),
+            &mut rename_checked,
+        )
+        .unwrap();
+        assert_eq!(fs::read(folder.join("user.txt")).unwrap(), b"keep");
+        fs::create_dir(staging.join(assistant::DIRECTORY)).unwrap();
+        assert!(
+            check_destination(&destination, Some(&staging), &mut locks::RetryBudget::new())
+                .unwrap_err()
+                .contains("не принадлежит")
+        );
+        assert_eq!(fs::read(folder.join("user.txt")).unwrap(), b"keep");
+        assert_eq!(
+            fs::read(destination.join("ProductData/keep.db")).unwrap(),
+            b"database"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reject_incomplete_or_modified_assistant_during_staging_update_and_uninstall() {
+        let (root, destination, staging, _) = fixture();
+        assert_eq!(
+            assistant::installation_marker(&staging, false).unwrap(),
+            b"SBK Tools Fast\n"
+        );
+        assert!(assistant::installation_marker(&staging, true).is_err());
+        let staged = staging.join(assistant::DIRECTORY);
+        fs::create_dir(&staged).unwrap();
+        assert!(assistant::installation_marker(&staging, false).is_err());
+        assert!(assistant::installation_marker(&staging, true).is_err());
+        fs::write(staged.join("LICENSE"), vec![b'x'; 11_352]).unwrap();
+        fs::write(staged.join("MeshCentralAssistant.exe"), vec![0; 2_358_544]).unwrap();
+        assert!(assistant::installation_marker(&staging, true).is_err());
+        fs::write(destination.join(INSTALL_MARKER), assistant::MARKER).unwrap();
+        let installed = destination.join(assistant::DIRECTORY);
+        fs::rename(staged, &installed).unwrap();
+        assert!(assistant::check_uninstall(&destination).is_err());
+        assert!(components(&destination, &StableDirs::new()).is_err());
+        assert!(installed.join("LICENSE").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn assistant_rejects_directory_links() {
+        let (root, destination, staging, _) = fixture();
+        std::os::unix::fs::symlink(
+            destination.join("ProductData"),
+            staging.join(assistant::DIRECTORY),
+        )
+        .unwrap();
+        assert!(assistant::installation_marker(&staging, true).is_err());
+        assert!(assistant::check_uninstall(&staging).is_err());
+        assert_eq!(
+            fs::read(destination.join("ProductData/keep.db")).unwrap(),
+            b"database"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -36,8 +36,13 @@ mod attachments;
 #[cfg(test)]
 mod backup_regression_tests;
 mod backup_restore;
+mod collaboration;
+mod collaboration_web;
 mod database;
 mod device_access;
+#[cfg(windows)]
+use device_access::mesh_assistant;
+use device_access::mesh_portal;
 mod diagnostics;
 mod diagnostics_commands;
 mod file_sync;
@@ -956,6 +961,9 @@ fn disconnect_workspace_network_inner(
         authorize_network_disconnect(&workspace, gate, &password)?;
     }
     emit_network_status(&app);
+    let portal_closed = mesh_portal::close(&app);
+    #[cfg(windows)]
+    let portal_closed = portal_closed.and(mesh_assistant::stop(&app));
     scanner_warmup::stop();
     if let Ok(jobs) = state.scanner_jobs.lock() {
         for cancellation in jobs.values() {
@@ -967,7 +975,8 @@ fn disconnect_workspace_network_inner(
         gate,
         &state.maintenance,
         Duration::from_secs(30),
-    );
+    )
+    .and(portal_closed);
     gate.finish_disconnect(&result);
     emit_network_status(&app);
     result?;
@@ -5854,12 +5863,20 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(device_access::DeviceAccess::default())
+        .manage(mesh_portal::Portal::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 device_access::destroyed(window.app_handle(), window.label());
+                mesh_portal::destroyed(window.app_handle(), window.label());
+                #[cfg(windows)]
+                if window.label() == "main" {
+                    let _ = mesh_assistant::stop(window.app_handle());
+                }
             }
         })
         .setup(move |app| {
+            #[cfg(windows)]
+            app.manage(mesh_assistant::Support::default());
             start_runtime_verification(app.handle());
             #[cfg(windows)]
             device_access::windows_client::on_start(app.handle());
@@ -5943,6 +5960,23 @@ pub fn run() {
                     }
                 };
                 let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                    mesh_portal::mesh_portal_status,
+                    mesh_portal::mesh_portal_open,
+                    mesh_portal::mesh_portal_close,
+                    mesh_portal::mesh_portal_downloads,
+                    #[cfg(windows)]
+                    mesh_assistant::mesh_assistant_status,
+                    #[cfg(windows)]
+                    mesh_assistant::mesh_assistant_open,
+                    #[cfg(windows)]
+                    mesh_assistant::mesh_assistant_stop,
+                    collaboration_web::collaboration_web_origin,
+                    collaboration_web::collaboration_web_get,
+                    collaboration_web::collaboration_web_put,
+                    collaboration_web::collaboration_web_remove,
+                    collaboration::collaboration_get,
+                    collaboration::collaboration_put,
+                    collaboration::collaboration_remove,
                     device_access::device_access_status,
                     device_access::device_access_saved,
                     device_access::device_access_save,
@@ -6057,6 +6091,8 @@ pub fn run() {
             if !matches!(event, tauri::RunEvent::Exit) {
                 return;
             }
+            #[cfg(windows)]
+            let _ = mesh_assistant::stop(app);
             scanner_warmup::stop();
             if let Some(state) = app.try_state::<AppState>()
                 && let Ok(_maintenance) = state.maintenance.lock()

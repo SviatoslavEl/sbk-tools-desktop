@@ -87,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn require_public_key_and_limit_provider_and_destination() {
+    fn require_public_key_and_limit_destination() {
         let mut profile = ServerProfile {
             host: "rd.test".into(),
             key: STANDARD.encode([1u8; 32]),
@@ -100,11 +100,6 @@ mod tests {
         let script = profile.script().unwrap();
         assert!(script.contains(r#""host":"rd.test""#) && script.contains(&profile.key));
         assert!(!script.contains("/*SERVER_PROFILE*/"));
-        assert!(
-            profile
-                .validate(Provider::Kontur, Target::Operator)
-                .is_err()
-        );
         for target in [Target::Browser, Target::Client] {
             assert!(profile.validate(Provider::RustDesk, target).is_err());
         }

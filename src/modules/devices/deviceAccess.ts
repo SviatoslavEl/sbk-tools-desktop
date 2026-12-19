@@ -1,7 +1,6 @@
 import { invoke } from "../../lib/networkDiagnostics";
 import { validateProfile, type ServerProfile } from "./serverProfile";
 
-export type Provider = "rustdesk" | "kontur";
 export type Target = "operator" | "client" | "browser";
 export type Action = Target | "close" | "downloads";
 
@@ -17,7 +16,7 @@ export function windowsClient(action: WindowsAction) {
 
 export interface DeviceStatus {
   platform: string;
-  window: Provider | null;
+  window: "rustdesk" | null;
   notice: "browserRequired" | "loginFailed" | "downloadFailed" | null;
   received: number;
   revision: number;
@@ -28,33 +27,12 @@ export interface SavedComputerStatus {
   computer: { revision: string; name: string; suffix: string; matches: boolean } | null;
 }
 
-export const services = {
-  rustdesk: {
-    name: "RustDesk",
-    site: "Открыть сайт RustDesk",
-    windows: "Скачайте EXE для Windows x64, запустите без установки и оставьте окно открытым.",
-    credentials: "ID и одноразовый пароль",
-    mac: "В RustDesk откройте «Настройки» → «Аккаунт» → «Войти». Выберите Google или GitHub один раз и нажмите «Открыть браузер».",
-    transfer: "В меню компьютера в RustDesk выберите «Передать файлы». Отметьте нужный файл на ПК и нажмите «Скачать».",
-  },
-  kontur: {
-    name: "Контур.Админ",
-    site: "Открыть сайт Контура",
-    windows: "Скачайте и запустите приложение абонента. Оставьте окно с портом и паролем открытым.",
-    credentials: "порт и временный пароль",
-    mac: "На Mac нажмите «Подключиться», войдите в Контур и введите порт и временный пароль с рабочего ПК.",
-    transfer: "В окне оператора нажмите «Передача файлов». Выберите файлы на рабочем ПК и скачайте их на Mac.",
-  },
-} as const;
-
-export function deviceNotice(notice: DeviceStatus["notice"], provider: Provider) {
+export function deviceNotice(notice: DeviceStatus["notice"]) {
   switch (notice) {
     case "loginFailed":
       return "Не удалось открыть страницу входа. Проверьте подключение и браузер по умолчанию. Оставьте окно RustDesk открытым.";
     case "browserRequired":
-      return provider === "rustdesk"
-        ? "СБК заблокировала неподдерживаемую ссылку. Если запрос входа уже отправлен, дождитесь его завершения или истечения срока действия."
-        : "Сервис запросил переход за пределы встроенного окна. Если вход не завершён, выберите «Открыть в браузере».";
+      return "СБК заблокировала неподдерживаемую ссылку. Если запрос входа уже отправлен, дождитесь его завершения или истечения срока действия.";
     case "downloadFailed":
       return "Не удалось сохранить файл. Проверьте имя и права на папку загрузок или повторите передачу в браузере.";
     default:
@@ -91,14 +69,14 @@ export function openSavedComputer(profile: ServerProfile, bookmarkRevision: stri
   });
 }
 
-export function deviceAction(action: Action, provider: Provider, profile: ServerProfile | null = null) {
+export function deviceAction(action: Action, profile: ServerProfile | null = null) {
   switch (action) {
     case "downloads": return invoke<DeviceStatus>("device_access_downloads");
     case "close": return invoke<DeviceStatus>("device_access_close");
     default: {
-      const options = action === "operator" && provider === "rustdesk"
+      const options = action === "operator"
         ? { profile: profile === null ? null : validateProfile(profile) } : {};
-      return invoke<DeviceStatus>("device_access_open", { provider, target: action, ...options });
+      return invoke<DeviceStatus>("device_access_open", { provider: "rustdesk", target: action, ...options });
     }
   }
 }

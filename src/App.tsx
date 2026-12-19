@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import "./App.css";
+import { CollaborationProvider, SessionStrip } from "./modules/collaboration/Collaboration";
 import { Dialog } from "./components/Dialog";
 import { NetworkDiagnosticsPanel, NetworkOfflineNotice } from "./modules/settings/NetworkDiagnosticsPanel";
 import { networkAccessIsPaused, networkDiagnosticsShortcutLabel, networkPausedMessage, openNetworkDiagnosticsEvent, startNetworkAccessMonitor, subscribeNetworkDiagnosticsShortcut, useNetworkAccess } from "./lib/networkDiagnostics";
@@ -139,7 +140,7 @@ const helpText: Record<ToolId | "devices", string> = {
     "Архивные расчёты, договоры и кадровые карточки можно восстановить. Окончательное удаление также удаляет историю и связанные файлы.",
   proposals: "Создавайте предложение по шагам. Данные сторон и цены сохраняются снимком; изменения справочника не меняют готовое КП. Внутренние заметки не включаются в клиентский документ.",
   intelligence: "Добавьте материал и задачу, выберите подключение к модели. Проверьте ответ, отметьте нужные поля и откройте новую карточку в нужном разделе. Карточка сохраняется обычной кнопкой после проверки. Ключ подключения хранится только до закрытия программы.",
-  devices: "На Windows выберите свой RustDesk.exe и при необходимости включите «Запускать RustDesk вместе с СБК». На Mac настройте свой сервер RustDesk, сохраните ID компьютера и при первом входе отметьте «Запомнить пароль» в RustDesk. На карточке ПК выберите «Подключиться» для управления или «Передать файлы» для доступа к папкам. Закрытие СБК не завершает работу внешнего клиента или браузера.",
+  devices: "На Windows выберите свой RustDesk.exe и при необходимости включите запуск вместе с СБК. На Mac настройте сервер RustDesk, сохраните ID компьютера и при первом входе отметьте «Запомнить пароль» в RustDesk. На карточке ПК выберите «Подключиться» или «Передать файлы». Закрытие СБК не завершает работу внешнего клиента или браузера. В MeshCentral укажите HTTPS-адрес своего сервера и войдите на портал. Открытие окна не даёт доступа к ПК. В MeshCentral Assistant на ПК с Windows отдельно подтвердите показ рабочего стола и доступ к файлам. Для обсуждения задач и обмена ссылками откройте «Совместная работа», передайте коллеге код приглашения и сверьте номер запроса.",
   status: "Центр состояния только читает сведения. Он не перехватывает редактора и не снимает блокировки. Состояние сетевой папки проверяется отдельно от наличия резервной копии.",
   settings:
     "Резервная копия включает базы и вложения. Перед восстановлением приложение автоматически создаёт страховочную копию текущих данных.",
@@ -431,7 +432,7 @@ function App() {
   const [title, subtitle] = taskDocumentVisible
     ? ["Коммерческое предложение", "Документ текущей задачи"]
     : section === "devices"
-      ? ["Настройки", "Удалённое управление и передача файлов"]
+      ? ["Настройки", "Совместная работа и удалённый доступ"]
       : toolTitles[activeTool];
   const currentHelpText = helpText[taskDocumentVisible ? "proposals" : section === "devices" ? "devices" : activeTool];
   const createProposal = (data: ProposalData) => { setProposalHandoff({id:crypto.randomUUID(),data}); selectTool("proposals"); };
@@ -669,6 +670,7 @@ function App() {
       editor={!networkPaused && workspace.editor}
       message={networkPaused ? networkPausedMessage : workspace.accessMessage}
     >
+      <CollaborationProvider key={workspace.root}>
       <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
         <a className="skip-link" href="#main-content">Перейти к рабочей области</a>
         <aside className="sidebar" aria-label="Инструменты">
@@ -796,6 +798,7 @@ function App() {
             </button>
             </div>
           </header>
+          <SessionStrip current={activeTool} onOpen={selectTool} onSettings={() => selectSettingsSection("devices")} />
           <div ref={layoutRef} id="main-content" tabIndex={-1}
             className={`workspace-content-layout${intelligenceOnly ? " is-chat-only" : ""}${chatBesideTool ? " has-chat" : ""}`}
             data-narrow-pane={narrowPane}>
@@ -888,6 +891,7 @@ function App() {
           </Dialog>
         )}
       </div>
+      </CollaborationProvider>
     </WorkspaceAccessProvider>
   );
 }

@@ -17,31 +17,15 @@
   border-radius: 14px;
   box-shadow: var(--shadow-card);
 }
-.devices-switch, .devices-actions, .devices-kind, .devices h3, .devices-note, .devices-options label {
+.devices-actions, .devices-kind, .devices h3, .devices-note {
   display: flex;
   gap: 8px;
   align-items: center;
 }
-.devices-switch { justify-content: space-between; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 18px; }
-.devices-switch fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
-.devices-switch legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.devices-options { display: flex; flex-wrap: wrap; gap: 4px; background: var(--canvas); border-radius: 10px; padding: 4px; }
-.devices-options label {
-  cursor: pointer;
-  padding: 7px 14px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  font-weight: 600;
-  border: 1px solid transparent;
-  border-radius: 7px;
-}
-.devices-options label.is-selected { color: var(--primary-hover); background: white; border-color: var(--line); box-shadow: var(--shadow-card); }
-.devices-options label:focus-within { outline: 2px solid var(--primary); }
-.devices-options label > input { display: block; min-height: 0; width: 14px; height: 14px; padding: 0; margin: 0; cursor: inherit; }
-.devices-switch fieldset:disabled label:not(.is-selected) { opacity: .6; cursor: not-allowed; }
-.devices-kind { font-size: 12px; color: var(--text-secondary); }
+.devices-kind { margin-bottom: 8px; font-size: 12px; color: var(--text-secondary); }
+.devices-panel > .notice { margin-bottom: 12px; }
 .devices-kind svg, .devices-note svg { flex: 0 0 16px; height: 16px; color: var(--text-muted); }
-.devices-summary { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) 28%; gap: 24px; padding-block: 22px 4px; }
+.devices-summary { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) 28%; gap: 24px; }
 .devices-art { width: 100%; max-width: 255px; justify-self: center; }
 .devices h2, .devices h3 { margin: 0; color: var(--text); font-weight: 650; letter-spacing: -.025em; }
 .devices h2 { font-size: 22px; line-height: 1.28; margin-bottom: 8px; }
@@ -89,8 +73,7 @@
 .devices-note svg { margin-block-start: 1px; }
 @container (max-width: 810px) {
   .devices-panel { padding: 16px; }
-  .devices-switch { padding-bottom: 12px; }
-  .devices-summary { padding-top: 14px; gap: 10px; grid-template-columns: minmax(0, 1fr) 22%; }
+  .devices-summary { gap: 10px; grid-template-columns: minmax(0, 1fr) 22%; }
   .devices-actions { margin-top: 12px; }
 }
 @container (max-width: 650px) {

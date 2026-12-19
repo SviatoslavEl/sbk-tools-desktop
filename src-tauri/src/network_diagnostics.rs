@@ -213,6 +213,10 @@ pub(crate) fn local_command(command: &str) -> bool {
     matches!(
         command,
         "network_access_status"
+            | "mesh_portal_status"
+            | "mesh_portal_close"
+            | "mesh_assistant_status"
+            | "mesh_assistant_stop"
             | "device_access_status"
             | "device_access_windows_settings"
             | "device_access_close"
@@ -313,7 +317,16 @@ mod tests {
             "retry_workspace_initialization",
             "open_document_path",
             "future_command",
+            "collaboration_web_get",
+            "collaboration_web_put",
+            "collaboration_web_remove",
+            "collaboration_get",
+            "collaboration_put",
+            "collaboration_remove",
             "device_access_open",
+            "mesh_portal_open",
+            "mesh_assistant_open",
+            "mesh_portal_downloads",
             "device_access_windows_open",
             "device_access_downloads",
         ] {
@@ -322,6 +335,10 @@ mod tests {
         for command in [
             "network_access_status",
             "device_access_status",
+            "mesh_portal_status",
+            "mesh_portal_close",
+            "mesh_assistant_status",
+            "mesh_assistant_stop",
             "device_access_windows_settings",
             "device_access_close",
             "device_access_saved",

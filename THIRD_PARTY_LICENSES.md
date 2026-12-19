@@ -6,6 +6,7 @@
 |---|---|---|
 | Tauri и плагины Tauri | desktop-оболочка | Apache-2.0 / MIT |
 | NSIS | пользовательский Windows-установщик | zlib/libpng |
+| [MeshCentral Assistant](https://github.com/Ylianst/MeshCentralAssistant) 0.1.0.1, Ylian Saint-Hilaire | видимое приложение для разовой помощи на Windows | Apache-2.0, полный текст в `MeshCentral Assistant/LICENSE` |
 | Microsoft Edge WebView2 Fixed Version Runtime | встроенный Windows webview | Microsoft Edge WebView2 Runtime license; разрешено распространение только как части приложения |
 | Microsoft Visual C++ Redistributable | app-local библиотеки для LibreOffice на чистой Windows | Microsoft Visual Studio licensing terms; распространяется только как часть приложения |
 | React, React DOM, Vite | пользовательский интерфейс | MIT |
@@ -23,5 +24,7 @@
 | tessdata / tessdata_fast | языковые модели OCR | Apache-2.0 |
 | LibreOffice | локальная конвертация DOCX | MPL-2.0 / LGPL-3.0-or-later |
 | SQLite | локальные базы | Public Domain |
+
+Установщик Windows включает неизменённый `MeshCentralAssistant.exe` из [meshcentral@1.3.2](https://www.npmjs.com/package/meshcentral/v/1.3.2). Программа находится в отдельной папке `MeshCentral Assistant` рядом с лицензией. СБК запускает Ассистент только по кнопке пользователя. Установщик не настраивает сервер, постоянный доступ, службу или автозапуск Ассистента.
 
 LibreOffice, Tesseract и WebView2 запускаются как самостоятельные локальные компоненты. Ссылки и контрольные суммы загрузок закреплены в `scripts/stage_libreoffice.py` и release workflow. Библиотеки Microsoft Visual C++ копируются из официальной среды сборки как поддерживаемый app-local runtime. WebView2 и runtime Microsoft не распространяются отдельно от приложения и не используются не по назначению.

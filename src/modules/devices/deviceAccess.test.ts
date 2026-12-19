@@ -8,6 +8,7 @@ import {
   readSavedComputer, saveComputer, windowsClient, type DeviceStatus, type SavedComputerStatus, type WindowsPreferences,
 } from "./deviceAccess";
 import { SavedComputer } from "./SavedComputer";
+import { MacConnectionSteps } from "./MyDevices";
 import { WindowsControls } from "./WindowsClient";
 import { importProfile, readServer, saveServer, serverProfileKey, validateProfile } from "./serverProfile";
 import { ServerSettings } from "./ServerSettings";
@@ -27,45 +28,45 @@ afterEach(() => {
 const profile = { host: "rd.example.org", key: btoa("x".repeat(32)) };
 
 describe("My devices", () => {
-  it.each(["rustdesk", "kontur"] as const)("only opens %s on an explicit action", async (provider) => {
+  it("only opens RustDesk on an explicit action", async () => {
     await readDeviceStatus();
     expect(nativeInvoke).toHaveBeenCalledExactlyOnceWith("device_access_status", undefined);
     for (const target of ["operator", "client", "browser"] as const) {
-      await deviceAction(target, provider);
-      const options = target === "operator" && provider === "rustdesk" ? { profile: null } : {};
-      expect(nativeInvoke).toHaveBeenLastCalledWith("device_access_open", { provider, target, ...options });
+      await deviceAction(target);
+      const options = target === "operator" ? { profile: null } : {};
+      expect(nativeInvoke).toHaveBeenLastCalledWith("device_access_open", { provider: "rustdesk", target, ...options });
     }
   });
 
   it("only sends the public key and host to the embedded RustDesk operator", async () => {
     const draft = { ...profile, password: "discard", remoteId: "discard" };
-    await deviceAction("operator", "rustdesk", draft);
+    await deviceAction("operator", draft);
     expect(nativeInvoke).toHaveBeenCalledExactlyOnceWith("device_access_open", { provider: "rustdesk", target: "operator", profile });
-    for (const [provider, target] of [["kontur", "operator"], ["rustdesk", "browser"], ["rustdesk", "client"]] as const) {
-      await deviceAction(target, provider, draft);
-      expect(nativeInvoke).toHaveBeenLastCalledWith("device_access_open", { provider, target });
+    for (const target of ["browser", "client"] as const) {
+      await deviceAction(target, draft);
+      expect(nativeInvoke).toHaveBeenLastCalledWith("device_access_open", { provider: "rustdesk", target });
     }
-    expect(() => deviceAction("operator", "rustdesk", { ...draft, key: "" })).toThrow("ключ");
-    expect(nativeInvoke).toHaveBeenCalledTimes(4);
+    expect(() => deviceAction("operator", { ...draft, key: "" })).toThrow("ключ");
+    expect(nativeInvoke).toHaveBeenCalledTimes(3);
   });
 
   it("can close the operator when disconnected and resumes after a reconnect", async () => {
     network("disconnected");
     for (const action of ["operator", "browser", "downloads", "client"] as const) {
-      await expect(deviceAction(action, "rustdesk")).rejects.toThrow("приостановлена");
+      await expect(deviceAction(action)).rejects.toThrow("приостановлена");
     }
     await readDeviceStatus();
-    await deviceAction("close", "rustdesk");
+    await deviceAction("close");
     expect(vi.mocked(nativeInvoke).mock.calls).toEqual([
       ["device_access_status", undefined], ["device_access_close", undefined],
     ]);
     network("connected");
-    await deviceAction("downloads", "rustdesk");
+    await deviceAction("downloads");
     expect(nativeInvoke).toHaveBeenLastCalledWith("device_access_downloads", undefined);
   });
 
   it("does not reopen a closed window or lose downloads on a delayed callback", () => {
-    const active: DeviceStatus = { platform: "macos", window: "kontur", revision: 1, received: 0, notice: null };
+    const active: DeviceStatus = { platform: "macos", window: "rustdesk", revision: 1, received: 0, notice: null };
     const closed: DeviceStatus = { ...active, window: null, revision: 3, received: 1 };
     expect(latestStatus(null, active)).toEqual(active);
     expect(latestStatus(active, closed)).toEqual(closed);
@@ -73,10 +74,9 @@ describe("My devices", () => {
   });
 
   it("keeps the user in the operator after a blocked sign-in or a browser failure", () => {
-    expect(deviceNotice("browserRequired", "rustdesk")).not.toContain("Открыть в браузере");
-    expect(deviceNotice("loginFailed", "rustdesk")).toContain("Оставьте окно RustDesk открытым");
-    expect(deviceNotice("browserRequired", "kontur")).toContain("Открыть в браузере");
-    expect(deviceNotice(null, "rustdesk")).toBe("");
+    expect(deviceNotice("browserRequired")).not.toContain("Открыть в браузере");
+    expect(deviceNotice("loginFailed")).toContain("Оставьте окно RustDesk открытым");
+    expect(deviceNotice(null)).toBe("");
     expect(nativeInvoke).not.toHaveBeenCalled();
   });
 });
@@ -104,6 +104,21 @@ describe("RustDesk on Windows", () => {
     expect(active).toContain('checked=""');
     expect(render(selected, true)).toMatch(/<button[^>]*disabled[^>]*>Запустить RustDesk/);
   });
+  it("does not claim the client is running while checking or after a failed refresh", () => {
+    const prefs = { ...selected, enabled: true, running: true };
+    for (const [pending, error] of [["inspect", ""], [null, "Ошибка проверки"]] as const) {
+      const current = renderToStaticMarkup(createElement(WindowsControls, {
+        prefs, paused: false, pending, error, onDownload: vi.fn(), onAction: vi.fn(),
+      }));
+      expect(current).not.toContain("Клиент запущен");
+      expect(current).not.toContain("devices-running");
+      expect(current).toContain(pending ? "Проверяем клиент" : "Статус недоступен");
+      expect(current).toContain("Обновить статус");
+      expect(current).toContain('checked=""');
+    }
+    expect(render(prefs)).toContain("Клиент запущен");
+    expect(nativeInvoke).not.toHaveBeenCalled();
+  });
   it("only sends fixed operations, never an executable path or a command line", async () => {
     for (const action of ["inspect", "choose", "enable", "disable"] as const) {
       await windowsClient(action);
@@ -122,6 +137,30 @@ describe("RustDesk on Windows", () => {
 
 describe("Saved RustDesk computer", () => {
   const computer = { revision: "92d51b34-d75c-4c5c-bd14-c8360f725583", name: "Офис", suffix: "789", matches: true };
+  it("only suggests actions relevant to the active server and window", () => {
+    const steps = (state: Partial<Parameters<typeof MacConnectionSteps>[0]>) => renderToStaticMarkup(
+      createElement(MacConnectionSteps, {
+        server: { kind: "saved", profile }, saved: { supported: true, computer },
+        editing: false, windowOpen: false, paused: false, ...state,
+      }),
+    );
+    expect(steps({})).toContain("«Подключиться»");
+    expect(steps({ saved: { supported: true, computer: null } })).toContain("«Сохранить и подключиться»");
+    expect(steps({ windowOpen: true })).toContain("«Вернуться к окну»");
+    expect(steps({ windowOpen: true, paused: true })).toContain("«Закрыть окно»");
+    expect(steps({ paused: true })).not.toContain("«Подключиться»");
+    expect(steps({ editing: true })).toContain("«Сохранить»");
+    expect(steps({ saved: null })).toContain("«Повторить»");
+    expect(steps({ saved: undefined })).not.toContain("«Подключиться»");
+    expect(steps({ server: { kind: "invalid" } })).toContain("«Настроить»");
+    for (const server of [{ kind: "public" }, { kind: "saved", profile }] as const) {
+      const changed = steps({ server, saved: { supported: true, computer: { ...computer, matches: false } } });
+      expect(changed).toContain("«Разовое подключение»");
+      expect(changed).not.toContain("«Подключиться»");
+      expect(changed).not.toContain("«Передать файлы»");
+    }
+    expect(nativeInvoke).not.toHaveBeenCalled();
+  });
   const render = (record: SavedComputerStatus["computer"], paused = false, busy = false) =>
     renderToStaticMarkup(createElement(SavedComputer, {
       computer: record, paused, busy, onSave: vi.fn(), onConnect: vi.fn(), onTransfer: vi.fn(), onForget: vi.fn(),
@@ -135,7 +174,7 @@ describe("Saved RustDesk computer", () => {
     await saveComputer(draft, "  Офис ", " 123 456\u202f789 ");
     await openSavedComputer(draft, computer.revision);
     await openSavedComputer(draft, computer.revision, "fileTransfer");
-    await deviceAction("operator", "rustdesk", draft);
+    await deviceAction("operator", draft);
     await forgetComputer(computer.revision);
     expect(vi.mocked(nativeInvoke).mock.calls).toStrictEqual([
       ["device_access_saved", { profile: null }],

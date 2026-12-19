@@ -42,11 +42,17 @@ VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
 
 Var StartMenuFolder
 
+!ifdef BUNDLE_MESHCENTRAL_ASSISTANT
+!define MUI_WELCOMEPAGE_TEXT "Вместе с СБК устанавливается MeshCentral Assistant для разовой удалённой помощи. Приложение и лицензия Apache 2.0 будут в отдельной папке «MeshCentral Assistant».$\r$\n$\r$\nАссистент запускается только по вашей команде. Установщик не настраивает сервер, службу или автоматическое подключение."
+!endif
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "LICENSE.txt"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "Установка не требует прав администратора. Выберите папку, в которую вам разрешено записывать файлы. Рекомендуется папка по умолчанию в профиле пользователя."
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidateInstallDirectory
 !insertmacro MUI_PAGE_DIRECTORY
+!ifdef BUNDLE_MESHCENTRAL_ASSISTANT
+!define MUI_COMPONENTSPAGE_TEXT_TOP "В состав СБК входит MeshCentral Assistant для разовой удалённой помощи. Для запуска используется отдельная кнопка в «Моих устройствах»."
+!endif
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -158,11 +164,18 @@ preflight_failed:
   Call ExplainInstallFailure
   Goto preflight_retry
 preflight_ready:
+  !ifdef BUNDLE_MESHCENTRAL_ASSISTANT
+    DetailPrint "MeshCentral Assistant — разовая помощь по запросу пользователя, без автозапуска"
+  !endif
   File /oname=payload.tar.zst "payload.tar.zst"
 install_retry:
   Delete "$TEMP\SBK-Tools-Fast-Install-Error.log.message.txt"
   ClearErrors
-  ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" "$PLUGINSDIR\payload.tar.zst" "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log"' $0
+  !ifdef BUNDLE_MESHCENTRAL_ASSISTANT
+    ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" "$PLUGINSDIR\payload.tar.zst" "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log" --with-assistant' $0
+  !else
+    ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" "$PLUGINSDIR\payload.tar.zst" "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log"' $0
+  !endif
   IfErrors install_failed
   ${If} $0 != "0"
     Goto install_failed
@@ -231,6 +244,23 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  !ifdef BUNDLE_MESHCENTRAL_ASSISTANT
+    ; Do not delete an independently supplied or modified assistant directory.
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    File /oname=sbk-installed-extractor.exe "sbk-installed-extractor.exe"
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" --check-assistant "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log"' $0
+    IfErrors assistant_conflict
+    StrCmp $0 "0" assistant_checked
+assistant_conflict:
+    IfSilent silent_assistant_conflict
+    MessageBox MB_ICONSTOP|MB_OK "Не удалось проверить папку «MeshCentral Assistant». Сохраните её в другом месте и повторите удаление."
+silent_assistant_conflict:
+    SetErrorLevel 1
+    Quit
+assistant_checked:
+  !endif
   StrCpy $0 ""
   IfFileExists "$INSTDIR\ProductData\*.*" 0 remove_program_files
   StrCpy $0 "$INSTDIR.__sbk_product_data"
@@ -240,8 +270,31 @@ Section "Uninstall"
   IfErrors preserve_failure 0
 remove_program_files:
   ClearErrors
-  RMDir /r "$INSTDIR"
+  ; Keep unrelated files in the installation directory. The old 3.1.1
+  ; repair uninstaller has no assistant payload and must not remove one.
+  !ifdef BUNDLE_MESHCENTRAL_ASSISTANT
+    IfFileExists "$INSTDIR\MeshCentral Assistant\MeshCentralAssistant.exe" 0 assistant_removed
+    Delete "$INSTDIR\MeshCentral Assistant\MeshCentralAssistant.exe"
+    IfErrors removal_failure 0
+    Delete "$INSTDIR\MeshCentral Assistant\LICENSE"
+    RMDir "$INSTDIR\MeshCentral Assistant"
+    IfErrors removal_failure 0
+assistant_removed:
+  !endif
+  Delete "$INSTDIR\${PRODUCT_EXE}"
+  Delete "$INSTDIR\sbk-scanner-worker.exe"
+  RMDir /r "$INSTDIR\scanner-runtime"
+  RMDir /r "$INSTDIR\webview2-runtime"
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\THIRD_PARTY_LICENSES.md"
+  Delete "$INSTDIR\licenses\NSIS-COPYING"
   IfErrors removal_failure 0
+  Delete "$INSTDIR\.sbk-tools-fast-installation"
+  Delete "$INSTDIR\uninstall.exe"
+  IfErrors removal_failure 0
+  RMDir "$INSTDIR\licenses"
+  RMDir "$INSTDIR"
+  ClearErrors
   StrCmp $0 "" uninstall_complete
   CreateDirectory "$INSTDIR"
   ClearErrors

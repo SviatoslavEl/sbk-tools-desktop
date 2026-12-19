@@ -1,0 +1,17 @@
+.mesh-login { display: grid; gap: 10px; }
+.mesh-login .devices-actions { align-items: flex-end; gap: 12px; }
+.mesh-login .devices-actions label { flex: 1 1 240px; max-width: 430px; color: var(--text); font-weight: 600; }
+.mesh-login .devices-actions input { font-weight: 400; }
+.devices .mesh-origin { margin-bottom: 6px; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+
+.mesh-assistant { overflow-wrap: anywhere; }
+.mesh-assistant bdi { color: var(--text); font-weight: 600; }
+.mesh-assistant .mesh-assistant-fields { align-items: flex-end; gap: 12px; }
+.mesh-assistant-fields label { flex: 1 1 230px; color: var(--text); font-weight: 600; }
+.mesh-assistant-fields input { font-weight: 400; }
+.mesh-assistant .devices-server-error { margin-top: 10px; }
+.mesh-assistant .mesh-assistant-consent { margin-top: 16px; padding: 12px; border-radius: 9px; background: var(--primary-soft); }
+.mesh-assistant-consent svg { color: var(--primary-hover); }
+@container (max-width: 650px) {
+  .mesh-assistant-fields { display: grid; grid-template-columns: minmax(0, 1fr); }
+}

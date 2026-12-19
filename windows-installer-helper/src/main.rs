@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
+mod assistant;
 mod locks;
 mod transaction;
 
@@ -63,9 +64,10 @@ fn unpack(archive_path: &Path, destination: &Path) -> Result<(), String> {
             _ => None,
         });
         if !root.is_some_and(|name| {
-            transaction::PAYLOAD_ROOTS
-                .iter()
-                .any(|allowed| name == *allowed)
+            name == assistant::DIRECTORY
+                || transaction::PAYLOAD_ROOTS
+                    .iter()
+                    .any(|allowed| name == *allowed)
         }) {
             return Err(format!(
                 "Пакет содержит файл вне разрешённых компонентов программы: {}. База ProductData и пользовательские файлы не заменяются.",
@@ -126,10 +128,6 @@ fn verify_existing_install(destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn install(archive: &Path, destination: &Path) -> Result<(), String> {
-    transaction::install(archive, destination)
-}
-
 fn run() -> Result<(), String> {
     let mut arguments = std::env::args_os().skip(1);
     let archive_or_mode = PathBuf::from(
@@ -143,13 +141,17 @@ fn run() -> Result<(), String> {
             .ok_or_else(|| "Не указан каталог установки".to_string())?,
     );
     let _diagnostic_path = arguments.next();
-    if arguments.next().is_some() {
+    let mode = arguments.next();
+    let with_assistant = mode.as_deref() == Some(std::ffi::OsStr::new("--with-assistant"));
+    if (mode.is_some() && !with_assistant) || arguments.next().is_some() {
         return Err("Переданы лишние параметры установки".to_string());
     }
     if archive_or_mode == Path::new("--check") {
         transaction::preflight(&destination)
+    } else if archive_or_mode == Path::new("--check-assistant") {
+        assistant::check_uninstall(&destination)
     } else {
-        install(&archive_or_mode, &destination)
+        transaction::install(&archive_or_mode, &destination, with_assistant)
     }
 }
 

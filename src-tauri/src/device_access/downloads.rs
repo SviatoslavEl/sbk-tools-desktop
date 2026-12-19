@@ -41,12 +41,14 @@ fn inbox(downloads: &Path) -> Result<PathBuf, String> {
     }
     let inbox = downloads.join(FOLDER);
     for path in [downloads, inbox.as_path()] {
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         if let Err(error) = builder.create(path)
             && error.kind() != ErrorKind::AlreadyExists
         {
