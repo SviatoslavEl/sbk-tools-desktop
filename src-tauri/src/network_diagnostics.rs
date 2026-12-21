@@ -329,6 +329,7 @@ mod tests {
             "mesh_portal_downloads",
             "device_access_windows_open",
             "device_access_downloads",
+            "remote_save_document",
         ] {
             assert!(!local_command(command), "{command}");
         }

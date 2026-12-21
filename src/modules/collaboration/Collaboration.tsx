@@ -4,6 +4,7 @@ import { ToolIcon } from "../../components/ToolIcon";
 import { isDesktopRuntime, networkAccessIsPaused, useNetworkAccess } from "../../lib/networkDiagnostics";
 import { MeshCentral } from "../devices/MeshCentral";
 import { MyDevices } from "../devices/MyDevices";
+import { RemotePanel } from "../remote/RemotePanel";
 import { GlobalSearch } from "../search/GlobalSearch";
 import { isSection, rememberOrigin, savedOrigin, sections, Session, type Content, type Section, type SessionView } from "./session";
 import "./collaboration.css";
@@ -119,18 +120,19 @@ export function CollaborationProvider({ children }: { children: ReactNode }) {
 export function DeviceHub() {
   const session = useContext(Collaboration);
   const workspace = Boolean(session?.joint);
-  const [portal, setPortal] = useState(false);
-  function showPortal(enabled: boolean) {
-    setPortal(enabled);
+  const [panel, setPanel] = useState<"remote" | "mesh" | "rust">("remote");
+  function showPortal(next: typeof panel) {
+    setPanel(next);
     session?.setJoint(false);
   }
   return <>
     <div className="co-tools" role="group" aria-label="Инструменты подключения" data-network-offline-allowed>
-      <button type="button" aria-pressed={!workspace && !portal} onClick={() => showPortal(false)}><ToolIcon name="devices" />RustDesk</button>
-      <button type="button" aria-pressed={!workspace && portal} onClick={() => showPortal(true)}><ToolIcon name="lock" />MeshCentral</button>
+      <button type="button" aria-pressed={!workspace && panel === "remote"} onClick={() => showPortal("remote")}><ToolIcon name="devices" />СБК Remote</button>
+      <button type="button" aria-pressed={!workspace && panel === "mesh"} onClick={() => showPortal("mesh")}><ToolIcon name="lock" />MeshCentral</button>
+      <button type="button" aria-pressed={!workspace && panel === "rust"} onClick={() => showPortal("rust")}><ToolIcon name="devices" />RustDesk</button>
       <button type="button" aria-pressed={workspace} onClick={() => session?.setJoint(true)}><ToolIcon name="staff" />Совместная работа</button>
     </div>
-    {session && workspace ? <PairPanel session={session} /> : portal ? <MeshCentral /> : <MyDevices />}
+    {session && workspace ? <PairPanel session={session} /> : panel === "remote" ? <RemotePanel /> : panel === "mesh" ? <MeshCentral /> : <MyDevices />}
   </>;
 }
 

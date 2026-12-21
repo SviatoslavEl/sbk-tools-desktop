@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-mod downloads;
+pub(crate) mod downloads;
 #[cfg(any(windows, test))]
 mod host_config;
 #[cfg(any(target_os = "macos", test))]

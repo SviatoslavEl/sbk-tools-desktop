@@ -5984,6 +5984,7 @@ pub fn run() {
                     device_access::device_access_open,
                     device_access::device_access_close,
                     device_access::device_access_downloads,
+                    device_access::downloads::remote_save_document,
                     #[cfg(windows)]
                     device_access::windows_client::device_access_windows_settings,
                     #[cfg(windows)]

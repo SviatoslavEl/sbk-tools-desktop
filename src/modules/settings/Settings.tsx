@@ -379,7 +379,7 @@ export function Settings({
       <nav className="settings-sections" aria-label="Разделы настроек" data-network-offline-allowed>
         {sections.map(([id, label]) => (
           <button type="button" key={id} aria-pressed={section === id} onClick={() => setSection(id)}
-            title={id === "devices" ? "RustDesk, веб-портал MeshCentral и совместная работа" : undefined}>
+            title={id === "devices" ? "СБК Remote, MeshCentral, RustDesk и совместная работа" : undefined}>
             {id === "devices" && <ToolIcon name="devices" width="17" height="17" />}
             {label}
           </button>
@@ -387,7 +387,7 @@ export function Settings({
       </nav>
       {devicesVisible && (
         <section aria-label="Мои устройства" data-workspace-viewer-allowed>
-          <DeviceHub />
+          <DeviceHub key={workspace.root} />
         </section>
       )}
       {message && <div className={`notice ${/Ошибка|не выполнено|не завершено|Не удалось/.test(message) ? "error" : "neutral"}`} role="status">{message}</div>}
@@ -867,7 +867,9 @@ export function About() {
           <p>
             В «Моих устройствах» для совместной работы требуется согласие второго участника.
             Имена, сообщения, задачи и ссылки шифруются на устройстве. В зависимости от выбора
-            обмен идёт через общую папку или сервер СБК. На сервер не отправляются карточки и файлы.
+            обмен идёт через общую папку или сервер СБК. В СБК Remote можно отдельно показать
+            изображение, поделиться текстом или передать выбранный документ. Содержимое шифруется
+            перед отправкой. Чтобы закончить сеанс, закройте вкладку СБК Remote.
           </p>
           <p>
             Для удалённой помощи доступны RustDesk и MeshCentral. В установщик Windows входит

@@ -86,6 +86,10 @@ function internet(origin: string, token: string): Exchange {
   };
 }
 
+export type RemoteIdentity = { device: string; platform: "Mac" | "Windows" | "СБК" };
+export type RemoteData = { file: string; share: string; text: string; joint?: string };
+type RemoteFrame = RemoteIdentity & RemoteData;
+
 interface Frame {
   id: string;
   to: string;
@@ -95,6 +99,7 @@ interface Frame {
   rev: number;
   posts: Post[];
   done: number[];
+  remote?: RemoteFrame;
 }
 
 export type Phase = "inviting" | "request" | "waiting" | "confirming" | "active";
@@ -108,6 +113,9 @@ export interface SessionView {
   code: string;
   mine: Post[];
   theirs: Post[];
+  remote?: RemoteFrame;
+  created?: number;
+  remoteHost?: boolean;
 }
 
 export const inviteLifetime = 5 * 60_000;
@@ -135,20 +143,21 @@ function generateCode() {
   return base64(crypto.getRandomValues(new Uint8Array(16))).replace(/\+/g, "-").replace(/\//g, "_").slice(0, 22);
 }
 
-async function channel(raw: string) {
+async function channel(raw: string, remote = false) {
   const code = raw.trim();
   if (!/^[\w-]{21}[AQgw]$/.test(code)) throw new Error("Вставьте код приглашения целиком, сохранив регистр.");
   const secret = Uint8Array.from(atob(code.replace(/-/g, "+").replace(/_/g, "/") + "=="), c => c.charCodeAt(0));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", secret));
   const room = Array.from(digest.slice(0, 16), n => n.toString(16).padStart(2, "0")).join("");
   // Relay authorization and the room name are distinct from the private content key.
-  const bearer = await crypto.subtle.digest("SHA-256", encoder.encode("sbk-cowork-server-v1:" + code));
+  const purpose = remote ? "sbk-remote" : "sbk-cowork";
+  const bearer = await crypto.subtle.digest("SHA-256", encoder.encode(purpose + "-server-v1:" + code));
   const token = Array.from(new Uint8Array(bearer), n => n.toString(16).padStart(2, "0")).join("");
   const key = await crypto.subtle.importKey("raw", secret, "AES-GCM", false, ["encrypt", "decrypt"]);
   secret.fill(0);
   // A snapshot from one side must not be valid as the other side's request or approval.
   const params = (slot: Slot, iv: Uint8Array<ArrayBuffer>) => ({
-    name: "AES-GCM", iv, additionalData: encoder.encode(`sbk-cowork-v1:${room}:${slot}`),
+    name: "AES-GCM", iv, additionalData: encoder.encode(`${purpose}-v1:${room}:${slot}`),
   });
   return {
     room, token,
@@ -158,6 +167,7 @@ async function channel(raw: string) {
       const bytes = new Uint8Array(iv.length + cipher.byteLength);
       bytes.set(iv);
       bytes.set(new Uint8Array(cipher), iv.length);
+      requireValid(bytes.byteLength <= 72 * 1024);
       return base64(bytes);
     },
     async read(slot: Slot, data: string) {
@@ -165,7 +175,7 @@ async function channel(raw: string) {
         requireValid(data.length <= 96 * 1024);
         const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
         const plain = await crypto.subtle.decrypt(params(slot, bytes.slice(0, 12)), key, bytes.slice(12));
-        return parseFrame(JSON.parse(decoder.decode(plain)));
+        return parseFrame(JSON.parse(decoder.decode(plain)), remote);
       } catch {
         throw new Error(invalid);
       }
@@ -193,7 +203,19 @@ export function contentOf(value: Content): Content {
   return { kind: "record", tool: value.tool, id: value.id };
 }
 
-function parseFrame(data: Frame): Frame {
+function checkedRemote(frame: RemoteFrame, active: boolean): RemoteFrame {
+  const { device, platform, file, share, text, joint } = frame;
+  requireValid(typeof device === "string" && /^[A-F0-9]{12}$/.test(device));
+  requireValid(platform === "Mac" || platform === "Windows" || platform === "СБК");
+  requireValid(typeof file === "string" && typeof share === "string" && typeof text === "string");
+  requireValid(active || (!file && !share && !text && !joint));
+  requireValid(encoder.encode(file).length <= 30000 && encoder.encode(share).length <= 32500 && text.length <= 1000);
+  // Count nested JSON escaping as well. Keep space for a simultaneous file block, picture and text.
+  requireValid(joint === undefined || (typeof joint === "string" && encoder.encode(JSON.stringify(joint)).length <= 4000));
+  return { device, platform, file, share, text, ...(joint ? { joint } : {}) };
+}
+
+function parseFrame(data: Frame, remote: boolean): Frame {
   const id = /^[a-f0-9-]{36}$/;
   requireValid(typeof data.id === "string" && id.test(data.id) && typeof data.to === "string" && (!data.to || id.test(data.to)));
   requireValid(typeof data.accepted === "boolean" && (!data.accepted || data.to));
@@ -207,7 +229,10 @@ function parseFrame(data: Frame): Frame {
     prev = item.seq;
     return { ...contentOf(item), time: item.time, seq: item.seq };
   });
-  return { id: data.id, to: data.to, name: displayName(data.name), accepted: data.accepted, created: data.created, rev: data.rev, posts, done: data.done };
+  requireValid(remote === Boolean(data.remote));
+  if (remote) requireValid(!posts.length && !data.done.length);
+  return { id: data.id, to: data.to, name: displayName(data.name), accepted: data.accepted, created: data.created, rev: data.rev,
+    posts, done: data.done, remote: data.remote && checkedRemote(data.remote, data.accepted) };
 }
 
 /** Each instance owns one encrypted snapshot. All writes are serialized with reads and termination. */
@@ -220,29 +245,37 @@ export class Session {
   private tail = Promise.resolve();
   private constructor(
     private readonly store: Exchange, private readonly box: Awaited<ReturnType<typeof channel>>,
-    private readonly slot: Slot, private invitation: string, name: string, private readonly online: boolean,
+    private readonly slot: Slot, private invitation: string, name: string, private readonly online: boolean, identity?: RemoteIdentity,
   ) {
     this.mine = { id: crypto.randomUUID(), to: "", name: displayName(name), accepted: false, posts: [], done: [], rev: 0, created: Date.now() };
+    if (identity) this.mine.remote = checkedRemote({ ...identity, share: "", file: "", text: "" }, false);
   }
 
-  static async invite(name: string, origin?: string, exchange?: Exchange) {
+  static async invite(name: string, origin?: string, exchange?: Exchange, identity?: RemoteIdentity) {
     const secret = generateCode();
-    const box = await channel(secret);
+    const box = await channel(secret, !!identity);
     const store = exchange ?? (origin === undefined ? folder : internet(relayOrigin(origin), box.token));
-    const session = new Session(store, box, "host", (origin === undefined ? "" : "WEB-") + secret, name, origin !== undefined);
+    const prefix = identity ? (origin === undefined ? "SBK-L-" : "SBK-W-") : (origin === undefined ? "" : "WEB-");
+    const session = new Session(store, box, "host", prefix + secret, name, origin !== undefined, identity);
     await session.publish(session.mine, true);
     return session;
   }
 
-  static async join(name: string, raw: string, origin?: string, exchange?: Exchange) {
-    const code = raw.trim();
+  static async join(name: string, raw: string, origin?: string, exchange?: Exchange, identity?: RemoteIdentity) {
+    let code = raw.trim();
     const online = origin !== undefined;
+    if (identity) {
+      if (!code.startsWith(online ? "SBK-W-" : "SBK-L-")) {
+        throw new Error(online ? "Для интернета нужен код СБК Remote с началом SBK-W-." : "Для общей папки нужен код СБК Remote с началом SBK-L-.");
+      }
+      code = (online ? "WEB-" : "") + code.slice(6);
+    }
     if (online !== (code.length > 22 && code.startsWith("WEB-"))) {
       throw new Error(online ? "Вставьте интернет-приглашение с префиксом WEB-." : "Для этого приглашения выберите «Через интернет».");
     }
-    const box = await channel(online ? code.slice(4) : code);
+    const box = await channel(online ? code.slice(4) : code, !!identity);
     const store = exchange ?? (online ? internet(relayOrigin(origin), box.token) : folder);
-    const session = new Session(store, box, "guest", "", name, online);
+    const session = new Session(store, box, "guest", "", name, online, identity);
     await session.request();
     return session;
   }
@@ -253,6 +286,8 @@ export class Session {
       ? "Приглашение не найдено. Проверьте код, адрес сервера и срок приглашения."
       : "Приглашение не найдено. Проверьте код и общую рабочую папку.");
     if (host.accepted || host.to) throw new Error("Участники уже подключены. Попросите новое приглашение.");
+    if (host.remote && host.remote.device === this.mine.remote?.device)
+      throw new Error("Откройте приглашение на другом устройстве.");
     this.other = host;
     this.mine.to = host.id;
     this.mine.created = host.created;
@@ -269,6 +304,9 @@ export class Session {
       verification: (this.slot === "guest" ? this.mine : this.other)?.id.slice(0, 6).toUpperCase() ?? "",
       peer: this.other?.name ?? "", phase, code: phase === "inviting" ? this.invitation : "",
       mine: ready ? this.mine.posts : [], theirs: ready ? this.other!.posts : [],
+      ...(this.mine.remote ? { created: this.mine.created, remoteHost: this.slot === "host", remote: this.other?.remote && {
+        ...this.other.remote, ...(!ready ? { file: "", share: "", text: "", joint: undefined } : {}),
+      } } : {}),
     };
   }
 
@@ -287,10 +325,11 @@ export class Session {
     return data === null ? null : this.box.read(slot, data);
   }
 
-  private async publish(frame: Frame, create = false) {
+  private async publish(frame: Frame, create = false, stillCurrent?: () => boolean) {
     const next = { ...frame, rev: this.mine.rev + 1 };
     const data = await this.box.seal(this.slot, next);
     this.checkTime();
+    if (stillCurrent && !stillCurrent()) return;
     await this.store.put(this.box.room, this.slot, data, create);
     this.mine = next;
     this.sent = Date.now();
@@ -315,9 +354,11 @@ export class Session {
       return;
     }
     const previous = this.other;
+    if (peer.remote) requireValid(peer.remote.device !== this.mine.remote?.device);
     requireValid(peer.created === this.mine.created && peer.id !== this.mine.id);
     requireValid(peer.to === this.mine.id || (this.slot === "guest" && !peer.to && !peer.accepted));
     requireValid(!previous || (previous.id === peer.id && previous.name === peer.name && peer.rev >= previous.rev && (!previous.accepted || peer.accepted)));
+    if (previous?.remote) requireValid(previous.remote.device === peer.remote?.device && previous.remote.platform === peer.remote.platform);
     if (this.slot === "host") requireValid(!peer.accepted || this.mine.accepted);
     if (previous?.rev === peer.rev) return;
     this.heard = Date.now();
@@ -329,10 +370,26 @@ export class Session {
     }
   }
 
-  tick() {
+  tick(outgoing?: RemoteData | (() => RemoteData), receiveFile?: (file: string) => Promise<void>) {
     return this.run(async () => {
+      if (outgoing || receiveFile) requireValid(this.mine.remote && this.view().phase === "active");
       await this.sync();
-      if (Date.now() - this.sent >= keepAlive) await this.publish(this.mine);
+      // Include the acknowledgement (or next block) in this same round trip.
+      if (receiveFile) await receiveFile(this.other!.remote!.file);
+      const current = this.mine.remote;
+      // The sender may have stopped showing an image or withdrawn a document during a slow read.
+      const read = () => typeof outgoing === "function" ? outgoing() : outgoing;
+      const latest = read();
+      const changed = current && latest && (latest.share !== current.share || latest.file !== current.file ||
+        latest.text !== current.text || (latest.joint || "") !== (current.joint || ""));
+      if (current && latest && (changed || Date.now() - this.sent >= keepAlive)) {
+        const remote = checkedRemote({ ...current, share: latest.share, file: latest.file, text: latest.text, joint: latest.joint }, true);
+        await this.publish({ ...this.mine, remote }, false, () => {
+          const now = read();
+          return now?.share === remote.share && now.file === remote.file && now.text === remote.text &&
+            (now.joint || "") === (remote.joint || "");
+        });
+      } else if (Date.now() - this.sent >= keepAlive) await this.publish(this.mine);
     });
   }
 
@@ -346,7 +403,7 @@ export class Session {
 
   send(content: Content) {
     return this.run(async () => {
-      requireValid(this.view().phase === "active");
+      requireValid(!this.mine.remote && this.view().phase === "active");
       requireValid(!this.online || content.kind !== "record");
       const item = { ...contentOf(content), time: Date.now(), seq: this.mine.rev + 1 };
       await this.sync();
@@ -372,7 +429,7 @@ export class Session {
     await this.tail;
     this.invitation = "";
     this.other = null;
-    this.mine = { ...this.mine, name: "", posts: [], done: [], accepted: false };
+    this.mine = { ...this.mine, name: "", posts: [], done: [], accepted: false, remote: undefined };
     await this.store.remove(this.box.room, this.slot);
   }
 }

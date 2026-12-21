@@ -159,7 +159,7 @@ describe("settings navigation and backup confidence", () => {
     expect(devices()).toBeUndefined();
     const tab = button("Мои устройства");
     expect(tab.props.disabled).not.toBe(true);
-    expect(tab.props).toMatchObject({ "aria-pressed": false, title: "RustDesk, веб-портал MeshCentral и совместная работа" });
+    expect(tab.props).toMatchObject({ "aria-pressed": false, title: "СБК Remote, MeshCentral, RustDesk и совместная работа" });
     tab.props.onClick?.(); await flush();
     expect(button("Мои устройства").props).toMatchObject({ "aria-pressed": true });
     expect(devices()).toBeDefined();

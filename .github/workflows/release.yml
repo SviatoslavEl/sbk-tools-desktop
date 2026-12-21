@@ -3,7 +3,7 @@ name: Release desktop builds
 on:
   workflow_dispatch:
   push:
-    branches: ["codex/windows-preview/my-devices"]
+    branches: ["codex/windows-preview/my-devices", "codex/remote-preview/mac-windows"]
     tags: ["v*"]
 
 permissions:

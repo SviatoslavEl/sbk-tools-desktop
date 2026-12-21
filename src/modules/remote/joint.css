@@ -1,0 +1,60 @@
+.sj-tabs, .sj-indicator, .sj-indicator strong, .sj-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.sj-indicator {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.45;
+  gap: 6px 12px;
+}
+.sj-indicator strong {
+  color: var(--primary-hover);
+  background: var(--primary-soft);
+  border-radius: 6px;
+  padding: 5px 9px;
+}
+.sj-tabs svg, .sj-indicator svg { width: 16px; height: 16px; flex-shrink: 0; }
+.sj-tabs {
+  padding: 4px;
+  border-radius: 11px;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.sj-tabs button {
+  border-radius: 7px;
+  border: 0;
+  font-size: 13px;
+  font-weight: 600;
+  flex: 1 1 110px;
+  justify-content: center;
+  background: transparent;
+  padding: 8px 6px;
+  color: var(--text-secondary);
+}
+.sj-tabs button:enabled:hover { background: var(--canvas); }
+.sj-tabs button[aria-pressed=true] { color: var(--primary-hover); background: var(--primary-soft); }
+.sj-tabs button:disabled { cursor: default; opacity: .8; }
+.sj-tabs button[aria-pressed=true]:disabled { opacity: 1; }
+.sj-sheet, .sr-card.sj-request {
+  padding: 15px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sr-card.sj-request { border-left: 4px solid var(--primary); gap: 7px; }
+.sr-card.sj-request strong { font-size: 15px; }
+.sr-bar button + .sr-stop { margin-left: 0; }
+.sr-bar .sr-peer { flex: 1 1 150px; }
+@container (max-width: 520px) {
+  .sr-bar { gap: 6px; padding: 10px; }
+  .sr-bar .sr-label { flex-basis: 100%; }
+  .sr-bar button { flex: 1 1 auto; margin: 0; }
+  .sr-bar .sr-peer { flex-basis: 100%; font-size: 12px; }
+}

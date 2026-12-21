@@ -1,0 +1,46 @@
+.joint-notes, .joint-notes ul {
+  display: grid;
+  min-width: 0;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+}
+.jn-row, .jn-title strong {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+}
+.jn-title, .jn-copy { flex-wrap: wrap; }
+.jn-title { justify-content: space-between; }
+.jn-title svg { color: var(--primary); }
+.joint-notes small { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.joint-notes :is(textarea, input[type="text"]), .jn-note {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.joint-notes textarea { resize: vertical; }
+.joint-notes bdi { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.joint-notes .jn-note { max-height: 12em; overflow-y: auto; border-color: var(--line); background: var(--surface-muted); }
+.joint-notes input[type="checkbox"] { flex: 0 0 18px; width: 18px; height: 18px; min-height: 0; margin: 0; }
+.joint-notes input:checked + :is(bdi, input:not(:focus)) { color: var(--text-secondary); text-decoration: line-through; }
+.jn-row > input[type="text"] { flex: 1; }
+.jn-remove {
+  flex: 0 0 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  background: transparent;
+  font-size: 20px;
+}
+.jn-remove:hover { color: var(--danger); background: var(--danger-soft); }

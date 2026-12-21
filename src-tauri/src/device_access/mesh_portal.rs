@@ -255,6 +255,11 @@ pub(crate) fn mesh_portal_open(app: AppHandle, origin: String) -> Result<Status,
     let opening = update(&app, None, |s| s.begin(origin.clone()));
     let id = opening.generation;
     let builder = WebviewWindowBuilder::new(&app, opening.label(), WebviewUrl::External(url));
+    #[cfg(target_os = "macos")]
+    let builder = builder.initialization_script(include_str!("meshcentral-download.js").replace(
+        r#""__SBK_ORIGIN__""#,
+        &serde_json::Value::String(origin.clone()).to_string(),
+    ));
     #[cfg(windows)]
     let builder = builder.data_directory(profile);
     let built = builder

@@ -90,9 +90,9 @@ describe("MeshCentral origin", () => {
 });
 
 describe("MeshCentral portal controls", () => {
-  it("keeps RustDesk first and offers the portal separately from discussion", () => {
+  it("offers SBK Remote first while retaining both operators and discussion", () => {
     const html = renderToStaticMarkup(createElement(DeviceHub));
-    expect(html).toMatch(/aria-pressed="true"[^>]*>.*RustDesk.*aria-pressed="false"[^>]*>.*MeshCentral.*Совместная работа/);
+    expect(html).toMatch(/aria-pressed="true"[^>]*>.*СБК Remote.*aria-pressed="false"[^>]*>.*MeshCentral.*aria-pressed="false"[^>]*>.*RustDesk.*Совместная работа/);
     expect(renderToStaticMarkup(createElement(MeshCentral))).toContain("настольном приложении");
     expect(nativeInvoke).not.toHaveBeenCalled();
   });
