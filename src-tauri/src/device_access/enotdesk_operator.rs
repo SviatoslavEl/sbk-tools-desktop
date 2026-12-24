@@ -274,7 +274,7 @@ fn build(app: &AppHandle, window: &Window, url: Url) -> Result<(), String> {
         .incognito(true)
         .general_autofill_enabled(false)
         .devtools(false)
-        .title(format!("EnotDesk · {} — СБК Remote", window.origin))
+        .title(format!("EnotDesk · {} — СБК Инструменты", window.origin))
         .inner_size(1150., 760.)
         .min_inner_size(760., 500.)
         .center()

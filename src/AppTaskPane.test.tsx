@@ -110,6 +110,9 @@ describe("App settings navigation", () => {
     expect(nodes(sidebar).find((node) => node.props["aria-current"] === "page")?.props["aria-label"]).toBe("Настройки");
     const help = await openHelp("Настройки");
     expect(text(help.props.children)).toContain("RustDesk");
+    expect(text(help.props.children)).toContain("EnotDesk");
+    expect(text(help.props.children)).toContain("Совместная работа");
+    expect(text(help.props.children)).not.toMatch(/MeshCentral|(?:СБК|SBK)\s*Remote/i);
     help.props.onClose(); await flush();
     settings().props.onSectionChange!("backups"); await flush();
     expect(localStorage.getItem("sbk-tools:last-tool")).toBe("settings");
