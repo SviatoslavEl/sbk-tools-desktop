@@ -2,7 +2,9 @@ import { useState } from "react";
 import { Dialog } from "../../components/Dialog";
 import { chooseOpenPath } from "../../lib/files";
 import { parseCsv } from "../../lib/csv";
-import { readTextFile, type StoredRecord } from "../../lib/storage";
+import { reviewDeadline } from "./deadlineReview";
+import { decodeInvitation, procurementCurrency } from "./invitationPrice";
+import { type StoredRecord } from "../../lib/storage";
 import { invoke } from "../../lib/networkDiagnostics";
 import {
   mergeInvitation,
@@ -47,7 +49,8 @@ export function InvitationPanel({
       const sheet = await invoke<string[][]>("monitor_sheet", { path });
       return monitorRows(sheet, "Тендера в работе");
     }
-    const raw = await readTextFile(path);
+    const data = await invoke<string>("read_binary_file",{path,maxBytes:20*1024*1024});
+    const raw=decodeInvitation(Uint8Array.from(atob(data.slice(data.indexOf(",")+1)),c=>c.charCodeAt(0)));
     return /\.csv$/i.test(path)
       ? monitorRows(parseCsv(raw), "CSV")
       : readMail(raw, kind);
@@ -58,7 +61,7 @@ export function InvitationPanel({
     try {
       const path = await chooseOpenPath("Письмо или выгрузка монитора", [
         "eml",
-        "txt",
+        "txt","html","htm",
         "csv",
         "xlsx",
       ]);
@@ -124,7 +127,7 @@ export function InvitationPanel({
           closeDisabled={busy}
         >
           <p>
-            Локальные файлы EML, TXT, CSV и XLSX. Почта и Google Таблицы
+            Локальные файлы EML, HTML, TXT, CSV и XLSX. Почта и Google Таблицы
             отключены. Запись возможна только в карточке СБК.
           </p>
           <div className="form-grid">
@@ -193,6 +196,9 @@ export function InvitationPanel({
                   </p>
                 ))}
               </details>
+              {reviewDeadline(source,[...items,...records.map(r=>r.payload)],new Date(),current?.payload.status)
+                .map(m=><p className="notice warning" key={m}>{m}</p>)}
+              {source.deadlineRaw && <p>Исходный срок · {source.deadlineRaw} · {source.kind==="Таблица" ? source.messageId : source.sourceUrl}</p>}
               {found.length === 1 ? (
                 <p>Связать существующую закупку «{current?.title}»</p>
               ) : (
@@ -249,9 +255,10 @@ export function InvitationPanel({
                   ).map(([k, title]) => (
                     <tr key={k}>
                       <td>{title}</td>
-                      <td>{target[k] || "—"}</td>
+                      <td>{target[k] || "—"} {k==="nmc" && !!target.nmc && procurementCurrency(target)}</td>
                       <td>
-                        {source[k] || "—"}{" "}
+                        {source[k] || "—"} {k==="nmc" && <>{source.currency} <small>{source.priceRaw} {source.priceIssue}</small></>}
+                        {k==="submissionDeadline" && <small>{source.deadlineRaw}</small>}
                         {diff.conflicts.includes(k) &&
                           "· конфликт, сохранено текущее"}
                       </td>

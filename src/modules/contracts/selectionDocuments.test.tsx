@@ -107,7 +107,7 @@ describe("contract selection ZIP uses explicit allowlist at the real export boun
   it("disables ZIP before selecting files, then sends only the act path and selected contract ID", async () => {
     button("Подбор под закупку").onClick!(); expect(button("ZIP").disabled).toBe(true);
     choose(); button("ZIP").onClick!();
-    await vi.waitFor(() => expect(hooks.archive).toHaveBeenCalledExactlyOnceWith("contract-experience", "/tmp/chosen.zip", ["A"], ["attachments/contract-experience/A/act.pdf"]));
+    await vi.waitFor(() => expect(hooks.archive).toHaveBeenCalledExactlyOnceWith("contract-experience", "/tmp/chosen.zip", ["A"], ["attachments/contract-experience/A/act.pdf"], [hooks.records[0]]));
   });
   it("blocks a prohibited archive without an override prompt", () => {
     hooks.records[0].payload.disclosureAllowed = false; hooks.confirm.mockReturnValue(false);
@@ -137,6 +137,6 @@ describe("contract selection ZIP uses explicit allowlist at the real export boun
   it("leaves the general registry ZIP export unrestricted by the selection picker", async () => {
     find(render(), (type, props) => type === "input" && props["aria-label"] === "Выбрать договор A")!.onChange!({ target: { checked: true, value: "" } });
     button("Документы и сведения (ZIP)").onClick!();
-    await vi.waitFor(() => expect(hooks.archive).toHaveBeenCalledExactlyOnceWith("contract-experience", "/tmp/chosen.zip", ["A"], undefined));
+    await vi.waitFor(() => expect(hooks.archive).toHaveBeenCalledExactlyOnceWith("contract-experience", "/tmp/chosen.zip", ["A"], undefined, [hooks.records[0]]));
   });
 });

@@ -1,6 +1,9 @@
-import { EvidenceBadge, EvidenceFields, DocumentEvidenceFields, ExperienceFilters, initialFilters, matchEvidenceFilters } from "./ExperienceControls";
+import { AmountSummary, EvidenceBadge, EvidenceFields, DocumentEvidenceFields, ExperienceFilters, initialFilters, matchEvidenceFilters } from "./ExperienceControls";
 import { SourceReconciliation } from "./SourceReconciliation";
-import { canDiscloseContract, canDiscloseDocument, contractEvidence, groupExperience, type ExperienceUnit, experienceAmount, reachesThreshold } from "./evidence";
+import { canDiscloseContract, canDiscloseDocument, contractEvidence, type ExperienceUnit, dateNames, taxNames } from "./evidence";
+import {groupExperience,calculateSelection} from "./selectionResult";
+import {checkedRecords,buildSelectionReport} from "./selectionReport";
+export { contractReportRow } from "./selectionReport";
 import { matchTerms } from "../search/terms";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -12,7 +15,7 @@ import { SortableHeader } from "../../components/SortableHeader";
 import { useRecords } from "../../hooks/useRecords";
 import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { useViewState } from "../../hooks/useViewState";
-import { parseCsv, toCsv } from "../../lib/csv";
+import { parseCsv } from "../../lib/csv";
 import { chooseOpenPath, chooseSavePath } from "../../lib/files";
 import { compareSortValues, toggleSort, type SortDirection } from "../../lib/tableSort";
 import { actsStatusTone, contractStageTone, paymentStatusTone } from "../../lib/statusTone";
@@ -24,16 +27,12 @@ import {
   discardStagedAttachments,
   getWorkspaceInfo,
   readContractWorkspace,
-  writeTextFile,
   readDocxTable,
   readTextFile,
   readXlsx,
   recordHistory,
   restoreHistoryVersion,
-  writeContractReportDocx,
-  writeContractReportPdf,
-  writeXlsx,
-  type ContractReportData,
+  writeContractOutput,
   type HistoryEntry,
   type StoredRecord,
 } from "../../lib/storage";
@@ -58,24 +57,22 @@ import {
   type ContractData,
   type ContractDocument,
 } from "./types";
-import { contractBalance, contractChecks } from "./validation";
-import { matchContract, type ContractSelectionCriteria } from "./selection";
+import { contractBalance, contractChecks, effectiveAmount } from "./validation";
+import { compareContractAmount, amountSearchText, matchContract, type ContractSelectionCriteria } from "./selection";
 import { CompanyNameField, useCompanyDirectory } from "./CompanyDirectory";
 import { contractCompanySelectionErrors, normalizeCompanyName, resolveCompanyReference, type CompanyCard } from "./companies";
 import { ContractReadCard } from "./RegistryReadCard";
-import { contractAmountText } from "./contractAmount";
+import { contractAmountText, currencyLabel, parseContractCurrency } from "./contractAmount";
 import { useRegistryColumnWidths } from "./RegistryColumnWidths";
 import { RegistryTableView, useRegistryColumns, type RegistryColumn } from "./RegistryTableView";
 import { RegistryExportMenu } from "./RegistryExportMenu";
 import { RegistryCellText, RegistryScrollHint } from "./RegistryOverviewCells";
+import { SaveBidSelection } from "./SaveBidSelection";
 import { ContractSelectionDocuments } from "./ContractSelectionDocuments";
 import { contractSelectionArchivePlan, contractSelectionDocumentGroups, pruneContractDocumentSelection } from "./selectionDocuments";
 import "./registry.css";
 import type { IntelligenceHandoff } from "../intelligence/workbenchTypes";
 
-const money = (value: number) =>
-  new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(value) +
-  " ₽";
 const date = (value: string) =>
   value ? new Date(`${value}T00:00:00`).toLocaleDateString("ru-RU") : "—";
 type ContractSortKey = "number" | "performer" | "customer" | "subject" | "amount" | "period" | "stage" | "payment" | "acts" | "importantDate" | "responsible";
@@ -92,7 +89,6 @@ const registryColumns: (RegistryColumn & { key: ContractSortKey; width: number; 
   { key: "importantDate", label: "Важная дата", compact: false, width: 128 },
   { key: "responsible", label: "Ответственный", compact: false, width: 150 },
 ];
-const contractHeaders = ["Юрлицо-исполнитель","Номер","Дата","Заказчик","Предмет","Сумма","Валюта","Начало","Окончание"];
 const importFields = [
   [
     "performingLegalEntity",
@@ -103,7 +99,12 @@ const importFields = [
   ["date", "Дата", ["дата"]],
   ["customer", "Заказчик *", ["заказчик", "название организации"]],
   ["subject", "Предмет *", ["предмет", "описание договора"]],
-  ["amount", "Сумма", ["сумма", "стоимость договора, руб"]],
+  ["amount", "Сумма", ["сумма", "стоимость договора, руб", "сумма, руб", "сумма, ₽", "сумма, rub", "сумма, byn"]],
+  ["currency","Валюта",["валюта","валюта договора","код валюты"]],
+  ["fxRate","Курс в рублях",["курс в рублях","курс, руб","рублей за единицу"]],
+  ["fxUnits","Единиц валюты",["единиц валюты","номинал курса"]],
+  ["fxDate","Дата курса",["дата курса"]],
+  ["fxSource","Источник курса",["источник курса"]],
   ["period", "Сроки выполнения", ["сроки выполнения", "период"]],
   ["start", "Начало", ["начало"]],
   ["end", "Окончание", ["окончание"]],
@@ -147,6 +148,8 @@ const importFields = [
   ["notes", "Примечания", ["примечания"]],
 ] as const;
 type ImportField = (typeof importFields)[number][0];
+type CurrencyColumn="currency"|"fxRate"|"fxUnits"|"fxDate"|"fxSource";
+type ImportMapping=Record<Exclude<ImportField,CurrencyColumn>,number> & Partial<Record<CurrencyColumn,number>>;
 
 const requiredContractImportFields: ImportRequiredField<ContractData>[] = [
   {
@@ -177,6 +180,7 @@ export function normalizeContractData(payload: ContractData): ContractData {
   return {
     ...emptyContract(),
     ...payload,
+    currency: payload.currency??"",
     standards: payload.standards || [],
     documents: payload.documents || [],
     discloseCustomer: partial.discloseCustomer ?? legacyPermission,
@@ -190,38 +194,20 @@ export function normalizeContractData(payload: ContractData): ContractData {
   };
 }
 
-export function contractReportRow(
-  payload: ContractData,
-): ContractReportData["rows"][number] {
-  const item = normalizeContractData(payload);
-  return {
-    legalEntity: item.performingLegalEntity,
-    number: item.number,
-    date: date(item.date),
-    customer: item.customer,
-    subject: item.subject,
-    amount: money(item.amount),
-    amountValue: item.amount,
-    period: `${date(item.startDate)} — ${date(item.endDate)}`,
-    disclosureStatus: item.disclosureAllowed
-      ? "Разрешено раскрывать"
-      : "Запрещено раскрывать",
-  };
-}
-
 export function mapContracts(
   rows: string[][],
-  mapping: Record<ImportField, number>,
+  mapping: ImportMapping,
   defaultLegalEntity = "",
   defaultLegalEntityId = "",
+  headers: string[] = [],
 ): ContractData[] {
   const value = (row: string[], key: ImportField) =>
-    mapping[key] >= 0 ? row[mapping[key]] || "" : "";
+    (mapping[key]??-1) >= 0 ? row[mapping[key]!] || "" : "";
   const number = (text: string) => {
-    const match = text.match(/\d[\d\s\u00a0]*(?:[,.]\d+)?/);
-    return match
-      ? Number(match[0].replace(/[\s\u00a0]/g, "").replace(",", ".")) || 0
-      : 0;
+    // A source cell can contain a price and a separate note, including dates or ТЗ numbers.
+    const line = text.trim().split("\n")[0];
+    const match = line.match(/^\s*\/?\s*([−-]?(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[,.]\d+)?)(?=\s|$|₽|€)/u);
+    return match ? Number(match[1].replace(/\s/g, "").replace(",", ".").replace("−","-")) : 0;
   };
   const isoDate = (direct: string, source: string) => {
     if (/^\d{4}-\d{2}-\d{2}$/.test(direct)) return direct;
@@ -250,6 +236,8 @@ export function mapContracts(
       );
     return match ? `${match[2]}-${months[match[1]]}-01` : "";
   };
+  const amountHeader = headers[mapping.amount] || "";
+  const specifiedCurrency = parseContractCurrency(amountHeader, "");
   let previousCustomer = "";
   let previousContractNumber = "";
   return rows
@@ -299,6 +287,11 @@ export function mapContracts(
         workScope: value(row, "workScope") || value(row, "subject"),
         contractRole: value(row, "contractRole"),
         amount: number(rawAmount),
+        currency:parseContractCurrency(rawAmount,value(row,"currency")||specifiedCurrency),
+        fxRate:value(row,"fxRate")?Number(value(row,"fxRate").replace(/\s/g,"").replace(",","."))||0:undefined,
+        fxDate:isoDate(value(row,"fxDate"),""),
+        fxSource:value(row,"fxSource").trim(),
+        fxUnits:value(row,"fxUnits")?Number(value(row,"fxUnits"))||0:undefined,
         ourShareAmount: number(value(row, "ourShare")),
         startDate: value(row, "start") || periodDate(periodStart),
         endDate:
@@ -347,11 +340,11 @@ export function mapContracts(
 export function mergeContractImportUpdate(
   previous: ContractData,
   imported: ContractData,
-  mapping: Record<ImportField, number>,
+  mapping: ImportMapping,
 ): ContractData {
   const next = { ...previous };
   const copy = <K extends keyof ContractData>(field: ImportField, key: K) => {
-    if (mapping[field] >= 0) next[key] = imported[key];
+    if ((mapping[field]??-1) >= 0) next[key] = imported[key];
   };
   copy("performingLegalEntity", "performingLegalEntity");
   copy("number", "number"); copy("date", "date"); copy("customer", "customer"); copy("subject", "subject");
@@ -368,7 +361,13 @@ export function mergeContractImportUpdate(
   for(const key of ["disclosureAllowed","discloseCustomer","discloseNumber","discloseSubject","discloseAmount"] as const) {
     if(previous[key]===false) next[key]=false;
   }
-  if (mapping.amount >= 0 && imported.amount!==previous.amount) next.checkedAmount=false;
+  if((mapping.currency??-1)>=0||imported.currency)next.currency=imported.currency;
+  if(next.currency!==previous.currency){
+    next.fxRate=undefined; next.fxDate=undefined; next.fxSource=undefined; next.fxUnits=undefined; next.fxDirection=undefined;
+  }
+  for(const key of ["fxRate","fxDate","fxSource","fxUnits"] as const)copy(key,key);
+  if((mapping.fxRate??-1)>=0)next.fxDirection="rubPerUnit";
+  if (["amount","currency","fxRate","fxDate","fxSource","fxUnits","fxDirection"].some(k=>next[k as keyof ContractData]!==previous[k as keyof ContractData])) next.checkedAmount=false;
   if ((mapping.notes >= 0 || mapping.period >= 0) && imported.notes.trim()) next.notes = imported.notes;
   return next;
 }
@@ -468,7 +467,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
     matchEvidenceFilters(item,evidenceFilter)
   ).map(record=>{
     const c=record.payload;
-    const match=matchTerms(search,[c.number,c.customer,c.subject,c.performingLegalEntity,c.workScope,c.industry,c.serviceType,c.contractRole,...(c.standards||[]),contractContactSummary(c),c.date,c.responsible,c.frameId,c.assignmentId,c.projectId,c.milestoneId,...(c.documents??[]).flatMap(d=>[d.type,d.name,d.fileName])].join(" "));
+    const match=matchTerms(search,[c.number,amountSearchText(c),c.customer,c.subject,c.performingLegalEntity,c.workScope,c.industry,c.serviceType,c.contractRole,...(c.standards||[]),contractContactSummary(c),c.date,c.responsible,c.frameId,c.assignmentId,c.projectId,c.milestoneId,...(c.documents??[]).flatMap(d=>[d.type,d.name,d.fileName])].join(" "));
     return {record,match};
   }),[store.records,search,legalEntityFilter,stageFilter,paymentFilter,evidenceFilter]);
   const adjacent=candidates.filter(entry=>entry.match.kind==="adjacent");
@@ -478,6 +477,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
         return entry.record;
       }).sort((left, right) => {
         if (!sort) return 0;
+        if(sort.key==="amount")return compareContractAmount(left.payload,right.payload)*(sort.direction==="asc"?1:-1);
         const value = (record: StoredRecord<ContractData>) => {
           const item = record.payload;
           return {
@@ -485,7 +485,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
             performer: item.performingLegalEntity,
             customer: item.customer,
             subject: item.subject,
-            amount: item.amount,
+            amount: effectiveAmount(item),
             period: item.startDate || item.endDate,
             stage: item.stage,
             payment: item.paymentStatus,
@@ -526,11 +526,12 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
         .filter(Boolean),
     ),
   ].sort();
-  const [perUnit,setPerUnit]=useState(false);
+  const [perUnit,setPerUnit]=useState(true);
+  const [requiredCount,setRequiredCount]=useState("1");
   const matches = useMemo(
     () => {
       if(!selectionOpen)return [];
-      const criteria=perUnit?{...selectionCriteria,minAmount:0,maxAmount:0,strict:false}:selectionCriteria;
+      const criteria={...selectionCriteria,minAmount:0,maxAmount:0,strict:false};
       const candidates=store.records
         .map((record) => ({
           record,
@@ -538,27 +539,24 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
         }))
         .filter((entry) => entry.match.score > 0)
         .sort((a, b) => b.match.score - a.match.score);
-      if(!perUnit)return candidates;
-      const grouped=groupExperience(candidates.map(({record})=>record),unit,criteria.amountBasis);
-      const accepted=new Set(grouped.groups.filter(g=>reachesThreshold(g.total,selectionCriteria.minAmount,selectionCriteria.strict)&&
-        (!selectionCriteria.maxAmount||g.total<=selectionCriteria.maxAmount)).flatMap(g=>g.ids));
-      return candidates.filter(({record})=>accepted.has(record.id));
+      return candidates;
     },
-    [store.records,selectionOpen,selectionCriteria,unit,perUnit],
+    [store.records,selectionOpen,selectionCriteria],
   );
-  const rules={requireReview:selectionCriteria.reviewOnly,requirePayment:selectionCriteria.requirePayment,
-    requireAssignment:selectionCriteria.requireAssignment,performingLegalEntityId:selectionCriteria.legalEntityId};
+  const rules={...selectionCriteria,unit,requireReview:selectionCriteria.reviewOnly,performingLegalEntityId:selectionCriteria.legalEntityId,
+    byRow:!perUnit,requiredCount:Number(requiredCount),totalThreshold:Number(totalThreshold),strictTotal};
+  const documentRules={...rules,minAmount:undefined,requirePayment:rules.requirePayment||rules.amountBasis==="paid"};
   const criteriaLabels={legalEntity:"Исполнитель",legalEntityId:"ID компании",industry:"Отрасль",serviceType:"Услуга",contractRole:"Роль",stage:"Стадия",endDateFrom:"С",endDateTo:"По",minAmount:"От",maxAmount:"До",completedOnly:"Выполненные",reviewOnly:"Отзыв",disclosureOnly:"Раскрытие",requirePayment:"Оплата",requireAssignment:"ТЗ",strict:"Строго больше"};
   const activeCriteria=(Object.keys(criteriaLabels) as Array<keyof typeof criteriaLabels>).filter(key=>selectionCriteria[key]);
   const conflict=(selectionCriteria.minAmount&&selectionCriteria.maxAmount&&selectionCriteria.minAmount>selectionCriteria.maxAmount)||
     (selectionCriteria.endDateFrom&&selectionCriteria.endDateTo&&selectionCriteria.endDateFrom>selectionCriteria.endDateTo)||
     (selectionCriteria.completedOnly&&selectionCriteria.stage&&!["Выполнен","Закрыт"].includes(selectionCriteria.stage));
-  const assessments=useMemo(()=>matches.map(({record})=>({record,check:contractEvidence(record.payload,rules)})),
+  const assessments=useMemo(()=>matches.map(({record})=>({record,check:contractEvidence(record.payload,documentRules)})),
     [matches,selectionCriteria]);
-  const ready=assessments.filter(({check})=>check.ready);
+  const ready=assessments.filter(({check,record})=>check.ready&&!!record.payload.taxBase);
   const picked=matches.filter(({record})=>selectedContracts.has(record.id)).map(({record})=>record);
-  const counted=groupExperience(picked,unit,selectionCriteria.amountBasis);
-  const proven=groupExperience(ready.filter(({record})=>selectedContracts.has(record.id)).map(({record})=>record),unit,selectionCriteria.amountBasis);
+  const counted=groupExperience(picked,unit,selectionCriteria.amountBasis,{taxBase:rules.taxBase},store.records);
+  const proven=calculateSelection(picked,rules,store.records);
   useEffect(() => {
     const visibleIds = new Set(matches.map(({ record }) => record.id));
     setSelectedContracts(
@@ -597,32 +595,17 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
     const selected = new Set(recordIds);
     return store.records.filter((record) => selected.has(record.id));
   };
-  async function freshExportRecords(recordIds: string[], allowPartial: boolean) {
+  async function freshExport(recordIds: string[], allowPartial: boolean) {
+    if(readOnly||("__TAURI_INTERNALS__" in window&&!(await getWorkspaceInfo()).editor))throw Error("Для записи файла требуется режим редактора.");
     const current = await readContractWorkspace<ContractData, unknown>();
-    const byId = new Map(current.records.filter(row=>!row.archived).map(row=>[row.id,row]));
-    const targets = selectedExportRecords(recordIds);
-    if (!targets.length || targets.length!==recordIds.length) throw Error("Договоры изменились. Обновите список.");
-    return targets.map(shown=>{
-      const row = byId.get(shown.id);
-      if(!row || row.updatedAt!==shown.updatedAt) throw Error("Договор изменён или архивирован. Обновите список и повторите выбор.");
-      const c=row.payload;
-      const any=[c.discloseCustomer,c.discloseSubject,c.discloseAmount,c.discloseNumber].includes(true);
-      if(!c.disclosureAllowed||!any||(!allowPartial&&!canDiscloseContract(c))) throw Error("Есть договор без разрешения на раскрытие. Снимите отметку или запросите согласие.");
-      return row;
-    });
+    return {selected:checkedRecords(store.records,current.records,recordIds,allowPartial),all:current.records.filter(row=>!row.archived)};
   }
   const exportListing = async (recordIds: string[],format:"csv"|"xlsx") => {
     if(!recordIds.length) return window.alert("Отметьте договоры для экспорта.");
     const path = await chooseSavePath("Экспорт договоров", "опыт-по-договорам."+format,[format]);
     if(!path) return;
-    const records=await freshExportRecords(recordIds,true);
-    const rows = records.map(({payload:c})=>[
-      c.performingLegalEntity,c.discloseNumber?c.number:"",c.date,c.discloseCustomer?c.customer:"",
-      c.discloseSubject?c.subject:"",c.discloseAmount?String(c.adjustedAmount??c.amount):"",
-      c.discloseAmount?c.currency??"":"", c.startDate,c.endDate
-    ]);
-    if(format==="csv") await writeTextFile(path,toCsv(contractHeaders,rows));
-    else await writeXlsx(path,{sheetName:"Договоры",rows:[contractHeaders,...rows]});
+    const {selected:records}=await freshExport(recordIds,true);
+    await writeContractOutput(path,{kind:format==="csv"?"csv":"listing"},records);
   };
   const exportSelection = (recordIds: string[]) => exportListing(recordIds,"csv");
   const exportXlsx = (recordIds: string[]) => exportListing(recordIds,"xlsx");
@@ -640,7 +623,12 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
     );
     if (!path) return;
     try {
-      const current = await freshExportRecords(recordIds,false);
+      const {selected:current,all} = await freshExport(recordIds,false);
+      if(attachmentPaths){
+        const checked=calculateSelection(current,rules,all);
+        if(checked.total!==proven.total||recordIds.some(id=>checked.byRecord.get(id)!==proven.byRecord.get(id)))
+          throw Error("Состав работ изменился. Обновите подбор.");
+      }
       for(const row of current){
         const c=row.payload;
         const chosen=(c.documents||[]).filter(doc=>!!doc.relativePath&&(!attachmentPaths||attachmentPaths.includes(doc.relativePath)));
@@ -651,6 +639,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
         path,
         recordIds,
         attachmentPaths,
+        current,
       );
       window.alert(`Архив создан: ${result.fileName}`);
     } catch (reason) {
@@ -677,43 +666,11 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
       [format],
     );
     if (!path) return;
-    const records=await freshExportRecords(ids,false);
-    const data:ContractReportData={
-      title:"Подбор договоров", criteria:"",
-      rows:records.map(({payload})=>contractReportRow({...payload,amount:payload.adjustedAmount??payload.amount}))
-    };
-    if (format === "xlsx")
-      await writeXlsx(path, {
-        sheetName: "Подбор договоров",
-        rows: [
-          [
-            "Закупка",
-            "Критерии",
-            "Юрлицо-исполнитель",
-            "Номер",
-            "Дата",
-            "Заказчик",
-            "Предмет",
-            "Стоимость",
-            "Период",
-            "Конфиденциальность",
-          ],
-          ...data.rows.map((row) => [
-            data.title,
-            data.criteria,
-            row.legalEntity,
-            row.number,
-            row.date,
-            row.customer,
-            row.subject,
-            row.amountValue === null ? "" : String(row.amountValue),
-            row.period,
-            row.disclosureStatus,
-          ]),
-        ],
-      });
-    else if (format === "docx") await writeContractReportDocx(path, data);
-    else await writeContractReportPdf(path, data);
+    const {selected,all}=await freshExport(ids,false);
+    const {data,sheet,result}=buildSelectionReport(selected,rules,all);
+    if(result.total!==proven.total||result.count!==proven.count||ids.some(id=>result.byRecord.get(id)!==proven.byRecord.get(id)))
+      throw Error("Состав работ изменился. Обновите подбор и проверьте суммы.");
+    await writeContractOutput(path,format==="xlsx"?{kind:"workbook",data:sheet}:{kind:format,data},selected);
     window.alert(`Подборка сохранена: ${path}`);
   };
 
@@ -739,7 +696,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
         ),
       ]),
     ) as Record<ImportField, number>;
-    const parsed = mapContracts(rows, mapping, importLegalEntity, importLegalEntityId);
+    const parsed = mapContracts(rows, mapping, importLegalEntity, importLegalEntityId, headers);
     setImportSource({ headers, rows, mapping });
     setImportRows(parsed);
     setImportReviewIndex(null);
@@ -754,7 +711,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
     legalEntityId = importLegalEntityId,
   ) => {
     if (!importSource || !mapping) return [];
-    return mapContracts(importSource.rows, mapping, legalEntity, legalEntityId);
+    return mapContracts(importSource.rows, mapping, legalEntity, legalEntityId, importSource.headers);
   };
 
   const updateContractImportRowPatch = (
@@ -798,6 +755,8 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
               ? (raw[importSource.mapping[key]] || "").trim()
               : "";
           if (!importReviewedRows.has(index)) {
+            if((rawValue("currency")||rawValue("amount"))&&!item.currency&&(importMode==="add"||rawValue("currency")))
+              issues.push("Уточните валюту, она не указана или расходится с денежной суммой.");
             if (
               rawValue("stage") &&
               !contractStages.includes(rawValue("stage") as never)
@@ -876,6 +835,8 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
           ? (raw[importSource.mapping[key]] || "").trim()
           : "";
       if (!importReviewedRows.has(index)) {
+        if ((rawValue("currency")||rawValue("amount"))&&!item.currency&&(importMode==="add"||rawValue("currency")))
+          errors.push(`Строка ${index + 2}: уточните исходную валюту договора`);
         if (
           rawValue("stage") &&
           !contractStages.includes(rawValue("stage") as never)
@@ -1123,10 +1084,10 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                       )}
                     </td>}
                     {tableColumns.visible("amount") && <td>
-                      <span className="registry-money">{contractAmountText(item.amount, "column")}</span>
-                      {contractBalance(item).overpayment > 0 && (
+                      <AmountSummary item={item}/>
+                      {(contractBalance(item).overpayment??0) > 0 && (
                         <small className="field-error">
-                          Переплата <span className="registry-money">{contractAmountText(contractBalance(item).overpayment, "column")}</span>
+                          Переплата <span className="registry-money">{contractAmountText(contractBalance(item).overpayment, "column",item.currency)}</span>
                         </small>
                       )}
                     </td>}
@@ -1295,7 +1256,16 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                 <option value="project">Проект</option><option value="milestone">Этап</option>
               </select></label>
               <label className="checkbox-row"><input type="checkbox" checked={perUnit} onChange={e=>setPerUnit(e.target.checked)}/>Стоимость от / до по счётной единице после группировки</label>
-              <label>Порог по совокупности<GroupedNumberInput min="0" step="0.01" value={totalThreshold} onValueChange={setTotalThreshold}/></label>
+              <label>Минимум единиц<GroupedNumberInput min={1} step={1} value={requiredCount} onValueChange={setRequiredCount}/></label>
+              <label>База цены<select value={selectionCriteria.taxBase||""} onChange={e=>setSelectionCriteria({...selectionCriteria,taxBase:(e.target.value||undefined) as ContractData["taxBase"]})}>
+                <option value="">Только сопоставимые цены</option>
+                {Object.entries(taxNames).map(([v,label])=><option key={v} value={v}>{label}</option>)}
+              </select></label>
+              <label>Основание периода<select value={selectionCriteria.dateBasis||"endDate"} onChange={e=>setSelectionCriteria({...selectionCriteria,dateBasis:e.target.value as ContractSelectionCriteria["dateBasis"]})}>
+                {Object.entries(dateNames).map(([v,label])=><option key={v} value={v}>{label}</option>)}
+              </select></label>
+              <label className="checkbox-row"><input type="checkbox" checked={!!selectionCriteria.strictMax} onChange={e=>setSelectionCriteria({...selectionCriteria,strictMax:e.target.checked})}/>Строго меньше верхней границы</label>
+              <label>Порог по совокупности, ₽<GroupedNumberInput min="0" step="0.01" value={totalThreshold} onValueChange={setTotalThreshold}/></label>
               <label className="checkbox-row"><input type="checkbox" checked={strictTotal} onChange={e=>setStrictTotal(e.target.checked)}/>Строго больше общей суммы</label>
               <label className="checkbox-row"><input type="checkbox" checked={!!selectionCriteria.strict} onChange={e=>setSelectionCriteria({...selectionCriteria,strict:e.target.checked})}/>Строго больше нижней границы</label>
               <label>
@@ -1430,7 +1400,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                 />
               </label>
               <label>
-                Окончание не раньше
+                Дата не раньше
                 <input
                   type="date"
                   value={selectionCriteria.endDateFrom}
@@ -1443,7 +1413,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                 />
               </label>
               <label>
-                Окончание не позже
+                Дата не позже
                 <input
                   type="date"
                   value={selectionCriteria.endDateTo}
@@ -1488,14 +1458,15 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
               {activeCriteria.map(key=><button type="button" className="secondary small" key={key} onClick={()=>{
                 const v=selectionCriteria[key];setSelectionCriteria({...selectionCriteria,[key]:typeof v==="boolean"?false:typeof v==="number"?0:""});
               }}>{criteriaLabels[key]}{typeof selectionCriteria[key]!=="boolean"?" · "+selectionCriteria[key]:""} ×</button>)}
-              <button type="button" className="secondary small" onClick={()=>{setSelectionCriteria({procurementTitle:"",legalEntity:"",keywords:"",minAmount:0,completedOnly:false,disclosureOnly:false,amountBasis:"full"});setPerUnit(false);setTotalThreshold("");setStrictTotal(false);setUnit("contract")}}>Сбросить условия</button>
+              <button type="button" className="secondary small" onClick={()=>{setSelectionCriteria({procurementTitle:"",legalEntity:"",keywords:"",minAmount:0,completedOnly:false,disclosureOnly:false,amountBasis:"full"});setPerUnit(true);setRequiredCount("1");setTotalThreshold("");setStrictTotal(false);setUnit("contract")}}>Сбросить условия</button>
               {!!conflict&&<span role="alert" className="field-error">Противоречие в границах периода, стоимости или стадии.</span>}
-              <strong>Найдено {matches.length} · готово {ready.length} · выбрано {selectedContracts.size} · единиц {counted.count}</strong>
+              <strong>Найдено {matches.length} · готово {ready.length} · выбрано {selectedContracts.size} · зачтено единиц {proven.count}</strong>
               <button className="secondary small" type="button" disabled={!ready.length}
                 onClick={()=>setSelectedContracts(new Set(ready.map(({record})=>record.id)))}>Выбрать все готовые</button>
-              <span>Потенциал {counted.total?.toLocaleString("ru-RU")??"—"} ₽ · подтверждено {proven.total?.toLocaleString("ru-RU")??"—"} ₽</span>
-              {totalThreshold&&<span>{proven.total!=null&&reachesThreshold(proven.total,Number(totalThreshold),strictTotal)?"Общий порог выполнен":"Общий порог не подтверждён"}</span>}
-              {counted.excluded.length>0&&<small>Исключено из итога {counted.excluded.length} · проверьте суммы, налоговую базу, задания и курс.</small>}
+              <span>Потенциал {counted.total.toLocaleString("ru-RU")} ₽ · до порогов {proven.beforeThreshold?.toLocaleString("ru-RU")??"—"} ₽ · к зачёту {proven.total.toLocaleString("ru-RU")} ₽</span>
+              <span>{proven.meets?"Пороги выполнены":"Пороги не подтверждены"} · минимум единиц {requiredCount||"—"}</span>
+              {proven.needsTaxReview&&<small>Показана только сопоставимая часть. Сверьте базу НДС.</small>}
+              {!!proven.excluded.length&&<small>Замечания по {proven.excluded.length} карточкам. Основание приведено в строке.</small>}
             </div>
             <div className="contract-results">
             {assessments.length>ready.length&&<details className="experience-options">
@@ -1542,7 +1513,10 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                       <td>{record.payload.performingLegalEntity}</td>
                       <td>{record.payload.number} {record.payload.assignmentId&&" · "+record.payload.assignmentId}
                         <small>{date(record.payload.startDate)} — {date(record.payload.endDate)}</small>
-                        <small>{experienceAmount(record.payload,selectionCriteria.amountBasis)==null?"Проверьте сумму":((experienceAmount(record.payload,selectionCriteria.amountBasis)??0)/100).toLocaleString("ru-RU")+" ₽"}</small>
+                        <AmountSummary item={record.payload}/>
+                        {selectedContracts.has(record.id)&&<small>К зачёту {contractAmountText((proven.byRecord.get(record.id)??0)/100,"column","RUB")}</small>}
+                        {!record.payload.taxBase&&<small>База НДС не указана.</small>}
+                        {proven.reasons.get(record.id)?.map(reason=><small key={reason} className="field-error">{reason}</small>)}
                       </td>
                       <td>{record.payload.customer}</td>
                       <td>{record.payload.subject}</td>
@@ -1552,7 +1526,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                         </span>
                       </td>
                       <td>
-                        <EvidenceBadge item={record.payload} rules={rules}/><small>{match.reasons.join(" · ")}</small>
+                        <EvidenceBadge item={record.payload} rules={documentRules}/><small>{match.reasons.join(" · ")}</small>
                       </td>
                     </tr>
                   ))}
@@ -1565,6 +1539,8 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                 или уточните ключевые слова.
               </div>
             )}
+            <small>ZIP включает отдельно отмеченные разрешённые документы. Для отчёта используются только зачтённые работы.</small>
+            <SaveBidSelection picked={picked} rules={rules} result={proven} readOnly={readOnly}/>
             <ContractSelectionDocuments groups={selectionDocumentGroups} selected={selectedContractDocuments} onChange={setSelectedContractDocuments} disabled={selectionZipExporting} />
             </div>
             </fieldset>
@@ -1581,7 +1557,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
             <button
               className="secondary"
               type="button"
-              disabled={selectionZipExporting || !selectionArchivePlan.recordIds.length || !selectionArchivePlan.attachmentPaths.length}
+              disabled={readOnly || !!conflict || selectionZipExporting || !selectionArchivePlan.recordIds.length || !selectionArchivePlan.attachmentPaths.length}
               onClick={() => void exportSelectedDocuments()}
             >
               {selectionZipExporting ? "Создаём архив…" : `ZIP · файлов: ${selectionArchivePlan.attachmentPaths.length}`}
@@ -1589,7 +1565,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
             <button
               className="secondary"
               type="button"
-              disabled={selectionZipExporting || !selectedContracts.size}
+              disabled={readOnly || selectionZipExporting || !selectedContracts.size || !!conflict}
               onClick={() => void exportReport("xlsx").catch(reason=>window.alert(String(reason)))}
             >
               Excel
@@ -1597,7 +1573,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
             <button
               className="secondary"
               type="button"
-              disabled={selectionZipExporting || !selectedContracts.size}
+              disabled={readOnly || selectionZipExporting || !selectedContracts.size || !!conflict}
               onClick={() => void exportReport("docx").catch(reason=>window.alert(String(reason)))}
             >
               Word
@@ -1605,7 +1581,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
             <button
               className="primary"
               type="button"
-              disabled={selectionZipExporting || !selectedContracts.size}
+              disabled={readOnly || selectionZipExporting || !selectedContracts.size || !!conflict}
               onClick={() => void exportReport("pdf").catch(reason=>window.alert(String(reason)))}
             >
               PDF
@@ -1644,6 +1620,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                       importSource.mapping,
                       legalEntity,
                       legalEntityId,
+                      importSource.headers,
                     ),
                     importOverrides,
                   ),
@@ -1676,6 +1653,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                               mapping,
                               importLegalEntity,
                               importLegalEntityId,
+                              importSource.headers,
                             ),
                             importOverrides,
                           ),
@@ -1941,7 +1919,8 @@ export function ContractEditor({
     key: K,
     value: ContractData[K],
   ) => setItem((current) => ({ ...current, [key]: value,
-    ...(["amount","adjustedAmount","currency","taxBase","fxRate"].includes(key)&&value!==current[key]?{checkedAmount:false}:{})
+    ...(key==="currency"&&value!==current.currency?{fxRate:undefined,fxDate:undefined,fxSource:undefined,fxUnits:undefined,fxDirection:undefined}:{}),
+    ...(["amount","adjustedAmount","currency","taxBase","fxRate","fxDate","fxSource","fxUnits","fxDirection"].includes(key)&&value!==current[key]?{checkedAmount:false}:{})
   }));
   const { requestClose: confirmClose, confirmation: discardConfirmation } = useUnsavedChanges(!saving && JSON.stringify(item) !== savedSnapshot, async () => {
     if (saveInFlight.current) return;
@@ -2137,7 +2116,10 @@ export function ContractEditor({
             />
           </label>
           <label>
-            Сумма
+            Валюта договора<input maxLength={3} value={item.currency??""} placeholder="Укажите код" onChange={e=>update("currency",e.target.value.toUpperCase())}/>
+          </label>
+          <label>
+            Первоначальная цена, {currencyLabel(item.currency)}
             <GroupedNumberInput
               min="0"
               value={item.amount}
@@ -2145,7 +2127,7 @@ export function ContractEditor({
             />
           </label>
           <label>
-            Стоимость нашей части
+            Стоимость нашей части, {currencyLabel(item.currency)}
             <GroupedNumberInput
               min="0"
               value={item.ourShareAmount}
@@ -2239,7 +2221,7 @@ export function ContractEditor({
             </select>
           </label>
           <label>
-            Оплачено
+            Внесено по карточке, {currencyLabel(item.currency)}
             <GroupedNumberInput
               min="0"
               value={item.paidAmount}
@@ -2249,12 +2231,12 @@ export function ContractEditor({
             />
           </label>
           <label>
-            Остаток
-            <GroupedNumberInput readOnly value={balance.outstanding} />
+            Остаток, {currencyLabel(item.currency)}
+            <GroupedNumberInput readOnly value={balance.outstanding??""} />
           </label>
           <label>
-            Переплата
-            <GroupedNumberInput readOnly value={balance.overpayment} />
+            Переплата, {currencyLabel(item.currency)}
+            <GroupedNumberInput readOnly value={balance.overpayment??""} />
           </label>
           <label>
             Плановая дата оплаты
@@ -2282,6 +2264,7 @@ export function ContractEditor({
         {!importMode && (
           <ContractDocumentsEditor
             recordId={recordId}
+            currency={item.currency}
             documents={item.documents}
             onChange={(documents) => update("documents", documents)}
           />
@@ -2405,16 +2388,18 @@ export function ContractEditor({
 export function ContractDocumentsEditor({
   recordId,
   documents,
+  currency,
   onChange,
 }: {
   recordId: string;
+  currency?:string;
   documents: ContractDocument[];
   onChange: (items: ContractDocument[]) => void;
 }) {
   const update = (id: string, patch: Partial<ContractDocument>) =>
     onChange(
       documents.map((item) => (item.id === id ? { ...item, ...patch,
-        ...(Object.keys(patch).some(k=>["type","signedBy","signature","coveredAmount","assignmentId","milestoneId","actDate"].includes(k))?
+        ...(Object.keys(patch).some(k=>["type","signedBy","signature","coveredAmount","assignmentId","milestoneId","actDate","customerSignedAt","signatureSource","source","allocations","documentNumber","replacesId"].includes(k))?
           {verifiedAt:undefined,checkedHash:undefined,releaseApproved:false}:{})
       } : item)),
     );
@@ -2435,7 +2420,7 @@ export function ContractDocumentsEditor({
       recordId,
     );
     update(document.id, {
-      verifiedAt:undefined,checkedHash:undefined,releaseApproved:false,signedBy:undefined,signature:undefined,coveredAmount:undefined,
+      verifiedAt:undefined,checkedHash:undefined,releaseApproved:false,signedBy:undefined,signature:undefined,coveredAmount:undefined,customerSignedAt:undefined,signatureSource:undefined,actDate:undefined,allocations:undefined,
       relativePath: attachment.relativePath,
       fileName: attachment.fileName,
       sizeBytes: attachment.sizeBytes,
@@ -2457,8 +2442,7 @@ export function ContractDocumentsEditor({
         <div>
           <h3>Документы договора</h3>
           <p>
-            Договор, акты, отзывы, сертификаты и другие подтверждения попадут в
-            общий ZIP-архив.
+            В ZIP можно включить только проверенные версии с разрешением на передачу.
           </p>
         </div>
         <button
@@ -2532,7 +2516,7 @@ export function ContractDocumentsEditor({
               />
             </label>
           </div>
-          <div className="form-grid"><DocumentEvidenceFields item={document} update={patch=>update(document.id,patch)}/></div>
+          <div className="form-grid"><DocumentEvidenceFields item={document} documents={documents} currency={currency} update={patch=>update(document.id,patch)}/></div>
           <div className="document-file">
             {document.fileName ? (
               <span title={document.sha256}>

@@ -1,7 +1,12 @@
+import { deadlineOrigin, reviewDeadline } from "../procurement/deadlineReview";
+import { describeDifferences, snapshotDifferences } from "../procurement/snapshotComparison";
+import { effectiveAmount } from "../contracts/validation";
+import { currencyIssues, taxNames } from "../contracts/evidence";
+import { staffProofChanged } from "../procurement/staffProof";
 import type { StoredRecord } from "../../lib/storage";
 import type { CompanyCard } from "../contracts/companies";
 import type { ContractData } from "../contracts/types";
-import { canDiscloseContract, contractEvidence, experienceAmount } from "../contracts/evidence";
+import { canDiscloseContract, contractEvidence } from "../contracts/evidence";
 import type { StaffData } from "../staff/types";
 import type { ProcurementData } from "../procurement/types";
 
@@ -123,7 +128,7 @@ function unavailable(doc: DocumentLink, sizes: QualityInput["sizes"]) {
   return "";
 }
 
-export function analyseQuality(input: QualityInput): Finding[] {
+export function analyseQuality(input: QualityInput, now = new Date()): Finding[] {
   const findings: Finding[] = [];
   const contracts = input.contracts.filter((r) => !r.archived);
   const staff = input.staff.filter((r) => !r.archived);
@@ -284,9 +289,11 @@ export function analyseQuality(input: QualityInput): Finding[] {
         "Внешнее использование ограничено.",
         "Уточнить допустимый состав у владельца.",
       );
-    const amount = c.adjustedAmount ?? c.amount;
+    const amount = effectiveAmount(c);
+    const fx=currencyIssues(c);
+    if(fx.length)add("rate-source","Уточнить","Рублёвый эквивалент",label(amount)+" "+(c.currency||"валюта не указана"),fx.join(" "),"Не включается в рублёвый итог.","Сверить направление, единицу, курс, источник и дату.");
     const source = (c.notes || "").trim().slice(0, 300) || "Исходная формулировка не сохранена.";
-    if (experienceAmount(c) === null || (!c.checkedAmount && amount === 0))
+    if (amount===null || (!c.checkedAmount && amount < 10))
       add(
         "amount",
         "Критично",
@@ -301,7 +308,7 @@ export function analyseQuality(input: QualityInput): Finding[] {
     );
     if (quote) {
       const raw = Number(quote[1].replace(/\s/g, "").replace(",", "."));
-      if (raw > 0 && amount > 0 && Math.max(amount / raw, raw / amount) >= 10)
+      if (raw > 0 && amount!==null && amount > 0 && Math.max(amount / raw, raw / amount) >= 10)
         add(
           "scale",
           "Критично",
@@ -328,12 +335,12 @@ export function analyseQuality(input: QualityInput): Finding[] {
         "terms",
         "Уточнить",
         "Валюта и НДС",
-        `${c.currency || "Валюта не указана"} · ${c.taxBase === "gross" ? "С НДС" : c.taxBase === "net" ? "Без НДС" : "НДС не указан"}`,
+        `${c.currency || "Валюта не указана"} · ${c.taxBase ? taxNames[c.taxBase] : "НДС не указан"}`,
         "Нет полных условий расчёта.",
         "Суммы могут оказаться несопоставимыми.",
         "Указать валюту и основу расчёта по договору.",
       );
-    if (!c.ourShareAmount || c.ourShareAmount < 0 || c.ourShareAmount > amount)
+    if (!c.ourShareAmount || c.ourShareAmount < 0 || amount===null || c.ourShareAmount > amount)
       add(
         "share",
         "Уточнить",
@@ -344,6 +351,13 @@ export function analyseQuality(input: QualityInput): Finding[] {
         "Сверить долю по соглашению и актам.",
       );
     const proof = contractEvidence({ ...c, documents: docs.filter((d) => !unavailable(d, input.sizes)) });
+    for (const [rule, field, messages] of [
+      ["missing-proof","Нужен документ", proof.missing],
+      ["verify-proof","Нужна проверка", proof.checks],
+      ["file-disclosure","Передача файлов", proof.denyFiles]
+    ] as const) if(messages.length) add(rule,rule==="file-disclosure"?"Ограничение":"Уточнить",field,
+      "Принято · "+label(proof.acceptedAmount)+" "+(c.currency||"")+" · остаток · "+label(proof.missingAmount),
+      messages.join(" "), "Требуется сверка для заявки.", "Открыть подтверждающие документы.");
     const note = (c.notes || "").match(/(?:акт[а-я]*|упд)\s+(?:есть|имеется|в\s+реестре|подписан)[^.!?\n]{0,100}/iu);
     if (!proof.accepted && (note || c.actsStatus?.includes("Подписаны") || ["Выполнен", "Закрыт"].includes(c.stage)))
       add(
@@ -351,7 +365,7 @@ export function analyseQuality(input: QualityInput): Finding[] {
         "Критично",
         "Приёмка",
         c.actsStatus || "Нет сведений",
-        note?.[0] || `Документально подтверждено · ${label(proof.acceptedAmount)}`,
+        [note?.[0], "Принято · "+label(proof.acceptedAmount)+" "+(c.currency||""), "Не подтверждено · "+label(proof.missingAmount)].filter(Boolean).join(". "),
         "Полная приёмка не доказана.",
         "Проверить акт, подпись заказчика, этап и сумму.",
       );
@@ -453,7 +467,11 @@ export function analyseQuality(input: QualityInput): Finding[] {
     });
   }
   const visibleInn = (c: CompanyCard) => (c.restrictedFields?.includes("inn") ? "" : String(c.inn ?? "").trim());
-  const repeatedInn = duplicates(companies, visibleInn);
+  const requiredIds = new Set(bids.flatMap(({payload:p})=>[p.applicantId,...(p.requirements||[]).flatMap(r=>(r.evidenceLinks||[]).filter(e=>e.kind==="Компания").map(e=>e.sourceEntityId))]).filter(Boolean));
+  for (const {id,payload:c} of contracts) if(dependencies.has("contracts/"+id)&&c.performingLegalEntityId)requiredIds.add(c.performingLegalEntityId);
+  const kpp = (c:CompanyCard)=>c.restrictedFields?.includes("kpp") ? "" : c.kpp?.trim();
+  const repeatedInn = (c:CompanyCard)=>!!visibleInn(c)&&companies.some(other=>other.id!==c.id && visibleInn(c)===visibleInn(other) &&
+    !((c.legalType==="branch"||other.legalType==="branch")&&kpp(c)&&kpp(other)&&kpp(c)!==kpp(other)));
   for (const c of companies) {
     const name =
       (!c.restrictedFields?.includes("name") && c.name) ||
@@ -461,7 +479,14 @@ export function analyseQuality(input: QualityInput): Finding[] {
       "Карточка компании";
     const { add, documents } = context("counterparties", c.id, name, c.updatedAt, [name]);
     const inn = visibleInn(c);
-    if (inn && !checkInn(inn))
+    const required=requiredIds.has(c.id)||c.scope==="internal";
+    if(required && c.legalType!=="foreign"){
+      const reason=requiredIds.has(c.id)?"Заявитель или исполнитель в связанной закупке":"Внутреннее юрлицо. Сверьте роль и страну регистрации";
+      if(c.restrictedFields?.includes("inn"))add("inn-access","Ограничение","ИНН","Доступ ограничен",reason,"Наличие ИНН не проверено.","Запросить проверку у уполномоченного сотрудника.");
+      else if(!inn)add("missing-inn",requiredIds.has(c.id)?"Критично":"Уточнить","ИНН","Не заполнен",reason,"Нельзя подтвердить реквизиты участника.","Уточнить тип регистрации и заполнить по документу.");
+      if(c.legalType==="branch" && !/^\d{9}$/.test(kpp(c)||""))add("branch-kpp",c.restrictedFields?.includes("kpp")?"Ограничение":"Уточнить","КПП",c.restrictedFields?.includes("kpp")?"Недоступен":"Сверьте девять цифр",reason,"Нельзя различить филиалы.","Сверить КПП филиала.");
+    }
+    if (inn && (!checkInn(inn) || (c.legalType==="individual" && inn.length!==12) || (["branch","domestic"].includes(c.legalType||"")&&inn.length!==10)))
       add(
         "inn",
         "Критично",
@@ -483,6 +508,7 @@ export function analyseQuality(input: QualityInput): Finding[] {
       );
     if (!c.restrictedFields?.includes("documents")) documents(c.documents ?? []);
   }
+  const procedures=bids.map(b=>b.payload);
   for (const row of bids) {
     const p = row.payload;
     const { add, documents, period } = context(
@@ -493,28 +519,30 @@ export function analyseQuality(input: QualityInput): Finding[] {
       [p.applicantName || ""],
       p.responsible,
     );
+    for(const text of reviewDeadline(p,procedures,now,p.status)){
+      const late=text.startsWith("Истёк");
+      add(late?"overdue":"year-gap",late?"Критично":"Уточнить","Срок подачи",p.submissionDeadline,
+        deadlineOrigin(p),text,"Открыть срок и сверить с извещением.");
+    }
+    if(p.invitation?.deadlineRaw && !p.invitation.submissionDeadline)
+      add("deadline-source","Уточнить","Срок подачи",p.submissionDeadline||"Не указан",deadlineOrigin(p),"Не удалось распознать дату.","Проверить срок по первоисточнику.");
     period(p.publishedDate, p.submissionDeadline, "Подача заявки");
     period(p.executionStartDate, p.executionEndDate, "Исполнение", "work");
     documents(p.documentVersions ?? []);
     for (const s of [...(p.experience ?? []), ...(p.team ?? [])]) {
       const tool = s.sourceModule === "staff" ? "staff" : "contracts";
       const current = (tool === "staff" ? staff : contracts).find((r) => r.id === s.sourceId);
-      const missing = !known.has(tool + "/" + s.sourceId);
-      if (
-        missing ||
-        !Number.isFinite(Date.parse(s.capturedAt)) ||
-        (current && Date.parse(current.updatedAt) > Date.parse(s.capturedAt))
-      ) {
-        add(
-          "snapshot",
-          "Критично",
-          "Снимок источника",
-          s.title || "Связанная карточка",
-          `Снимок · ${s.capturedAt || "дата неизвестна"}. ${missing ? "Карточка недоступна." : "Карточка обновлена " + current?.updatedAt}`,
-          "Могли измениться баллы, допуск и разрешения.",
-          "Сравнить текущие данные со снимком до повторной выгрузки.",
-          s.id,
-        );
+      const diff=snapshotDifferences(s.snapshot,current?.payload);
+      const missing = !known.has(tool + "/" + s.sourceId) || !diff;
+      if (missing || diff?.length || !Number.isFinite(Date.parse(s.capturedAt))) {
+        const deps=(p.requirements||[]).filter(r=>r.rule?.staffProof ? staffProofChanged(r.rule,s,current?.payload) : r.rule?.proofIds?.includes(s.id) || r.evidenceLinks?.some(e=>e.sourceEntityId===s.sourceId));
+        const affected=deps.map(r=>r.rule?.kind==="points"?"баллы":"допуск");
+        const changed=!!diff?.length;
+        add("snapshot",missing||changed?"Критично":"Уточнить","Снимок источника",s.title || "Связанная карточка",
+          missing ? "Карточка недоступна." : changed ? describeDifferences(diff!) : "Дата снимка неизвестна.",
+          missing ? "Нельзя подтвердить допуск и право передачи." : changed ?
+            "Пересмотреть "+distinct([...affected,"доступ к файлам"]).join(", ")+". Зависимых условий · "+deps.length : "Уточнить дату фиксации.",
+          "Сравнить с текущей карточкой до повторной выгрузки.",s.id);
         findings[findings.length - 1].version += JSON.stringify([current?.updatedAt]);
       }
     }

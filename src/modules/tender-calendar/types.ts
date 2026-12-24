@@ -1,3 +1,4 @@
+import { calendarDate } from "../procurement/deadlines";
 export const tenderComplexities = ["Низкая", "Средняя", "Высокая", "Экспертная"] as const;
 export const preparationStatuses = ["Не начата", "В работе", "На проверке", "Готова", "Подана", "Приостановлена"] as const;
 export const assignmentRoles = ["Руководитель заявки", "Менеджер", "Специалист", "Проверяющий"] as const;
@@ -13,6 +14,7 @@ export interface TenderAssignment {
   startDate: string;
   endDate: string;
   plannedHours: number;
+  allowWeekends?: boolean;
   comment: string;
 }
 
@@ -32,6 +34,7 @@ export interface TenderScheduleData {
   customer: string;
   preparationStart: string;
   submissionDeadline: string;
+  timeZone?: string;
   internalDeadline: string;
   complexity: TenderComplexity;
   priority: "Обычный" | "Высокий" | "Критический";
@@ -59,7 +62,7 @@ export const emptyTenderSchedule = (): TenderScheduleData => ({
   procurementId: "",
   procurementTitle: "",
   customer: "",
-  preparationStart: new Date().toISOString().slice(0, 10),
+  preparationStart: calendarDate(new Date()),
   submissionDeadline: "",
   internalDeadline: "",
   complexity: "Средняя",

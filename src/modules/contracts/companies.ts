@@ -77,6 +77,7 @@ export function companyAttachmentsChanged(before: CompanyCard, current: CompanyC
 }
 
 export interface CompanyCard {
+  legalType?: "domestic" | "foreign" | "branch" | "individual";
   accessDenied?: boolean;
   exportForbidden?: boolean;
   restrictedFields?: string[];
@@ -135,6 +136,17 @@ export function validateCompanyInn(company: Pick<CompanyCard, "id" | "inn">, com
   return { error: companyInnFormatError, warning: "" };
 }
 
+// Projection for search/list views only. Never persist masked values.
+export function visibleRegistration(card:CompanyCard) {
+  const hidden=(key:string)=>card.accessDenied||card.restrictedFields?.includes(key);
+  return {
+    inn:hidden("inn") ? "" : card.inn,
+    kpp:hidden("kpp") ? "" : card.kpp,
+    ogrn:hidden("ogrn") ? "" : card.ogrn,
+    nameHistory:card.nameHistory?.map(h=>({...h,inn:hidden("inn")?"":h.inn,ogrn:hidden("ogrn")?"":h.ogrn})),
+  };
+}
+
 export const emptyCompany = (now: string = new Date().toISOString(), id: string = crypto.randomUUID()): CompanyCard => ({
   id,
   name: "",
@@ -155,7 +167,12 @@ export const emptyCompany = (now: string = new Date().toISOString(), id: string 
   updatedAt: now,
 });
 
-export function normalizeCompanyDirectory(value: CompanyDirectoryData | null | undefined): CompanyDirectoryData {
+// Do not merge on read, even when migrating the oldest format. The old
+// reconciliation algorithm is only available to callers that ask for it.
+export function normalizeCompanyDirectory(
+  value: CompanyDirectoryData | null | undefined,
+  mode: "preserve" | "merge-legacy-by-inn" = "preserve",
+): CompanyDirectoryData {
   if (!value || !Array.isArray(value.companies)) return emptyCompanyDirectory();
   const now = new Date().toISOString();
   const source = value.companies
@@ -216,7 +233,13 @@ export function normalizeCompanyDirectory(value: CompanyDirectoryData | null | u
   for (const company of source) {
     const inn = normalizeInn(company.inn);
     // Do not collapse persistent identities or infer consent from a matching name.
-    const existing = value.schemaVersion === 1 && inn ? byInn.get(inn) : undefined;
+    const legacy = mode === "merge-legacy-by-inn" && value.schemaVersion === 1 && inn ? byInn.get(inn) : undefined;
+    // Even in the original combined directory, a branch was a distinct counterparty.
+    const existing = legacy && legacy.legalType !== "branch" && company.legalType !== "branch"
+      && legacy.legalType === company.legalType && legacy.kpp === company.kpp
+      && !company.accessDenied && !legacy.accessDenied
+      && !company.restrictedFields?.includes("inn") && !legacy.restrictedFields?.includes("inn")
+      ? legacy : undefined;
     if (!existing) {
       companies.push(company);
       if (inn) byInn.set(inn, company);
@@ -432,12 +455,14 @@ export function validateCompany(company: CompanyCard, companies: CompanyCard[]):
   const innFormat = validateCompanyInn(company, companies);
   if (innFormat.error) errors.push(innFormat.error);
   const companyInn = normalizeInn(company.inn);
-  const duplicate = companies.find((item) => item.id !== company.id
+  const sameRegistration = (item:CompanyCard) => !((company.legalType==="branch" || item.legalType==="branch") &&
+    /^\d{9}$/.test(company.kpp) && /^\d{9}$/.test(item.kpp) && item.kpp!==company.kpp);
+  const duplicate = companies.find((item) => item.id !== company.id && sameRegistration(item)
     && normalizeCompanyName(item.name) === normalizeCompanyName(company.name)
     && (!companyInn || !normalizeInn(item.inn) || companyInn === normalizeInn(item.inn)));
   if (duplicate) errors.push("Компания с таким названием уже есть в справочнике.");
   const inn = companyInn;
-  if (inn && companies.some((item) => item.id !== company.id && normalizeInn(item.inn) === inn)) errors.push("Компания с таким ИНН уже есть в справочнике.");
+  if (inn && companies.some((item) => item.id !== company.id && sameRegistration(item) && normalizeInn(item.inn) === inn)) errors.push("Компания с таким ИНН уже есть в справочнике.");
   if (company.affiliations.some((item) => item.targetCompanyId === company.id)) errors.push("Компания не может быть связана сама с собой.");
   if (company.scope === "internal" && company.authorizedSigners.some((person) => !person.fullName.trim())) errors.push("Укажите ФИО каждого подписанта по доверенности.");
   if (company.scope === "internal" && company.authorizedSigners.some((person) => person.issuedAt && person.expiresAt && person.expiresAt < person.issuedAt)) errors.push("Срок доверенности не может заканчиваться раньше даты выдачи.");

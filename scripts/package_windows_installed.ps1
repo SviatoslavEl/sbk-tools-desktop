@@ -1,7 +1,8 @@
 param(
     [string]$Target = "x86_64-pc-windows-msvc",
     [string]$Version,
-    [string]$MeshCentralArchive
+    [string]$MeshCentralArchive,
+    [string]$EnotDeskCache
 )
 
 $ErrorActionPreference = "Stop"
@@ -132,6 +133,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not stage the official MeshCentral Assis
 & (Join-Path $Root 'scripts\check_meshcentral_assistant.ps1') -Root $Payload
 Assert-AsInvoker (Join-Path $Payload 'MeshCentral Assistant\MeshCentralAssistant.exe') 'meshcentral-assistant'
 
+$enotArguments = @('--root', $Payload)
+if ($EnotDeskCache) { $enotArguments += @('--cache', $EnotDeskCache) }
+python (Join-Path $Root 'scripts\stage_enotdesk.py') @enotArguments
+if ($LASTEXITCODE -ne 0) { throw 'EnotDesk portable package integrity check failed' }
+Assert-AsInvoker (Join-Path $Payload 'EnotDesk\EnotDesk-win-x64.exe') 'enotdesk-portable'
+
 $Archive = Join-Path $Stage "payload.tar.zst"
 python (Join-Path $Root "scripts\create_payload_archive.py") --root $Payload --output $Archive
 if ($LASTEXITCODE -ne 0) { throw "Installed payload compression failed" }
@@ -178,7 +185,7 @@ $NsisLog = Join-Path $InspectionRoot "sbk-fast-nsis.log"
 Remove-Item $NsisLog -Force -ErrorAction SilentlyContinue
 Push-Location $NsisStage
 try {
-    & $MakeNsis "/INPUTCHARSET" "UTF8" "/DPRODUCT_VERSION=$SafeVersion" "/DVERSION_QUAD=$VersionQuad" "/DBUNDLE_MESHCENTRAL_ASSISTANT" "-V4" "windows-installed.nsi" 2>&1 |
+    & $MakeNsis "/INPUTCHARSET" "UTF8" "/DPRODUCT_VERSION=$SafeVersion" "/DVERSION_QUAD=$VersionQuad" "/DBUNDLE_MESHCENTRAL_ASSISTANT" "/DBUNDLE_ENOTDESK" "-V4" "windows-installed.nsi" 2>&1 |
         Tee-Object -FilePath $NsisLog
     if ($LASTEXITCODE -ne 0) {
         $BuildLog = $NsisLog

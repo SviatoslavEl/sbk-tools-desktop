@@ -29,7 +29,10 @@ export function companySpreadsheet(companies: readonly CompanyCard[], directory:
   if(!columns.length) throw Error("Нет доступных столбцов для выгрузки.");
   const dateColumns=columns.flatMap((c,i)=>c==="createdAt"||c==="updatedAt"?[i]:[]);
   const lines=(values:string[])=>values.filter(Boolean).join("\n");
-  const rows=companies.filter(c=>mayReadCompany(c)&&!c.exportForbidden).map(c=>columns.map(key=>{
+  const rows=companies.filter(c=>mayReadCompany(c)&&!c.exportForbidden).flatMap(c=>{
+    const contacts=columns.some(key=>["makers","phone","email"].includes(key)&&mayExportCompanyField(c,key,editor));
+    const people=contacts && c.decisionMakers?.length ? c.decisionMakers : [undefined];
+    return people.map(person=>columns.map(key=>{
     if(!mayExportCompanyField(c,key,editor)) return "";
     switch(key){
       case "scope":return c.scope==="external"?"Внешняя":"Внутренняя";
@@ -39,11 +42,12 @@ export function companySpreadsheet(companies: readonly CompanyCard[], directory:
         return target && mayExportCompanyField(target,"name",editor) ? a.type+" · "+target.name : "";
       }));
       case "createdAt":case "updatedAt":return c[key]?.slice(0,10) ?? "";
-      case "makers":return lines(c.decisionMakers.map(person=>[person.fullName,person.position,person.department].filter(Boolean).join(" · ")));
-      case "phone":case "email":return lines(c.decisionMakers.map(person=>person[key]));
+      case "makers":return person ? [person.fullName,person.position,person.department].filter(Boolean).join(" · ") : "";
+      case "phone":case "email":return person?.[key] ?? "";
       default:return c[key] ?? "";
     }
-  }));
+    }));
+  });
   return {sheetName:"Контрагенты",rows:[columns.map(c=>companyColumnLabels[c]),...rows],dateColumns};
 }
 
@@ -69,5 +73,5 @@ export async function exportCompanyFile(request: {
   const shown=companySpreadsheet(request.selected,request.directory,request.columns,request.editor);
   if(JSON.stringify(shown)!==JSON.stringify(result)||result.rows.length<2) throw Error(changed);
   await request.write(path,result);
-  return {path,count:result.rows.length-1};
+  return {path,count:latest.length};
 }

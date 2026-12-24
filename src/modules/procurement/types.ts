@@ -36,7 +36,7 @@ export interface ContractRisk { id: string; category: string; severity: "Низ�
 export interface ResourceAllocation { id: string; staffSnapshotId: string; title: string; role: string; startDate: string; endDate: string; loadPercent: number; availabilityConfirmed: boolean; }
 
 export type ParticipationModel = "Самостоятельно" | "Через партнёра" | "Субподряд" | "Консорциум" | "Агентская модель";
-export interface ParticipationScenario { zeroConfirmed?: boolean; hours?: number; rate?: number; travel?: number; securityCost?: number; agentFee?: number; targetMargin?: number; id: string; name: string; model: ParticipationModel; customerPriceGross: number; vatRate: number; directCosts: number; overheadCosts: number; financingCosts: number; partnerShare: number; minimumPrice: number; selected: boolean; }
+export interface ParticipationScenario { customerPriceNet?: number; zeroConfirmed?: boolean; hours?: number; rate?: number; travel?: number; securityCost?: number; agentFee?: number; targetMargin?: number; id: string; name: string; model: ParticipationModel; customerPriceGross: number; vatRate: number; directCosts: number; overheadCosts: number; financingCosts: number; partnerShare: number; minimumPrice: number; selected: boolean; }
 export interface CashFlowEvent { id: string; date: string; title: string; category: "Аванс" | "Платёж заказчика" | "Подрядчик" | "Налог" | "Гарантия" | "Факторинг" | "Прочее"; amount: number; confirmed: boolean; }
 export interface ProcedureResult { outcome: "Не завершена" | "Победа" | "Проигрыш" | "Отмена" | "Отказ от участия"; initialPrice: number; finalPrice: number; bestKnownPrice: number; reason: string; actualCosts: number; actualProfit: number; actualMargin: number; scopeChange: string; delaysAndIssues: string; forecastDifference: string; lessons: string; confirmed: boolean; }
 
@@ -58,6 +58,7 @@ export interface ProcurementData {
   applicantName?: string;
   schemaVersion: 2; revision: number; name: string; customer: string; subject: string; nmc: number; platform: string; publishedDate: string; questionDeadline: string; submissionDeadline: string; executionStartDate: string; executionEndDate: string; responsible: string; status: typeof procurementStatuses[number];
   nmcNotRequired?: boolean;
+  nmcCurrency?: string;
   sentPackages?: SentProcurementPackage[];
   participationCoverage?: ParticipationCoverage;
   requirements: ProcurementRequirement[]; calculations: SnapshotLink[]; experience: SnapshotLink[]; team: SnapshotLink[]; licenses: string[]; documents: string[]; documentVersions: ProcurementDocumentVersion[]; partners: ProcurementPartner[]; checklist: ChecklistItem[]; priceHistory: PriceRound[];

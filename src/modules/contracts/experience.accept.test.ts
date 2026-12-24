@@ -35,9 +35,10 @@ describe("Тесты приёмки реестров",()=>{
  it("13. Права, типы значений и несколько контактов",()=>{
    const columns=[...defaultCompanyColumns,"createdAt","phone","makers"] as const;
    const sheet=companySpreadsheet(companies.slice(0,2),companies,columns,true);
-   expect(sheet.rows).toHaveLength(3);
-   expect(sheet.rows[2]).toContain("=1+1");
-   expect(sheet.rows[1]).toContain("+001\n+002");
+   expect(sheet.rows).toHaveLength(5);
+   expect(sheet.rows[3]).toContain("=1+1");
+   expect(sheet.rows[1].slice(-2)).toEqual(["+001","Тест"]);
+   expect(sheet.rows[2].slice(-2)).toEqual(["+002","Пример"]);
    expect(sheet.rows[1]).toContain("0000000000");
    expect(sheet.rows[1]).toContain("2026-05-04");
    expect(JSON.stringify(companySpreadsheet(companies.slice(0,2),companies,columns,false))).not.toContain("+001");

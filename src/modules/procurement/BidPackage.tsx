@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { chooseDirectory, chooseSavePath } from "../../lib/files";
 import { invoke } from "../../lib/networkDiagnostics";
-import { currentVersion, staleCondition } from "./assessment";
+import type { LiveStaff } from "./staffProof";
+import { currentVersion, staleCondition, criterion } from "./assessment";
 import { applicationCompleteness, markSignificantChange } from "./domain";
 import { newestProcurementDocuments } from "./participationCoverage";
 import {
@@ -11,7 +12,7 @@ import {
 } from "./types";
 import type { ProcurementSection } from "./workflow";
 
-export function packageIssues(item: ProcurementData) {
+export function packageIssues(item: ProcurementData, liveStaff?:LiveStaff, liveContracts?:import("./assessment").LiveContracts) {
   const issues: string[] = [];
   const selected = item.checklist.filter((r) => r.includeInPackage);
   if (!selected.length) issues.push("Выберите документы для выдачи.");
@@ -32,12 +33,19 @@ export function packageIssues(item: ProcurementData) {
           " · проверьте актуальную версию и подтвердите выдачу",
       );
   }
-  for (const r of item.requirements)
-    if (staleCondition(item, r)) issues.push(r.text + " · устарело основание");
+  for (const r of item.requirements) {
+    if (r.status==="Неприменимо")continue;
+    if (staleCondition(item, r, liveStaff,liveContracts)) issues.push(r.text + " · устарело основание");
+    else if(r.mandatory&&["Опыт","Сотрудник"].includes(r.evidenceKind)){
+      const evaluated=criterion(item,r,liveStaff,liveContracts);
+      if(!evaluated.confirmed)issues.push(r.text+" · "+evaluated.reason);
+    }
+  }
   return issues;
 }
 
 export function BidPackage({
+  liveStaff, liveContracts,
   item,
   id,
   stamp,
@@ -47,6 +55,7 @@ export function BidPackage({
   navigate,
 }: {
   item: ProcurementData;
+  liveStaff?:LiveStaff, liveContracts?:import("./assessment").LiveContracts;
   id?: string;
   stamp?: string;
   dirty: boolean;
@@ -57,8 +66,8 @@ export function BidPackage({
   const [message, tell] = useState(""),
     [busy, wait] = useState(false);
   const versions = newestProcurementDocuments(item);
-  const missing = packageIssues(item);
-  const ready = applicationCompleteness(item).ready && missing.length === 0;
+  const missing = packageIssues(item,liveStaff,liveContracts);
+  const ready = applicationCompleteness(item,liveStaff,liveContracts).ready && missing.length === 0;
   const update = (row: ChecklistItem, patch: Partial<ChecklistItem>) => {
     if (readOnly || busy) return;
     const next = {

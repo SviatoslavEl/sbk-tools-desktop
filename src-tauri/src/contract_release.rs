@@ -39,7 +39,11 @@ pub(super) fn prepare(
                 continue;
             }
             let hash = doc["sha256"].as_str().ok_or(DENIED)?;
-            if hash.len() != 64
+            if doc["id"].as_str().is_some_and(|id| {
+                documents
+                    .iter()
+                    .any(|next| next["replacesId"].as_str() == Some(id))
+            }) || hash.len() != 64
                 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
                 || doc["checkedHash"].as_str() != Some(hash)
                 || doc["releaseApproved"].as_bool() != Some(true)
@@ -78,6 +82,8 @@ pub(super) fn prepare(
         "customer",
         "subject",
         "amount",
+        "adjustedAmount",
+        "currency",
         "startDate",
         "endDate",
     ] {
@@ -85,6 +91,10 @@ pub(super) fn prepare(
         if v.is_string() || v.is_number() {
             public[field] = v.clone();
         }
+    }
+    if public["adjustedAmount"].is_number() {
+        public["originalAmount"] = payload["amount"].clone();
+        public["amount"] = public["adjustedAmount"].clone();
     }
     record.payload = public;
     record.title = format!("Договор {index}");

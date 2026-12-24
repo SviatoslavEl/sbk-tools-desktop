@@ -1,3 +1,4 @@
+import { calendarDaysUntil } from "../procurement/deadlines";
 import type { StaffData } from "../staff/types";
 import type { StoredRecord } from "../../lib/storage";
 import type { TenderAssignment, TenderComplexity, TenderScheduleData } from "./types";
@@ -10,26 +11,27 @@ const minimumExperience: Record<TenderComplexity, number> = { "Низкая": 0,
 function atUtc(date: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
   const value = Date.parse(`${date}T00:00:00Z`);
-  return Number.isFinite(value) ? value : null;
+  return Number.isFinite(value) && new Date(value).toISOString().slice(0,10) === date ? value : null;
 }
 
-export function datesBetween(start: string, end: string): string[] {
+export function datesBetween(start: string, end: string, weekends = false): string[] {
   const from = atUtc(start); const to = atUtc(end);
   if (from == null || to == null || from > to) return [];
   const result: string[] = [];
   for (let value = from; value <= to; value += DAY) {
     const day = new Date(value).getUTCDay();
-    if (day !== 0 && day !== 6) result.push(new Date(value).toISOString().slice(0, 10));
+    if (weekends || (day !== 0 && day !== 6)) result.push(new Date(value).toISOString().slice(0, 10));
   }
   return result;
 }
 
-export function daysTo(date: string, now = new Date()): number | null {
-  const target = atUtc(date);
-  if (target == null) return null;
-  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  return Math.ceil((target - today) / DAY);
+export const daysTo = calendarDaysUntil;
+
+function assignmentDays(a: TenderAssignment) {
+  return datesBetween(a.startDate, a.endDate, a.allowWeekends === true);
 }
+export const allocatedHours = (s: TenderScheduleData) => s.assignments.reduce(
+  (sum,a)=>sum+(assignmentDays(a).length ? a.plannedHours : 0), 0);
 
 export function qualificationScore(staff: StaffData, schedule: TenderScheduleData): number {
   if (staff.status !== "Работает") return 0;
@@ -56,10 +58,14 @@ export function staffLoad(staffId: string, schedules: TenderScheduleData[], rang
   const perDay = new Map<string, number>();
   let plannedHours = 0;
   for (const schedule of schedules) for (const assignment of schedule.assignments.filter((item) => item.staffId === staffId)) {
-    const days = datesBetween(assignment.startDate, assignment.endDate).filter((date) => rangeDays.has(date));
-    const allDays = Math.max(1, datesBetween(assignment.startDate, assignment.endDate).length);
-    const dailyHours = assignment.plannedHours / allDays;
-    for (const date of days) perDay.set(date, (perDay.get(date) || 0) + dailyHours);
+    const allDays = assignmentDays(assignment);
+    if (!allDays.length) continue;
+    const days = allDays.filter(date=>date>=rangeStart && date<=rangeEnd);
+    const dailyHours = assignment.plannedHours / allDays.length;
+    for (const date of days) {
+      rangeDays.add(date);
+      perDay.set(date, (perDay.get(date) || 0) + dailyHours);
+    }
     plannedHours += dailyHours * days.length;
   }
   const conflicts = [...perDay.entries()].filter(([, hours]) => hours > 8.01).map(([date, hours]) => `${date}: ${hours.toFixed(1)} ч.`);
@@ -86,13 +92,14 @@ export function recommendStaff(
 
 export function scheduleRisks(schedule: TenderScheduleData, allSchedules: TenderScheduleData[], now = new Date()): string[] {
   const risks: string[] = [];
-  const days = daysTo(schedule.internalDeadline || schedule.submissionDeadline, now);
+  const days = daysTo(schedule.internalDeadline || schedule.submissionDeadline, now, schedule.timeZone);
   if (days != null && days < 0 && !["Готова", "Подана"].includes(schedule.status)) risks.push("Внутренний срок просрочен");
   else if (days != null && days <= 3 && !["Готова", "Подана"].includes(schedule.status)) risks.push(`До внутреннего срока ${days} дн.`);
   if (!schedule.assignments.some((item) => item.role === "Руководитель заявки" || item.role === "Менеджер")) risks.push("Не назначен менеджер");
-  const planned = schedule.assignments.reduce((sum, item) => sum + item.plannedHours, 0);
+  const planned = allocatedHours(schedule);
   if (planned < schedule.estimatedHours) risks.push(`Не распределено ${Math.max(0, schedule.estimatedHours - planned)} ч.`);
   for (const assignment of schedule.assignments) {
+    if (!assignmentDays(assignment).length) risks.push("В периоде назначения нет рабочих дней. Не распределено " + assignment.plannedHours + " ч.");
     const load = staffLoad(assignment.staffId, allSchedules, assignment.startDate, assignment.endDate);
     if (load.conflicts.length) risks.push(`Перегрузка сотрудника: ${load.conflicts[0]}`);
   }
@@ -100,5 +107,6 @@ export function scheduleRisks(schedule: TenderScheduleData, allSchedules: Tender
 }
 
 export function assignmentHoursPerDay(assignment: TenderAssignment): number {
-  return assignment.plannedHours / Math.max(1, datesBetween(assignment.startDate, assignment.endDate).length);
+  const n = assignmentDays(assignment).length;
+  return n ? assignment.plannedHours / n : 0;
 }

@@ -1081,3 +1081,182 @@ fn checkpoint_no_space_or_disconnected_storage_preserves_originals() {
     drop(ws);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn test98_legacy_workspace_preserves_links_history_and_files_before_and_after_upgrade() {
+    use serde_json::json;
+    let (root, source) = fixture("test98-legacy");
+    // Start from the old two-table layout. No current defaults, drafts or
+    // procurement extension tables are present when the viewer opens it.
+    for module in MODULES {
+        let db = Connection::open(database::database_path(&root, module).unwrap()).unwrap();
+        db.execute_batch(
+            "CREATE TABLE records (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, payload TEXT NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+             CREATE INDEX idx_records_updated ON records(archived, updated_at DESC);
+             CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL,
+                action TEXT NOT NULL, snapshot TEXT, created_at TEXT NOT NULL);
+             CREATE INDEX idx_history_record ON history(record_id, created_at DESC);
+             PRAGMA user_version=1;"
+        ).unwrap();
+    }
+    let contract_id = Uuid::new_v4().to_string();
+    let staff_id = Uuid::new_v4().to_string();
+    let procurement_id = Uuid::new_v4().to_string();
+    let archived_id = Uuid::new_v4().to_string();
+    let add_file = |module: &str, id: &str, name: &str, content: &[u8]| {
+        let relative = format!("attachments/{module}/{id}/{name}");
+        let path = root.join(&relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        json!({"id":name,"name":name,"fileName":name,"relativePath":relative,
+            "sizeBytes":content.len(),"sha256":sha256_file(&path).unwrap(),"mimeType":"text/plain"})
+    };
+    let mut act = add_file(
+        "contract-experience",
+        &contract_id,
+        "act.txt",
+        b"synthetic act",
+    );
+    act["type"] = json!("Акт");
+    let mut certificate = add_file("staff", &staff_id, "cert.txt", b"synthetic certificate");
+    certificate["category"] = json!("certificate");
+    let mut previous = add_file("staff", &staff_id, "previous.txt", b"previous file version");
+    previous["category"] = json!("certificate");
+    let contract = json!({"number":"QA-98","amount":98765.43,"stage":"Выполнен","documents":[act]});
+    let employee = json!({"fullName":"Сотрудник для теста","documents":[certificate]});
+    let old_employee = json!({"fullName":"Сотрудник для теста","documents":[previous]});
+    let purchase = json!({
+        "name":"Проверка связей","revision":2,
+        "experience":[{"id":"exp","sourceModule":"contract-experience","sourceId":contract_id,
+            "capturedAt":"2026-01-02","title":"QA-98","snapshot":contract}],
+        "team":[{"id":"member","sourceModule":"staff","sourceId":staff_id,
+            "capturedAt":"2026-01-02","title":"Сотрудник","snapshot":employee}],
+        "goNoGoDecision":{"confirmed":"Не участвовать","inputRevision":2,"decidedAt":"2026-01-02"},
+        "requirements":[{"id":"req","history":[{"id":"decision","fromStatus":"Требует уточнения",
+            "toStatus":"Не подтверждено","changedAt":"2026-01-02","comment":"Нет подписи"}]}]
+    });
+    let old_purchase =
+        json!({"revision":1,"goNoGoDecision":{"confirmed":"Решение не принято","inputRevision":1}});
+    let archived = json!({"number":"Архив теста","documents":[]});
+    let records = [
+        ("contract-experience", &contract_id, &contract, false),
+        ("contract-experience", &archived_id, &archived, true),
+        ("staff", &staff_id, &employee, false),
+        ("procurement", &procurement_id, &purchase, false),
+    ];
+    let history = [
+        ("staff", &staff_id, "updated", &old_employee),
+        ("procurement", &procurement_id, "updated", &old_purchase),
+        ("contract-experience", &archived_id, "archived", &archived),
+    ];
+    for (module, id, payload, is_archived) in records {
+        let db = Connection::open(database::database_path(&root, module).unwrap()).unwrap();
+        db.execute(
+            "INSERT INTO records(id,title,payload,archived,created_at,updated_at)
+                    VALUES (?1,?2,?3,?4,'2026-01-01','2026-01-02')",
+            params![id, module, payload.to_string(), is_archived],
+        )
+        .unwrap();
+    }
+    for (module, id, action, payload) in history {
+        let db = Connection::open(database::database_path(&root, module).unwrap()).unwrap();
+        db.execute("INSERT INTO history(record_id,action,snapshot,created_at) VALUES (?1,?2,?3,'2026-01-02')",
+            params![id,action,payload.to_string()]).unwrap();
+    }
+
+    let verify_contents = |folder: &Path, version: i64| {
+        for (module, id, payload, is_archived) in records {
+            let db = open_optional_database_read_only(folder, module)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                version
+            );
+            let record = db.query_row("SELECT id,title,payload,archived,created_at,updated_at FROM records WHERE id=?1",
+                [id],parse_record).unwrap();
+            assert_eq!(&record.id, id);
+            assert_eq!(record.archived, is_archived);
+            assert_eq!(&record.payload, payload);
+            if module == "procurement" {
+                for key in ["experience", "team"] {
+                    let link = &record.payload[key][0];
+                    let linked=open_database_read_only(folder,link["sourceModule"].as_str().unwrap()).unwrap()
+                        .query_row("SELECT id,title,payload,archived,created_at,updated_at FROM records WHERE id=?1 AND archived=0",
+                            [link["sourceId"].as_str().unwrap()],parse_record).unwrap();
+                    assert_eq!(linked.payload, link["snapshot"]);
+                }
+            }
+        }
+        for (module, id, action, payload) in history {
+            let db = open_database_read_only(folder, module).unwrap();
+            let saved:String=db.query_row("SELECT snapshot FROM history WHERE record_id=?1 AND action=?2 AND created_at='2026-01-02'",
+                params![id,action],|row|row.get(0)).unwrap();
+            assert_eq!(&serde_json::from_str::<Value>(&saved).unwrap(), payload);
+        }
+        for (attachment, expected) in [
+            (&act, "synthetic act"),
+            (&certificate, "synthetic certificate"),
+            (&previous, "previous file version"),
+        ] {
+            let path = folder.join(attachment["relativePath"].as_str().unwrap());
+            assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+            assert_eq!(attachment["sha256"], sha256_file(&path).unwrap());
+        }
+    };
+    {
+        let viewer = Workspace::for_test(root.clone(), false);
+        assert!(viewer.require_editor().is_err());
+        let before = snapshot(&root);
+        verify_contents(&viewer.root, 1);
+        assert!(create_backup_impl(&viewer, None).is_err());
+        assert_eq!(snapshot(&root), before);
+    }
+    let pre_upgrade = create_backup_impl(&source, None).unwrap();
+    drop(source);
+    for _ in 0..2 {
+        let editor = Workspace::for_test(root.clone(), true);
+        editor.require_editor().unwrap();
+        for module in MODULES {
+            initialize_module(&root, module).unwrap();
+        }
+        verify_contents(&root, database::SCHEMA_VERSION);
+        assert_eq!(
+            fs::read_dir(root.join("backups"))
+                .unwrap()
+                .filter(|entry| entry
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "sqlite3"))
+                .count(),
+            MODULES.len()
+        );
+    }
+    let editor = Workspace::for_test(root.clone(), true);
+    let post_upgrade = create_backup_impl(&editor, None).unwrap();
+    // Recover both the rollback point and current state into distinct, empty
+    // workspaces. In particular, previous.txt exists only in version history.
+    for (archive, version) in [(pre_upgrade, 1), (post_upgrade, database::SCHEMA_VERSION)] {
+        let path = Path::new(&archive.path);
+        let verified = verify_archive(editor.runtime_root(), path).unwrap();
+        assert_eq!(verified.modules.len(), MODULES.len());
+        assert_eq!((verified.attachments, verified.missing_links), (3, 0));
+        assert_eq!(verified.records["contract-experience"], 2);
+        assert_eq!(verified.records["staff"], 1);
+        assert_eq!(verified.records["procurement"], 1);
+        let (target, destination) = fixture("test98-restore");
+        assert!(!target.join("staff/data.sqlite3").exists());
+        restore_backup_impl(&destination, path).unwrap();
+        drop(destination);
+        let viewer = Workspace::for_test(target.clone(), false);
+        verify_contents(&viewer.root, version);
+        drop(viewer);
+        fs::remove_dir_all(target).unwrap();
+    }
+    drop(editor);
+    fs::remove_dir_all(root).unwrap();
+}

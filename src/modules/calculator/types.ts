@@ -40,7 +40,12 @@ export interface Competitor {
   adjustmentPercent: number;
 }
 
-export interface PaymentStage { id: string; name: string; sharePercent: number; delayDays: number; plannedDate: string; }
+export interface PaymentStage {
+  /** Absent on legacy schedules. Do not infer this from label or date. */
+  kind?: "advance" | "payment";
+  chargeInterest?: boolean;
+  chargeCommission?: boolean;
+  id: string; name: string; sharePercent: number; delayDays: number; plannedDate: string; }
 export type ForeignCurrency = "USD" | "EUR" | "CNY";
 
 export interface CalculatorData {
@@ -104,6 +109,7 @@ export interface CostBreakdown {
 export interface ExpenseResult extends Expense, CostBreakdown {
   amount: number;
   explanation: string;
+  baseAmount?: number;
 }
 
 export interface CalculationIssue {
@@ -135,6 +141,7 @@ export interface CalculationResult {
   additionalCosts: number;
   agentCommission: number;
   financingCost: number;
+  financing: import("./financing").FinancingDetails;
   currencyCost: number;
   fullCosts: number;
   totalCost: number;
@@ -352,7 +359,11 @@ export function migrateCalculatorData(value: unknown, strict = false): Calculato
     costGrowthReservePercent: finite(source.costGrowthReservePercent, 0),
     paymentStages: Array.isArray(source.paymentStages) ? source.paymentStages.map((item) => {
       const entry = item && typeof item === "object" ? item as Record<string, unknown> : {};
-      return { id: typeof entry.id === "string" ? entry.id : crypto.randomUUID(), name: typeof entry.name === "string" ? entry.name : "Платёж", sharePercent: finite(entry.sharePercent, 0), delayDays: finite(entry.delayDays, 0), plannedDate: typeof entry.plannedDate === "string" ? entry.plannedDate : "" };
+      return {
+        ...(entry.kind === "advance" || entry.kind === "payment" ? { kind: entry.kind as PaymentStage["kind"] } : {}),
+        ...(typeof entry.chargeInterest === "boolean" ? { chargeInterest: entry.chargeInterest } : {}),
+        ...(typeof entry.chargeCommission === "boolean" ? { chargeCommission: entry.chargeCommission } : {}),
+        id: typeof entry.id === "string" ? entry.id : crypto.randomUUID(), name: typeof entry.name === "string" ? entry.name : "Платёж", sharePercent: finite(entry.sharePercent, 0), delayDays: finite(entry.delayDays, 0), plannedDate: typeof entry.plannedDate === "string" ? entry.plannedDate : "" };
     }) : [],
     currencyComponentEnabled: source.currencyComponentEnabled === true,
     foreignCurrency: enumValue(source.foreignCurrency, ["USD", "EUR", "CNY"] as const, "USD", "валюта", strict),

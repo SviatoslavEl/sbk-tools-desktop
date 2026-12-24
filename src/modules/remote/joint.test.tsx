@@ -23,7 +23,7 @@ function granted() {
 }
 const edit = (s: JointState) => apply(s, { type: "change", patch: { numbers: changed, page: "numbers" }, grant: s.grant });
 
-describe("shared SBK controls", () => {
+describe("shared draft editing", () => {
   it("keeps a visitor read-only before and during the request and after refusal", () => {
     const p = paired();
     expect(edit(p.guest)).toBe(p.guest);
@@ -33,7 +33,8 @@ describe("shared SBK controls", () => {
     expect(apply(host, { type: "approve", seq: 2, grant })).toBe(host);
     const denied = apply(host, { type: "decline", seq: 1 });
     expect(receive(denied, guest)).toBe(denied);
-    expect(receive(guest, denied).notice).toContain("отклонил");
+    expect(denied.notice).toContain("Запрос на правку черновика отклонён");
+    expect(receive(guest, denied).notice).toContain("отклонил запрос на правку черновика");
     expect(canEdit(receive(guest, denied))).toBe(false);
   });
 
@@ -48,6 +49,8 @@ describe("shared SBK controls", () => {
     expect(receive(accepted, { ...updated, grant: "9".repeat(32) }).draft).toEqual(host.draft);
     const revoked = apply(accepted, { type: "revoke" });
     expect(receive(revoked, updated)).toBe(revoked);
+    expect(revoked.notice).toContain("только просматривать черновик");
+    expect(receive(updated, revoked).notice).toContain("отозвал право на правку черновика");
     expect(canEdit(receive(updated, revoked))).toBe(false);
     const again = apply(receive(updated, revoked), { type: "request" });
     const next = apply(receive(revoked, again), { type: "approve", seq: 2, grant: "f".repeat(32) });
@@ -64,9 +67,11 @@ describe("shared SBK controls", () => {
     expect(canEdit(returning)).toBe(false);
     const restored = receive(host, returning);
     expect(canEdit(restored)).toBe(true);
+    expect(restored.notice).toContain("завершил правку черновика");
     expect(restored.draft).toEqual(local.draft);
     const observer = receive(returning, restored);
     expect(observer.draft).toEqual(local.draft);
+    expect(observer.notice).toContain("Правка черновика завершена");
     expect(observer.mode).toBe("owner");
     expect(JSON.parse(jointPacket(observer)).draft).toBeNull();
   });
@@ -75,7 +80,8 @@ describe("shared SBK controls", () => {
     const { guest, host } = request();
     const cancelled = apply(guest, { type: "cancel" });
     const ready = receive(host, cancelled);
-    expect(ready.notice).toContain("отменил запрос");
+    expect(cancelled.notice).toContain("Запрос на правку черновика отменён");
+    expect(ready.notice).toContain("отменил запрос на правку черновика");
     const again = apply(cancelled, { type: "request" });
     const next = receive(ready, again);
     expect(next.mode).toBe("ask");
@@ -99,20 +105,36 @@ describe("shared SBK controls", () => {
     expect(canEdit(apply(guest, { type: "receive", raw: "" }))).toBe(false);
   });
 
-  it("shows a separate allow/deny prompt only to the host and a persistent take-back button", () => {
+  it("scopes the permission prompt, actions and editor status to the shared draft", () => {
     const act = vi.fn();
     const ui = (s: JointState) => renderToStaticMarkup(<>
       <JointActions state={s} act={act}/><JointConsent state={s} act={act} peer="Участник" />
       <JointTools current={s.draft.page} choose={() => {}} editable={canEdit(s)} />
     </>);
-    expect(ui(paired().guest)).toContain("Запросить управление");
-    expect(ui(request().host)).toContain("Разрешить управление");
-    expect(ui(request().host)).toContain("Отказать");
-    expect(ui(request().guest)).not.toContain("Разрешить управление");
-    expect(ui(granted().host)).toContain("Забрать управление");
-    expect(ui(granted().guest)).toContain("Вернуть управление");
-    expect(ui(granted().host).match(/disabled=""/g)).toHaveLength(3);
-    expect(ui(granted().guest)).not.toContain('disabled=""');
+    const viewer = ui(paired().guest);
+    expect(viewer).toContain("Запросить правку черновика");
+    expect(viewer).toContain("Черновик редактирует ведущий");
+    const prompt = ui(request().host);
+    expect(prompt).toContain('aria-label="Запрос на правку черновика"');
+    expect(prompt).toContain("редактировать расчёт, заметки и задачи");
+    expect(prompt).toContain("не включает показ экрана или управление компьютером");
+    expect(prompt).toContain("Разрешить правку");
+    expect(prompt).toContain("Отказать");
+    const pending = ui(request().guest);
+    expect(pending).not.toContain("Разрешить правку");
+    expect(pending).toContain("Отменить запрос на правку");
+    expect(pending).toContain("Ждём разрешения на правку черновика");
+    const { host, guest } = granted();
+    const owner = ui(host), editor = ui(guest);
+    expect(owner).toContain("Отозвать право на правку");
+    expect(owner).toContain("Черновик редактирует собеседник");
+    expect(owner.match(/disabled=""/g)).toHaveLength(3);
+    expect(editor).toContain("Завершить правку");
+    expect(editor).toContain("Черновик редактируете вы");
+    expect(editor).toContain("Правка черновика не даёт доступа к рабочему столу");
+    expect(editor).not.toContain('disabled=""');
+    expect(ui(apply(guest, { type: "return" }))).toContain("Завершаем правку черновика");
+    expect(ui(apply(guest, { type: "receive", raw: "" }))).toContain("Общий черновик недоступен");
     expect(act).not.toHaveBeenCalled();
   });
 

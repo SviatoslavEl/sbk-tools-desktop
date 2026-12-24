@@ -8,7 +8,8 @@ const job = { ...emptyOrganizationalAssignment(), legalEntity: "Тест А", po
 const rules = { legalEntity: job.legalEntity, date: "2026-03-01", combine: false, requiresFile: true };
 const employee = (id: string, ...credentials: string[]) => ({ id, payload: { ...emptyStaff(),
   fullName: "Синтетический специалист " + id, organizationalAssignments: [job], disclosureAllowed: true,
-  documents: credentials.map(name => ({...emptyStaffDocument(), name, sha256: "a".repeat(64), issuedDate: "2025-01-02",
+  availableFrom:"2025-01-01",availableTo:"2026-03-31",
+  documents: credentials.map(name => ({...emptyStaffDocument(), name, issuer:name==="CISSP"?"(ISC)²":"OffSec", sha256: "a".repeat(64), issuedDate: "2025-01-02",
     expiresDate:"2026-03-31", verificationSource:"Локальный пример", verifiedOn:"2026-01-01",
     relativePath: "attachments/staff/" + id + "/file.pdf"})),
 } });
@@ -50,7 +51,7 @@ describe("Роли и документы", () => {
     const counts=Object.fromEntries(uniqueCounts(rows).map(s=>[s.group,s.count]));
     expect(rows).toHaveLength(3);
     expect(counts).toMatchObject({all:2,valid:2,staff:2,ready:2,file:2,30:2,60:2,90:2});
-    const messages=staffWarnings({...people[1].payload,experienceNotes:"Более 10 лет в ИБ"}).join(" ");
+    const messages=staffWarnings({...people[1].payload,availableFrom:"",availableTo:"",experienceNotes:"Более 10 лет в ИБ"}).join(" ");
     expect(messages).toContain("Конфликт");
     expect(messages).toContain("Доступность нужно уточнить");
     expect(messages).toContain("Ставку нужно уточнить");

@@ -1,7 +1,7 @@
 /** Lexicon changes invalidate the in-memory index. Rules never merge company ids. */
-export const searchDictionaryVersion = 1;
+export const searchDictionaryVersion = 2;
 export const exactAliases = [
-  ["пентест", /пен[\s-]*тест(?:ировани[еяюи]|ами|ов|ам|ах|ом|а|у|е|ы)?|тестировани[еяюи]м?\s+на\s+проникновени[еяюи]|pen[\s-]*test(?:ing|s)?|penetration[\s-]+test(?:ing|s)?/u],
+  ["пентест", /пен[\s-]*тест(?:ировани[еяюи]|ами|ов|ам|ах|ом|а|у|е|ы)?|тестировани[еяюи]м?(?:\s+уязвимост[а-я]*(?:\s+[а-яa-z-]+){0,4}?)?\s+на\s+проникновени[еяюи]|pen[\s-]*test(?:ing|s)?|penetration[\s-]+test(?:ing|s)?/u],
   ["иб", /информационн(?:ая|ой|ую|ою)\s+безопасност(?:ь|и|ью)/u],
   ["ии", /искусственн(?:ый|ого|ым|ому|ом)\s+интеллект(?:а|ом|у|е)?/u],
   ["va", /анализ(?:а|ом|у)?\s+уязвимост(?:ей|и)|vulnerability\s+assessment/u],
@@ -20,14 +20,16 @@ export const normalizeTerms=(value:string)=>String(value??"").replace(/№/gu," 
 function expand(text:string) {
   let expanded=normalizeTerms(text);
   for (const {re,word} of aliases) expanded=expanded.replace(re,word);
-  return expanded;
+  // Keep the negation within a single clause. An independent positive mention still counts.
+  return expanded.replace(/(?:^|(?<=[^\p{L}\d]))(?:без|кроме|исключая|не\s+включая|не\s+проводится|не\s+требуется)\s+(?:проведения\s+)?пентест(?![\p{L}\d])|(?<![\p{L}\d])пентест\s+(?:не\s+(?:проводится|предусмотрен|требуется|входит|включен)|исключен)/gu," ");
 }
-const part = /57580(?:\.\d+)?(?:[-:]\d{4})?|\d{4}-\d{2}-\d{2}|[\p{L}\d]+(?:[./][\p{L}\d]+)*/gu;
+const part = /\d{4,6}\.\d+(?:[-:]\d{4})?|57580(?:[-:]\d{4})?|\d{4}-\d{2}-\d{2}|[\p{L}\d]+(?:[./][\p{L}\d]+)*/gu;
 const words=(s:string)=>s.match(part)??[];
 const base=(s:string)=>s.length>=5 && /^[а-я]+$/.test(s)?s.replace(/(?:иями|ами|ями|ыми|ими|его|ого|ому|ему|ую|ый|ий|ая|ое|ие|ые|ом|ой|ых|их|ов|ам|ям|ах|ях|ем|ий|ей|а|я|у|ю|ы|и|е|ь)$/u,""):s;
 function agrees(query:string,value:string){
   if (query===value) return true;
-  if (query.startsWith("57580")) return query==="57580"?value.startsWith("57580."):query.includes(".") && value.startsWith(query+"-");
+  if (/^\d{4,6}\.\d+$/.test(query)) return value.startsWith(query+"-") || value.startsWith(query+":");
+  if (query==="57580") return value.startsWith("57580.");
   if (query==="сбер") return /^(сбербанк[аеу]?|сбербанком|сбера|сберу|сбером)$/u.test(value);
   if (acronyms.has(query)||query.length<3||/[./-]/.test(query)) return false;
   if (/^\d+$/.test(query)) return query.length>=6 && /^\d+$/.test(value) && value.startsWith(query);
@@ -46,7 +48,7 @@ export function compileTerms(query:string, options:{procurement?:boolean}={}) {
   const requested=prepareTerms(query);
   const tokens=[...new Set(requested.tokens.filter(t=>!(options.procurement && (stop.test(t)||generic.test(t)||t.length<2))))];
   const noTerms=!tokens.length && (!query.trim()||!!options.procurement);
-  const ids = normalizeTerms(query).match(/(?<![\p{L}\d])(?:[a-zа-я]{1,6}\s*[-/]\s*)?\d+(?:\s*[-/]\s*[a-zа-я\d]+)+(?![\p{L}\d])/gu)?.map(n=>n.replace(/\s+/g,""));
+  const ids = normalizeTerms(query).replace(/(?<!\d)\d{4,6}\.\d+(?:[-:]\d{4})?(?!\d)/gu," ").match(/(?<![\p{L}\d])(?:[a-zа-я]{1,6}\s*[-/]\s*)?\d+(?:\s*[-/]\s*[a-zа-я\d]+)+(?![\p{L}\d])/gu)?.map(n=>n.replace(/\s+/g,""));
   return (target: Prepared):TermMatch=>{
     if (noTerms) return {kind:"exact", matched:[],reason:"По фильтрам"};
     const matched=tokens.filter(t=>target.tokens.some(v=>agrees(t==="pt"?"пентест":t,v)));

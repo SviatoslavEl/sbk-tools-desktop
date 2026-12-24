@@ -10,7 +10,7 @@ import {
 } from "./qualityReview";
 import { inspectQuality, storeQualityDecision, todayLocal, type QualityReport } from "./qualityService";
 
-export type OpenQualityRecord = (tool: QualityTool, id?: string) => void;
+export type OpenQualityRecord = (tool: QualityTool, id?: string, field?: "deadline") => void;
 interface Props {
   workspace: WorkspaceInfo;
   connected: boolean;
@@ -386,7 +386,7 @@ export function Quality({ workspace, connected, onOpen }: Props) {
                           type="button"
                           className="secondary small"
                           disabled={!!progress}
-                          onClick={() => onOpen(item.tool, item.recordId)}
+                          onClick={() => item.tool==="procurement"&&item.field==="Срок подачи" ? onOpen(item.tool,item.recordId,"deadline"):onOpen(item.tool, item.recordId)}
                         >
                           Открыть карточку
                         </button>

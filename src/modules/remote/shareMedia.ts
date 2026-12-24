@@ -59,12 +59,16 @@ export async function showScreen(signal: AbortSignal, emit: (jpeg: string) => vo
   });
   const track = stream.getVideoTracks()[0];
   const video = document.createElement("video");
+  const lifecycle = new AbortController();
+  const listeners = { signal: lifecycle.signal };
   let timer: number | undefined;
   let startup: number | undefined;
+  let started = false;
   let closed = false;
   function release() {
     if (closed) return;
     closed = true;
+    lifecycle.abort();
     window.clearInterval(timer);
     window.clearTimeout(startup);
     stream.getTracks().forEach(item => item.stop());
@@ -76,15 +80,19 @@ export async function showScreen(signal: AbortSignal, emit: (jpeg: string) => vo
     end(reason);
   }
   if (signal.aborted) return release();
-  signal.addEventListener("abort", release, { once: true });
+  signal.addEventListener("abort", release, listeners);
   const stopped = () => finish("Показ экрана завершён.");
   const failed = () => finish("Не удалось показать экран. Выберите изображение PNG или JPEG.");
+  const unavailable = () => document.hidden || !track || track.readyState !== "live" || stream.active === false;
+  // Some webviews start muted. Once the first frame is shown, a mute ends the share.
+  const muted = () => { if (started) stopped(); };
   try {
-    if (document.hidden || !track || track.readyState !== "live" || track.muted || stream.getTracks().length !== 1) return stopped();
-    track.addEventListener("ended", stopped, { signal });
-    track.addEventListener("mute", stopped, { signal });
-    stream.addEventListener("inactive", stopped, { signal });
-    video.addEventListener("error", failed, { signal });
+    if (unavailable() || stream.getTracks().length !== 1) return stopped();
+    document.addEventListener("visibilitychange", () => { if (document.hidden) stopped(); }, listeners);
+    track.addEventListener("ended", stopped, listeners);
+    track.addEventListener("mute", muted, listeners);
+    stream.addEventListener("inactive", stopped, listeners);
+    video.addEventListener("error", failed, listeners);
     video.muted = true;
     video.playsInline = true;
     video.srcObject = stream;
@@ -94,10 +102,14 @@ export async function showScreen(signal: AbortSignal, emit: (jpeg: string) => vo
     if (closed) return;
     const update = () => {
       if (closed) return;
-      if (track.readyState !== "live" || track.muted || document.hidden) return stopped();
-      if (video.readyState < 2) return;
-      window.clearTimeout(startup);
-      startup = undefined;
+      if (unavailable()) return stopped();
+      if (track.muted) return muted();
+      if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      if (!started) {
+        started = true;
+        window.clearTimeout(startup);
+        startup = undefined;
+      }
       try {
         emit(compress(video, video.videoWidth, video.videoHeight));
       } catch {

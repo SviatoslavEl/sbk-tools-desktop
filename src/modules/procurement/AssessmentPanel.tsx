@@ -1,3 +1,6 @@
+import { StaffProofFields } from "./StaffProofFields";
+import type { LiveStaff } from "./staffProof";
+import { ExperienceRuleFields } from "./ExperienceRuleFields";
 import { useEffect, useState } from "react";
 import { eligibleLicense } from "../contracts/evidence";
 import { readContractWorkspace } from "../../lib/storage";
@@ -16,6 +19,7 @@ import type { ProcurementData, ProcurementRequirement } from "./types";
 import type { ProcurementSection } from "./workflow";
 
 type Props = {
+  liveStaff?:LiveStaff, liveContracts?:import("./assessment").LiveContracts;
   item: ProcurementData;
   navigate: (tab: ProcurementSection) => void;
 };
@@ -75,8 +79,8 @@ export function Applicant({
   );
 }
 
-export function DecisionSummary({ item, navigate }: Props) {
-  const a = assessment(item);
+export function DecisionSummary({ item, navigate, liveStaff, liveContracts }: Props) {
+  const a = assessment(item,liveStaff,liveContracts);
   const known = item.goNoGoCriteria.some((c) => c.status !== "Не оценено");
   const scenario =
     item.participationScenarios.find((s) => s.selected) ??
@@ -139,9 +143,10 @@ export function DecisionSummary({ item, navigate }: Props) {
               : "Оценка не заполнена"}
         </b>
       </button>
+      {a.pending.filter(x=>x.row.evidenceKind==="Сотрудник").map(x=><span className="notice warning" key={x.row.id}>{x.row.text} · {x.reason}</span>)}
       {a.blockers.map((x) => (
         <span className="notice error" key={x.row.id}>
-          {x.row.text} · {x.row.statusBasis || x.reason}
+          {x.row.text} · {x.reason} {x.row.statusBasis}
         </span>
       ))}
     </div>
@@ -149,6 +154,7 @@ export function DecisionSummary({ item, navigate }: Props) {
 }
 
 export function RuleEditor({
+  liveStaff, liveContracts,
   item,
   row,
   change,
@@ -156,10 +162,11 @@ export function RuleEditor({
 }: {
   item: ProcurementData;
   row: ProcurementRequirement;
+  liveStaff?:LiveStaff, liveContracts?:import("./assessment").LiveContracts;
   change: (patch: Partial<ProcurementRequirement>) => void;
   select?: (q: string) => void;
 }) {
-  const x = criterion(item, row),
+  const x = criterion(item, row, liveStaff,liveContracts),
     r = row.rule ?? defaultRule();
   const [licenseMessage, notify] = useState("");
   const [checking, verify] = useState(false);
@@ -334,7 +341,7 @@ export function RuleEditor({
               <select
                 value={r.method}
                 onChange={(e) =>
-                  patch({ method: e.target.value as Rule["method"] })
+                  patch({ method: e.target.value as Rule["method"], ...(e.target.value==="scale" ? {scaleMode:r.scaleMode??"threshold"} : {}) })
                 }
               >
                 <option value="unknown">Нужно уточнить</option>
@@ -351,6 +358,14 @@ export function RuleEditor({
                 onChange={(e) => patch({ unit: e.target.value })}
               />
             </label>
+            {r.method==="scale" && <label>Условие начисления
+              <select value={r.scaleMode??(r.threshold==null&&!r.strict?"standalone":"")} onChange={e=>patch({scaleMode:e.target.value as Rule["scaleMode"]})}>
+                <option value="" disabled>Уточните методику</option>
+                <option value="threshold">Сначала обязательный порог</option>
+                <option value="standalone">Только шкала, без порога суммы</option>
+              </select>
+              <small>{x.scaleExplanation}</small>
+            </label>}
             {r.method === "scale" && (
               <label>
                 Шкала (порог:балл)
@@ -365,7 +380,7 @@ export function RuleEditor({
               <>
                 {number("requiredCount", "Минимум единиц")}
                 {number("perUnit", "Минимум по каждой единице")}
-                {number("threshold", "Порог суммы")}
+                {(r.method!=="scale"||r.scaleMode==="threshold") && <>{number("threshold", "Порог суммы")}
                 <label className="checkbox-row">
                   <input
                     type="checkbox"
@@ -373,10 +388,10 @@ export function RuleEditor({
                     onChange={(e) => patch({ strict: e.target.checked })}
                   />
                   Строго больше
-                </label>
+                </label></>}
               </>
             )}
-            <label className="wide">
+            {row.evidenceKind!=="Опыт" && <label className="wide">
               {r.method === "manual"
                 ? "Баллы по обоснованию"
                 : "Значения по единицам через точку с запятой"}
@@ -384,7 +399,7 @@ export function RuleEditor({
                 value={r.facts ?? ""}
                 onChange={(e) => patch({ facts: e.target.value })}
               />
-            </label>
+            </label>}
             {r.method !== "manual" && (
               <>
                 <label>
@@ -404,7 +419,7 @@ export function RuleEditor({
                   />
                 </label>
                 {(r.periodFrom || r.periodTo) && (
-                  <label className="wide">
+                  <label className="wide" hidden={row.evidenceKind==="Опыт"}>
                     Даты по единицам в том же порядке (ГГГГ-ММ-ДД через точку с
                     запятой)
                     <input
@@ -420,6 +435,7 @@ export function RuleEditor({
             {number("possible", "Дополнительно при выполнении условий")}
           </>
         )}
+        {row.evidenceKind==="Опыт" && <ExperienceRuleFields rule={r} patch={patch} />}
         {row.evidenceKind === "Лицензия" && r.who === "applicant" && (
           <>
             <label>
@@ -477,7 +493,10 @@ export function RuleEditor({
           </label>
         )}
       </div>
-      {[...item.experience, ...item.team, ...item.calculations].map((link) => (
+      {x.experience && <p>По актам до порогов · {x.experience.result.beforeThreshold?.toLocaleString("ru-RU")??"уточните"} ₽.
+        К зачёту · {x.eligible} ед., {x.sum.toLocaleString("ru-RU")} ₽.
+        {[...x.experience.result.reasons].map(([id,reasons])=><small key={id}>{item.experience.find(l=>l.sourceId===id)?.title} · {reasons.join(" ")}</small>)}</p>}
+      {row.evidenceKind==="Сотрудник" ? <StaffProofFields item={item} row={row} patch={patch}/> : (row.evidenceKind==="Опыт"?item.experience:[...item.experience, ...item.team, ...item.calculations]).map((link) => (
         <label key={link.id} className="checkbox-row">
           <input
             type="checkbox"
@@ -517,7 +536,7 @@ export function RuleEditor({
     </details>
   );
 }
-export function Scenarios({ item }: { item: ProcurementData }) {
+export function Scenarios({ item, liveStaff, liveContracts }: { item: ProcurementData; liveStaff?:LiveStaff, liveContracts?:import("./assessment").LiveContracts }) {
   return (
     <details className="bid-rule">
       <summary>Срок привлечения команды и препятствия</summary>
@@ -535,7 +554,7 @@ export function Scenarios({ item }: { item: ProcurementData }) {
                 ][i]
               }
             </strong>
-            {routeBarriers(item, v).map((b, j) => (
+            {routeBarriers(item, v, liveStaff,liveContracts).map((b, j) => (
               <p key={j}>
                 {b.text} · {b.action}
               </p>

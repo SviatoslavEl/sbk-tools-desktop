@@ -13,7 +13,7 @@ function explain(error: unknown) {
 function sameView(a: SessionView | null, b: SessionView) {
   return a?.phase === b.phase && a.peer === b.peer && a.code === b.code &&
     a.remote?.share === b.remote?.share && a.remote?.file === b.remote?.file && a.remote?.text === b.remote?.text &&
-    a.remote?.joint === b.remote?.joint;
+    a.remote?.joint === b.remote?.joint && a.remote?.screen === b.remote?.screen;
 }
 
 export function useRemote() {
@@ -154,7 +154,8 @@ export function useRemote() {
   const file = useCallback((v: string) => publish("file", v), [publish]);
   const share = useCallback((v: string) => publish("share", v), [publish]);
   const text = useCallback((v: string) => publish("text", v), [publish]);
+  const screen = useCallback((v: string) => publish("screen", v), [publish]);
   const joint = useCallback((v: string) => publish("joint", v), [publish]);
 
-  return { view, busy, paused, notice, stop, begin, accept, file, share, text, transfer, joint };
+  return { view, busy, paused, notice, stop, begin, accept, file, share, text, transfer, joint, screen };
 }

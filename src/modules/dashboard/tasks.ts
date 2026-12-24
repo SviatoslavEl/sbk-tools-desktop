@@ -14,16 +14,16 @@ export const taskPeriods: Array<[TaskPeriod, string]> = [["overdue", "Проср
 
 export function buildTaskQueue(procurements: StoredRecord<ProcurementData>[], contracts: StoredRecord<ContractData>[], staff: StoredRecord<StaffData>[], now = new Date()): DashboardTask[] {
   const tasks: DashboardTask[] = [];
-  const add = (task: Omit<DashboardTask, "days" | "period">) => {
-    const days = calendarDaysUntil(task.date, now);
+  const add = (task: Omit<DashboardTask, "days" | "period">, zone?:string) => {
+    const days = calendarDaysUntil(task.date, now, zone);
     if (days == null || days > 7) return;
     tasks.push({ ...task, days, period: days < 0 ? "overdue" : days === 0 ? "today" : "week" });
   };
   for (const record of procurements.filter((entry) => !entry.archived && submissionPending(entry.payload))) {
     const item = record.payload;
-    add({ id: `submission:${record.id}`, tool: "procurement", recordId: record.id, title: item.name, action: "Проверить подачу заявки", date: item.submissionDeadline, responsible: item.responsible });
-    for (const entry of item.checklist.filter((row) => !row.done)) add({ id: `checklist:${record.id}:${entry.id}`, tool: "procurement", recordId: record.id, title: item.name, action: entry.text || "Выполнить пункт чек-листа", date: entry.dueDate, responsible: entry.responsible || item.responsible });
-    for (const entry of item.requirements.filter((row) => !["Подтверждено", "Неприменимо"].includes(row.status))) add({ id: `requirement:${record.id}:${entry.id}`, tool: "procurement", recordId: record.id, title: item.name, action: entry.text || "Подтвердить требование", date: entry.internalDeadline, responsible: entry.responsible || item.responsible });
+    add({ id: `submission:${record.id}`, tool: "procurement", recordId: record.id, title: item.name, action: "Проверить подачу заявки", date: item.submissionDeadline, responsible: item.responsible }, item.timeZone);
+    for (const entry of item.checklist.filter((row) => !row.done)) add({ id: `checklist:${record.id}:${entry.id}`, tool: "procurement", recordId: record.id, title: item.name, action: entry.text || "Выполнить пункт чек-листа", date: entry.dueDate, responsible: entry.responsible || item.responsible }, item.timeZone);
+    for (const entry of item.requirements.filter((row) => !["Подтверждено", "Неприменимо"].includes(row.status))) add({ id: `requirement:${record.id}:${entry.id}`, tool: "procurement", recordId: record.id, title: item.name, action: entry.text || "Подтвердить требование", date: entry.internalDeadline, responsible: entry.responsible || item.responsible }, item.timeZone);
   }
   for (const record of contracts.filter((entry) => !entry.archived)) {
     const item = record.payload;

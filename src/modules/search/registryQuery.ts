@@ -59,7 +59,7 @@ export function parseRegistryRequest(message: string): RegistryRequest | undefin
     tool = "counterparties";
     field = "inn";
     rest = rest.replace(/^инн/iu, "").replace(/\s+/gu, "");
-  } else if (tool === "contracts" && /^(?:[№#]|номер(?:у|ом)?(?:\s|:|$)|\d|[а-яa-z]{1,10}[-/]\d)/iu.test(rest)) {
+  } else if (tool === "contracts" && /^(?:[№#]|номер(?:у|ом)?(?:\s|:|$)|\d|[а-яa-z]{1,10}[-/]\d)/iu.test(rest) && !/^\d{4,6}\.\d+/u.test(rest)) {
     field = "contract-number";
     rest = rest.replace(/^номер(?:у|ом)?/iu, "");
   } else if (tool === "all" && !local) return;

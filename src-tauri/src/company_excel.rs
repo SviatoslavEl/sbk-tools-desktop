@@ -123,4 +123,53 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"previous");
         fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn test98_company_contact_rows_reopen_with_their_own_values_and_blanks() {
+        // Shared with test98-company-file.test.ts. That test calls companySpreadsheet
+        // and checks the exact payload handed to the native writer by exportCompanyFile.
+        let exports: serde_json::Value = serde_json::from_str(include_str!(
+            "../../src/modules/contracts/test98-company-rows.json"
+        ))
+        .unwrap();
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        for (mode, count) in [("contacts", 7), ("viewer", 4), ("companies", 2)] {
+            let path = dir.join(format!("{mode}.xlsx"));
+            let data: SpreadsheetData = serde_json::from_value(exports[mode].clone()).unwrap();
+            let rows = data.rows.clone();
+            write_xlsx(path.to_string_lossy().to_string(), data).unwrap();
+            let mut book = open_workbook_auto(&path).unwrap();
+            assert_eq!(book.sheet_names(), ["Контрагенты"]);
+            let sheet = book.worksheet_range("Контрагенты").unwrap();
+            assert_eq!(sheet.height(), count + 1);
+            assert_eq!(sheet.width(), if mode == "contacts" { 5 } else { 2 });
+            assert!(book.worksheet_formula("Контрагенты").unwrap().is_empty());
+            for (r, row) in rows.iter().enumerate() {
+                for (c, text) in row.iter().enumerate() {
+                    let expected = if text.is_empty() {
+                        Data::Empty
+                    } else {
+                        Data::String(text.clone())
+                    };
+                    assert_eq!(sheet[(r, c)], expected, "{mode}, row {r}, column {c}");
+                }
+            }
+            // Check the physical coordinates too, independent of the TS fixture.
+            if mode == "contacts" {
+                assert_eq!(sheet[(1, 3)], Data::Empty);
+                assert_eq!(sheet[(1, 4)], Data::String("a@example.test".into()));
+                assert_eq!(sheet[(2, 3)], Data::String("+001".into()));
+                assert_eq!(sheet[(2, 4)], Data::Empty);
+                assert_eq!(sheet[(3, 3)], Data::String("000002".into()));
+                assert_eq!(sheet[(4, 3)], Data::Empty);
+                assert_eq!(sheet[(4, 4)], Data::Empty);
+                assert_eq!(sheet[(5, 4)], Data::String("d@example.test".into()));
+                for r in [6, 7] {
+                    assert!((2..=4).all(|c| sheet[(r, c)] == Data::Empty));
+                }
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

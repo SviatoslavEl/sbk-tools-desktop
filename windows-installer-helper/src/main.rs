@@ -49,6 +49,7 @@ fn unpack(archive_path: &Path, destination: &Path) -> Result<(), String> {
     let entries = archive
         .entries()
         .map_err(|error| format!("Не удалось прочитать пакет установки: {error}"))?;
+    let mut component_paths = std::collections::BTreeSet::new();
     for entry in entries {
         let mut entry = entry.map_err(|error| error.to_string())?;
         let kind = entry.header().entry_type();
@@ -63,11 +64,23 @@ fn unpack(archive_path: &Path, destination: &Path) -> Result<(), String> {
             Component::Normal(name) => Some(name),
             _ => None,
         });
-        if !root.is_some_and(|name| {
-            name == assistant::DIRECTORY
-                || transaction::PAYLOAD_ROOTS
-                    .iter()
-                    .any(|allowed| name == *allowed)
+        if let Some(component) = assistant::COMPONENTS
+            .iter()
+            .find(|c| root.is_some_and(|name| name == c.directory))
+        {
+            let item = path.strip_prefix(".").unwrap_or(path.as_ref());
+            if !component.allows_entry(item, kind.is_dir(), entry.size())
+                || !component_paths.insert(item.to_owned())
+            {
+                return Err(format!(
+                    "В пакете найден неизвестный, повреждённый или повторный элемент {}.",
+                    item.display()
+                ));
+            }
+        } else if !root.is_some_and(|name| {
+            transaction::PAYLOAD_ROOTS
+                .iter()
+                .any(|allowed| name == *allowed)
         }) {
             return Err(format!(
                 "Пакет содержит файл вне разрешённых компонентов программы: {}. База ProductData и пользовательские файлы не заменяются.",
@@ -141,17 +154,15 @@ fn run() -> Result<(), String> {
             .ok_or_else(|| "Не указан каталог установки".to_string())?,
     );
     let _diagnostic_path = arguments.next();
-    let mode = arguments.next();
-    let with_assistant = mode.as_deref() == Some(std::ffi::OsStr::new("--with-assistant"));
-    if (mode.is_some() && !with_assistant) || arguments.next().is_some() {
-        return Err("Переданы лишние параметры установки".to_string());
-    }
+    let bundle = assistant::Bundle::from_flags(arguments)?;
     if archive_or_mode == Path::new("--check") {
         transaction::preflight(&destination)
     } else if archive_or_mode == Path::new("--check-assistant") {
-        assistant::check_uninstall(&destination)
+        assistant::MESH.check_uninstall(&destination)
+    } else if archive_or_mode == Path::new("--check-enotdesk") {
+        assistant::ENOTDESK.check_uninstall(&destination)
     } else {
-        transaction::install(&archive_or_mode, &destination, with_assistant)
+        transaction::install(&archive_or_mode, &destination, bundle)
     }
 }
 
@@ -239,6 +250,46 @@ mod tests {
         fs::create_dir_all(root.join(PRODUCT_DATA)).unwrap();
         fs::write(root.join(PRODUCT_DATA).join("keep.txt"), b"keep").unwrap();
         assert!(verify_existing_install(&root).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn payload_rejects_extra_and_duplicate_enotdesk_entries_before_overwrite() {
+        let root = std::env::temp_dir().join(format!("sbk-payload-test-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let archive = root.join("payload.tar.zst");
+        let size = crate::assistant::ENOTDESK.license_size();
+        for path in [
+            "EnotDesk/LICENSE",
+            "EnotDesk/nested/LICENSE",
+            "EnotDesk/extra.txt",
+        ] {
+            let encoder =
+                zstd::stream::Encoder::new(fs::File::create(&archive).unwrap(), 1).unwrap();
+            let mut tar = tar::Builder::new(encoder);
+            for (file, byte) in [("EnotDesk/LICENSE", b'a'), (path, b'b')] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(size);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, file, &vec![byte; size as usize][..])
+                    .unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+            let staging = root.join("stage");
+            fs::create_dir(&staging).unwrap();
+            assert!(
+                unpack(&archive, &staging)
+                    .unwrap_err()
+                    .contains("элемент EnotDesk")
+            );
+            assert_eq!(
+                fs::read(staging.join("EnotDesk/LICENSE")).unwrap(),
+                vec![b'a'; size as usize]
+            );
+            assert_eq!(fs::read_dir(staging.join("EnotDesk")).unwrap().count(), 1);
+            fs::remove_dir_all(staging).unwrap();
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

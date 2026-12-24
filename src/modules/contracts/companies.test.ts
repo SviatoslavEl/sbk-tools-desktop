@@ -97,12 +97,15 @@ describe("справочник компаний", () => {
     expect(validateCompany(first, [first, duplicate])).toEqual(expect.arrayContaining(["Компания с таким названием уже есть в справочнике.", "Компания не может быть связана сама с собой."]));
   });
 
-  it("нормализует пунктуацию и объединяет карточки по ИНН", () => {
+  it("нормализует пунктуацию и объединяет старые карточки по ИНН только по явной команде", () => {
     expect(normalizeCompanyName("  ООО «Ёлка—Тест», г. Москва ")).toBe("ооо елка тест г москва");
     expect(normalizeCompanyName(undefined)).toBe("");
     const first = { ...emptyCompany("2026-01-01", "1"), name: "ООО Альфа", inn: "77 01-23" };
     const second = { ...emptyCompany("2026-01-01", "2"), name: "Альфа Групп", inn: "770123", contact: "Контакт" };
-    const normalized = normalizeCompanyDirectory({ schemaVersion: 1, companies: [first, second] });
+    const old = { schemaVersion: 1 as const, companies: [first, second] };
+    expect(normalizeCompanyDirectory(old).companies.map(c=>c.id)).toEqual(["1","2"]);
+    expect(mergeCompaniesFromContracts(old, []).directory.companies.map(c=>c.id)).toEqual(["1","2"]);
+    const normalized = normalizeCompanyDirectory(old,"merge-legacy-by-inn");
     expect(normalized.companies).toHaveLength(1);
     expect(normalized.companies[0]).toMatchObject({ inn: "770123", contact: "Контакт" });
     expect(mergeCompaniesFromContracts({ schemaVersion: 1, companies: [first, second] }, [], () => "unused").changed).toBe(true);

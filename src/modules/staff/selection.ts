@@ -26,11 +26,15 @@ export interface StaffSelectionCriteria {
 }
 export interface StaffMatch { eligible:boolean; score: number; reasons: string[]; assignmentId?: string; warnings?: string[]; certificate?: StaffDocument }
 
-export function matchesStaffAssignmentFilters(item: StaffData, filters: { legalEntity: string; department: string; basis: string; status: string }): boolean {
-  return staffAssignments(item).some((entry) => (!filters.legalEntity || entry.legalEntity === filters.legalEntity)
+export type AssignmentFilters = { legalEntity: string; department: string; basis: string; status: string };
+export function filteredAssignments(item: StaffData, filters: AssignmentFilters) {
+  return staffAssignments(item).filter((entry) => (!filters.legalEntity || entry.legalEntity === filters.legalEntity)
     && (!filters.department || entry.department === filters.department)
     && (!filters.basis || entry.engagementType === filters.basis)
     && (!filters.status || entry.status === filters.status));
+}
+export function matchesStaffAssignmentFilters(item: StaffData, filters: AssignmentFilters): boolean {
+  return filteredAssignments(item,filters).length>0;
 }
 export function calendarDate(value?:string):value is string {
   return Boolean(value && /^\d{4}-\d{2}-\d{2}$/u.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value);
@@ -45,7 +49,7 @@ export function staffDocumentsValid(item: StaffData, today = new Date().toLocale
 export function isProfessionalCertificate(document: StaffDocument) {
   if(document.category!=="certificate" || (document.evidenceKind && document.evidenceKind!=="professional"))return false;
   const text=normalizeTerms([document.type,document.name].join(" "));
-  return !!text && !/(?:^|[^\p{L}])(?:курс(?:а|ы|ов|у)?|обучени[еяюи]|подготовк[аиу]|повышени[ея]\s+квалификации|диплом|резюме|тренинг|training|preparation|course|bootcamp|webinar|семинар|аттестат|удостоверение)(?!\p{L})/u.test(text);
+  return !!text && !/(?:^|[^\p{L}])(?:курс(?:а|ы|ов|у)?|обучени[еяюи]|подготовк[аиу]|повышени[ея]\s+квалификации|диплом|резюме|тренинг|training|preparation|practice|mock\s+exam|exam\s+(?:prep|tests?)|quiz|тренировочн[а-я]*|пробн[а-я]*\s+тест[а-я]*|course|bootcamp|webinar|семинар|аттестат|удостоверение)(?!\p{L})/u.test(text);
 }
 export function documentMatches(document: StaffDocument, query = ""): boolean {
   if (!query.trim()) return true;
@@ -56,7 +60,55 @@ export function documentIsValid(document: StaffDocument, today: string): boolean
   return document.unlimited ? !document.expiresDate : calendarDate(document.expiresDate)&&document.expiresDate>=today;
 }
 export const staffBasis=(entry:OrganizationalAssignment)=>entry.engagementType==="Штат"||entry.engagementType==="Трудовой договор";
-export const employedOn=(entry:OrganizationalAssignment,date:string)=>entry.status==="Работает" && calendarDate(entry.startDate) && entry.startDate<=date && (!entry.endDate || calendarDate(entry.endDate)&&entry.endDate>=date);
+export function assignmentCheck(job: OrganizationalAssignment, date:string) {
+  const listed = staffBasis(job) && job.status === "Работает";
+  const issue = !calendarDate(date) ? "Уточните контрольную дату"
+    : !calendarDate(job.startDate) ? "Не подтверждена дата начала"
+    : job.endDate && (!calendarDate(job.endDate) || job.endDate < job.startDate) ? "Проверьте дату окончания"
+    : job.startDate > date ? "Назначение начнётся позже"
+    : job.endDate && job.endDate < date ? "Период назначения завершён"
+    : job.status !== "Работает" ? "Статус назначения · " + (job.status || "Не указан")
+    : !job.engagementType || job.engagementType === "Не указано" ? "Нет основания сотрудничества"
+    : !job.legalEntity?.trim() ? "Не указано юрлицо"
+    : "";
+  const field = !calendarDate(job.startDate) || job.startDate > date ? "startDate"
+    : job.endDate && (!calendarDate(job.endDate) || job.endDate < job.startDate || job.endDate < date) ? "endDate"
+    : job.status !== "Работает" ? "status" : !job.legalEntity?.trim() ? "legalEntity" : "engagementType";
+  return { job, listed, field, active: !issue, staff: listed && !issue,
+    reason: issue || (listed ? "Штат подтверждён на дату" : "Назначение действует на дату") };
+}
+export const employedOn=(job:OrganizationalAssignment,date:string)=>assignmentCheck(job,date).active;
+export function availabilityIssue(person:StaffData,start:string,end:string) {
+  if (!calendarDate(start)||!calendarDate(end)||start>end) return "Проверьте период выполнения работ";
+  if (!calendarDate(person.availableFrom)||!calendarDate(person.availableTo)) return "Доступность не подтверждена";
+  if (person.availableFrom>person.availableTo) return "Противоречивый период доступности";
+  return person.availableFrom>start || person.availableTo<end ? "Доступность не покрывает период работ" : "";
+}
+export function credentialCodes(text: string) {
+  return [...new Set(text.toUpperCase().split(/[^\p{L}\d]+/u).filter(isCredentialLabel))];
+}
+// The code must occur in the credential itself, never only in the filename,
+// serial number or issuer. A search result is not proof of qualification.
+export function qualifiedCertificate(d:StaffDocument, qualification:string) {
+  if (!isProfessionalCertificate(d) || !qualification.trim()) return false;
+  const label = [d.name,d.type].join(" ");
+  const codes = credentialCodes(qualification);
+  return codes.length ? codes.every(c=>credentialCodes(label).includes(c))
+    : matchTerms(qualification,label).kind==="exact";
+}
+export function issuerKey(text:string) {
+  return normalizeTerms(text).replace(/[^\p{L}\d]/gu,"");
+}
+export function issuerMatches(d:StaffDocument, expected="") {
+  const issuer = issuerKey(d.issuer);
+  if (!issuer || (expected && issuerKey(expected)!==issuer)) return false;
+  const authorities:Record<string,string[]> = {
+    CISSP:["isc2","internationalinformationsystemssecuritycertificationconsortium"],
+    CISA:["isaca"],CISM:["isaca"],CCSP:["isc2"],OSCP:["offsec","offensivesecurity"],
+    OSWE:["offsec","offensivesecurity"],CEH:["eccouncil"],GCIH:["giac"],CIPP:["iapp"],
+  };
+  return credentialCodes([d.name,d.type].join(" ")).every(code => !authorities[code] || authorities[code].includes(issuer));
+}
 export const isCredentialLabel=(text:string)=>/(?<![\p{L}\d])(?:cissp|oscp|oswe|cisa|cism|ceh|ccsp|gcih|cipp)(?![\p{L}\d])/iu.test(text);
 export function staffSearchText(item:StaffData) {
   return [item.fullName,item.role,item.grade,item.primarySpecialization,item.qualification,item.experienceNotes,item.location,
@@ -97,9 +149,16 @@ export function matchStaff(item: StaffData, criteria: StaffSelectionCriteria, to
     && (!criteria.cooperationMode || (criteria.cooperationMode==="in-house"
       ? staffBasis(entry) && employedOn(entry,effectiveToday) && !!criteria.legalEntity
       : criteria.cooperationMode === "part-time"
-        ? ["Внутреннее совместительство", "Внешнее совместительство"].includes(entry.engagementType)
-        : entry.engagementType === criteria.cooperationMode)));
-  if (!matchingAssignments.length) rejected.push(criteria.cooperationMode==="in-house"&&!criteria.legalEntity?"Укажите юрлицо для проверки штата":"Нет одного назначения с нужными условиями и периодом");
+        ? ["Внутреннее совместительство", "Внешнее совместительство"].includes(entry.engagementType) && employedOn(entry,effectiveToday)
+        : entry.engagementType === criteria.cooperationMode && employedOn(entry,effectiveToday))));
+  if (!matchingAssignments.length) {
+    if (criteria.cooperationMode==="in-house"&&!criteria.legalEntity) rejected.push("Укажите юрлицо для проверки штата");
+    else {
+      const byEmployer=assignments.filter(job=>!criteria.legalEntity||job.legalEntity===criteria.legalEntity);
+      const issues=byEmployer.map(job=>assignmentCheck(job,effectiveToday)).filter(check=>!check.active);
+      rejected.push(issues.length ? [...new Set(issues.map(check=>check.reason))].join(" · ") : "Нет одного назначения с нужными условиями и периодом");
+    }
+  }
   const matchedAssignment = matchingAssignments[0] || primaryAssignment(item);
   if (!(item.experienceYears>=criteria.minExperienceYears)) rejected.push("Стаж ниже минимума или неизвестен");
   if (criteria.maxHourlyRate > 0 && ((!item.hourlyRate&&!item.rateConfirmedZero)||item.hourlyRate > criteria.maxHourlyRate)) rejected.push("Ставка не подтверждена или выше ограничения");
@@ -107,20 +166,24 @@ export function matchStaff(item: StaffData, criteria: StaffSelectionCriteria, to
   if (criteria.travelRequired && !travelReady(item.travelReadiness)) rejected.push("Командировки не подтверждены");
   if (criteria.availableFrom && criteria.availableTo && criteria.availableFrom>criteria.availableTo)rejected.push("Конец периода раньше начала");
   const validAvailability=calendarDate(item.availableFrom)&&calendarDate(item.availableTo)&&item.availableFrom<=item.availableTo;
-  if ((criteria.availableFrom||criteria.availableTo) && (!validAvailability || item.availableFrom>(criteria.availableFrom||criteria.availableTo) || item.availableTo<(criteria.availableTo||criteria.availableFrom))) rejected.push("Период доступности не подтверждён полностью");
+  if ((criteria.availableFrom||criteria.availableTo) && availabilityIssue(item,criteria.availableFrom||criteria.availableTo,criteria.availableTo||criteria.availableFrom)) rejected.push("Период доступности не подтверждён полностью");
   const complete=staffDocumentsValid(item,effectiveToday);
   if (criteria.validDocumentsOnly && !complete) rejected.push("Строгий режим. Есть недействующий документ, срок неизвестен или комплект пуст");
   if (criteria.disclosureOnly && (item.disclosureAllowed!==true || item.documents.some(d=>d.disclosureBlocked))) rejected.push("Нет разрешения на включение в заявку");
   const keyword = criteria.keywords.trim();
   const certificateQuery = criteria.certificateQuery?.trim() || (isCredentialLabel(keyword)&&!keyword.includes(" ")?keyword:"");
   const credentials = [...new Set(keyword.split(/[^a-z0-9]+/iu).filter(isCredentialLabel))];
-  if (credentials.some(name=>!item.documents.some(d=>isProfessionalCertificate(d) && documentMatches(d,name)
+  if (credentials.some(name=>!item.documents.some(d=>qualifiedCertificate(d,name)
         && (criteria.certificateMode!=="valid" || documentIsValid(d,effectiveToday))))) rejected.push("Упоминание квалификации требует подтверждения сертификатом");
-  const certificates = (item.documents||[]).filter((document) => isProfessionalCertificate(document) && documentMatches(document,certificateQuery) && (!criteria.issuer || normalizeTerms(document.issuer)===normalizeTerms(criteria.issuer)));
-  const current=certificates.find(doc=>documentIsValid(doc,effectiveToday));
+  const certificates = (item.documents||[]).filter((document) => isProfessionalCertificate(document) && documentMatches(document,certificateQuery) && (!criteria.issuer || issuerKey(document.issuer)===issuerKey(criteria.issuer)));
+  const requested = credentialCodes(certificateQuery);
+  // This is the registry's date filter, not an admission decision. Show
+  // unverified records for review, leaving issuer checks to the roster.
+  const current=certificates.find(doc=>documentIsValid(doc,effectiveToday) &&
+    requested.every(code=>qualifiedCertificate(doc,code)));
   const education = (item.documents||[]).filter((document) => document.category === "education" && documentMatches(document, educationQuery));
   if ((criteria.certificateMode || certificateQuery || criteria.issuer) && !certificates.length) rejected.push("Нет нужного профессионального сертификата");
-  else if (criteria.certificateMode === "valid" && !current) rejected.push("Нужный сертификат не действует на выбранную дату или срок неизвестен");
+  else if (criteria.certificateMode === "valid" && !current) rejected.push("Проверьте срок на выбранную дату и наименование сертификата");
   if ((criteria.educationRequired || educationQuery.trim()) && !education.length) rejected.push("Не найден документ об образовании");
 
   const searchable = [...matchingAssignments.map((entry) => entry.position), item.role,item.grade, item.primarySpecialization, item.qualification, item.experienceNotes, ...(item.additionalSpecializations || []), ...(item.competencies || []), ...(item.industries || []), ...(item.skills || []), ...certificates.map(c=>[c.name,c.type,c.seriesNumber].join(" "))].join(" ");
@@ -136,7 +199,7 @@ export function matchStaff(item: StaffData, criteria: StaffSelectionCriteria, to
   if (item.experienceYears>0) {score+=Math.min(15,item.experienceYears);reasons.push("Стаж " + item.experienceYears + " лет");}
   if (validAvailability && (criteria.availableFrom||criteria.availableTo||item.availableFrom<=effectiveToday&&item.availableTo>=effectiveToday)) {score+=15; reasons.push("Доступность подтверждена на период");}
   if(complete){score+=8; reasons.push("Документы действуют");}
-  if(certificates.length){score+=4;reasons.push(current?"Есть действующий сертификат":"Есть сертификаты");}
+  if(certificates.length){score+=4;reasons.push(current?"Есть действующий сертификат (по сроку)":"Есть сертификаты");}
   if(education.length){score+=4;reasons.push("Есть образование");}
   if(criteria.cooperationMode)reasons.push("Основание " + matchedAssignment.engagementType);
   if(item.disclosureAllowed===true){score+=7;reasons.push("Разрешено включать в заявку");}

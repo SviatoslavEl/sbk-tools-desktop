@@ -400,7 +400,7 @@ export function Settings({
       <nav className="settings-sections" aria-label="Разделы настроек" data-network-offline-allowed>
         {sections.map(([id, label]) => (
           <button type="button" key={id} aria-pressed={section === id} onClick={() => setSection(id)}
-            title={id === "devices" ? "СБК Remote, MeshCentral, RustDesk и совместная работа" : undefined}>
+            title={id === "devices" ? "RustDesk, EnotDesk и совместная работа" : undefined}>
             {id === "devices" && <ToolIcon name="devices" width="17" height="17" />}
             {label}
           </button>
@@ -906,13 +906,15 @@ export function About() {
           <p>
             В «Моих устройствах» для совместной работы требуется согласие второго участника.
             Имена, сообщения, задачи и ссылки шифруются на устройстве. В зависимости от выбора
-            обмен идёт через общую папку или сервер СБК. В СБК Remote можно отдельно показать
-            изображение, поделиться текстом или передать выбранный документ. Содержимое шифруется
-            перед отправкой. Чтобы закончить сеанс, закройте вкладку СБК Remote.
+            обмен идёт через общую папку или сервер СБК.
           </p>
           <p>
-            Для удалённой помощи доступны RustDesk и MeshCentral. В установщик Windows входит
-            MeshCentral Assistant. Он открывается вручную по приглашению из «Моих устройств».
+            В разделе «Разовая помощь · EnotDesk» открывается отдельное окно. На Windows после
+            вашего согласия специалист сможет видеть экран, управлять мышью и клавиатурой
+            и обмениваться файлами. Сверьте адрес сервера и имя специалиста. Для завершения
+            помощи закройте окно EnotDesk на Windows. Переключение вкладок СБК сеанс не завершает.
+          </p>
+          <p>
             Совместный запуск RustDesk и СБК на Windows включается отдельно.
             Пароли и полученные файлы СБК не записывает в рабочую базу.
           </p>
@@ -947,6 +949,10 @@ export function About() {
             <div>
               <dt>LibreOffice</dt>
               <dd>MPL-2.0 / LGPLv3+</dd>
+            </div>
+            <div>
+              <dt>EnotDesk · клиент разовой помощи для Windows</dt>
+              <dd>AGPL-3.0-or-later. Исходники и лицензия входят в папку EnotDesk в установочной версии Windows.</dd>
             </div>
             <div>
               <dt>PDFium и Python-библиотеки</dt>

@@ -1,3 +1,4 @@
+import type { LiveStaff } from "./staffProof";
 import { RuleProposals } from "./RuleProposals";
 import { RuleEditor } from "./AssessmentPanel";
 import { markSignificantChange } from "./domain";
@@ -11,11 +12,13 @@ import {
 } from "./types";
 
 export function Stage2Requirements({
+  liveStaff, liveContracts,
   item,
   onChange,
   select,
 }: {
   select?: (q: string) => void;
+  liveStaff?:LiveStaff, liveContracts?:import("./assessment").LiveContracts;
   item: ProcurementData;
   onChange: (item: ProcurementData) => void;
 }) {
@@ -155,6 +158,8 @@ export function Stage2Requirements({
                 value={row.evidenceKind}
                 onChange={(event) =>
                   update(row.id, {
+                    status: "Требует уточнения",
+                    rule: row.rule && {...row.rule,proofIds:[],staffProof:undefined,reviewedText:undefined,reviewedApplicant:undefined},
                     evidenceKind: event.target
                       .value as ProcurementRequirement["evidenceKind"],
                   })
@@ -275,6 +280,7 @@ export function Stage2Requirements({
             </label>
           </div>
           <RuleEditor
+            liveStaff={liveStaff} liveContracts={liveContracts}
             item={item}
             row={row}
             change={(patch) => update(row.id, patch)}

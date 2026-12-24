@@ -12,7 +12,7 @@ import { useViewState } from "../../hooks/useViewState";
 import type { IntelligenceHandoff } from "../intelligence/workbenchTypes";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import { CompanyEditor, useCompanyDirectory } from "./CompanyDirectory";
-import { companyDocumentFields, companyRelationshipLabel, emptyCompany, type CompanyCard } from "./companies";
+import { visibleRegistration, companyDocumentFields, companyRelationshipLabel, emptyCompany, type CompanyCard } from "./companies";
 import { useRegistryColumnWidths } from "./RegistryColumnWidths";
 import { RegistryScrollHint } from "./RegistryOverviewCells";
 import type { ContractData } from "./types";
@@ -68,7 +68,7 @@ export function CounterpartiesRegistry({ openRecordId, onRecordOpened, intellige
   const all=useMemo(()=>{
     function value(c:CompanyCard){
       switch(sort.key) {
-        case "details": return c.inn;
+        case "details": return visibleRegistration(c).inn;
         case "decisionMakers": return c.decisionMakers[0]?.fullName;
         case "authorizedSigners": return c.authorizedSigners[0]?.fullName;
         case "contacts": return c.decisionMakers[0]?.phone||c.contact;
@@ -83,8 +83,9 @@ export function CounterpartiesRegistry({ openRecordId, onRecordOpened, intellige
     return all.filter((company) => {
       if (company.archived !== showArchived) return false;
       if (scope !== "all" && company.scope !== scope) return false;
+      const registration=visibleRegistration(company);
       const searchable = [
-        company.name, company.shortName, company.inn, company.kpp, company.ogrn,
+        company.name, company.shortName, registration.inn, registration.kpp, registration.ogrn,
         company.address, company.contact, company.notes,
         ...companyDocumentFields(company), ...(company.nameHistory||[]).map(h=>h.name),
         ...company.decisionMakers.flatMap((person) => [person.fullName, person.position, person.department, person.phone, person.email, person.notes]),
@@ -151,7 +152,7 @@ export function CounterpartiesRegistry({ openRecordId, onRecordOpened, intellige
           <tbody>{visible.map((company) => <tr key={company.id}>
             <td className="selection-cell"><input type="checkbox" aria-label={`Выбрать контрагента ${company.name}`} checked={selected.has(company.id)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(company.id); else next.delete(company.id); return next; })} /></td>
             <td className="sticky-cell"><button className="link-button" type="button" onClick={() => setEditing(company)}><strong>{company.shortName || company.name}</strong>{company.shortName && <small>{company.name}</small>}</button><span className={`status ${company.scope === "internal" ? "success" : "neutral"}`}>{company.scope === "internal" ? "Внутренняя" : "Внешняя"}</span></td>
-            <td>{company.inn ? <>ИНН {company.inn}{company.kpp ? <><br />КПП {company.kpp}</> : null}</> : "—"}</td>
+            <td>{company.restrictedFields?.includes("inn") ? "ИНН скрыт" : company.inn ? <>ИНН {company.inn}{visibleRegistration(company).kpp ? <><br />КПП {company.kpp}</> : null}</> : "—"}</td>
             <td>{company.decisionMakers.length ? company.decisionMakers.map((person) => <div className="decision-maker-summary" key={person.id}><strong>{person.fullName || "Без имени"}{person.isPrimary ? " ★" : ""}</strong><small>{person.position || person.department || "Должность не указана"}</small></div>) : "—"}</td>
             <td>{company.scope === "internal" && company.authorizedSigners.length ? company.authorizedSigners.map((person) => <div className="decision-maker-summary" key={person.id}><strong>{person.fullName}</strong><small>{person.powerOfAttorneyNumber ? `Доверенность ${person.powerOfAttorneyNumber}` : "Номер не указан"}{person.document.fileName ? ` · ${person.document.fileName}` : ""}</small></div>) : "—"}</td>
             <td>{company.decisionMakers.map((person) => <small className="company-relation" key={person.id}>{[person.phone, person.email].filter(Boolean).join(" · ")}</small>)}{!company.decisionMakers.length && (company.contact || "—")}</td>

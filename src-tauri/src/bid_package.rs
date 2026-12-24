@@ -27,13 +27,46 @@ fn fresh(db: &Connection, id: &str) -> Res<(Value, String)> {
         .map_err(|_| CLOSED)?;
     Ok((serde_json::from_str(&raw).map_err(|_| CLOSED)?, updated))
 }
+// Match the UI snapshot check. Only non-business timestamps may drift.
+fn same_snapshot(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Object(a), Value::Object(b)) => a.keys().chain(b.keys()).all(|key| {
+            matches!(
+                key.as_str(),
+                "updatedAt" | "lastModifiedAt" | "lastViewedAt" | "indexedAt" | "syncedAt"
+            ) || a
+                .get(key)
+                .zip(b.get(key))
+                .is_some_and(|(x, y)| same_snapshot(x, y))
+        }),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_snapshot(x, y))
+        }
+        _ => left == right,
+    }
+}
+#[test]
+fn test98_06_audit_is_not_evidence() {
+    use serde_json::json;
+    let old = json!({"documents":[{"checkedAt":"2026-09-10","updatedAt":"2026-09-17"}],"disclosureAllowed":true});
+    let mut next = old.clone();
+    next["documents"][0]["updatedAt"] = json!("2026-12-22");
+    next["syncedAt"] = json!("2026-12-24");
+    assert!(same_snapshot(&old, &next));
+    next["documents"][0]["checkedAt"] = json!("2026-12-22");
+    assert!(!same_snapshot(&old, &next));
+    next = old.clone();
+    next["disclosureAllowed"] = json!(false);
+    assert!(!same_snapshot(&old, &next));
+}
 fn links(root: &Path, p: &Value) -> Res<()> {
     for (key, module) in [("team", "staff"), ("experience", "contract-experience")] {
         if let Some(rows) = p[key].as_array().filter(|a| !a.is_empty()) {
             let db = open_database_read_only(root, module)?;
             for link in rows {
                 let (record, _) = fresh(&db, text(link, "sourceId")?)?;
-                if record != link["snapshot"] || record["disclosureAllowed"] != true {
+                if !same_snapshot(&record, &link["snapshot"]) || record["disclosureAllowed"] != true
+                {
                     return Err(CLOSED.into());
                 }
                 if key == "experience"
@@ -107,6 +140,15 @@ fn check_registry(root: &Path, hashes: &HashSet<&str>, bid: &Value) -> Res<()> {
                         .any(|k| record[k] != true)
                             || doc["releaseApproved"] != true
                             || doc["checkedHash"] != hash
+                            || record["documents"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .any(|d| {
+                                    d["replacesId"]
+                                        .as_str()
+                                        .is_some_and(|r| !r.is_empty() && doc["id"] == r)
+                                })
                             || chrono::NaiveDate::parse_from_str(
                                 doc["verifiedAt"].as_str().unwrap_or(""),
                                 "%Y-%m-%d",

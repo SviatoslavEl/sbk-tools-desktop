@@ -2,9 +2,8 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { Dialog } from "../../components/Dialog";
 import { ToolIcon } from "../../components/ToolIcon";
 import { isDesktopRuntime, networkAccessIsPaused, useNetworkAccess } from "../../lib/networkDiagnostics";
-import { MeshCentral } from "../devices/MeshCentral";
 import { MyDevices } from "../devices/MyDevices";
-import { RemotePanel } from "../remote/RemotePanel";
+import { EnotDeskPanel } from "../remote/EnotDeskPanel";
 import { GlobalSearch } from "../search/GlobalSearch";
 import { isSection, rememberOrigin, savedOrigin, sections, Session, type Content, type Section, type SessionView } from "./session";
 import "./collaboration.css";
@@ -120,19 +119,19 @@ export function CollaborationProvider({ children }: { children: ReactNode }) {
 export function DeviceHub() {
   const session = useContext(Collaboration);
   const workspace = Boolean(session?.joint);
-  const [panel, setPanel] = useState<"remote" | "mesh" | "rust">("remote");
-  function showPortal(next: typeof panel) {
-    setPanel(next);
+  const [portal, setPortal] = useState<"rust" | "enot">("rust");
+  const paused = useNetworkAccess().phase !== "connected";
+  function showPortal(next: typeof portal) {
+    setPortal(next);
     session?.setJoint(false);
   }
   return <>
     <div className="co-tools" role="group" aria-label="Инструменты подключения" data-network-offline-allowed>
-      <button type="button" aria-pressed={!workspace && panel === "remote"} onClick={() => showPortal("remote")}><ToolIcon name="devices" />СБК Remote</button>
-      <button type="button" aria-pressed={!workspace && panel === "mesh"} onClick={() => showPortal("mesh")}><ToolIcon name="lock" />MeshCentral</button>
-      <button type="button" aria-pressed={!workspace && panel === "rust"} onClick={() => showPortal("rust")}><ToolIcon name="devices" />RustDesk</button>
+      <button type="button" aria-pressed={!workspace && portal === "rust"} onClick={() => showPortal("rust")}><ToolIcon name="devices" />RustDesk</button>
+      {isDesktopRuntime() && <button type="button" aria-pressed={!workspace && portal === "enot"} onClick={() => showPortal("enot")}><ToolIcon name="devices" />EnotDesk</button>}
       <button type="button" aria-pressed={workspace} onClick={() => session?.setJoint(true)}><ToolIcon name="staff" />Совместная работа</button>
     </div>
-    {session && workspace ? <PairPanel session={session} /> : panel === "remote" ? <RemotePanel /> : panel === "mesh" ? <MeshCentral /> : <MyDevices />}
+    {session && workspace ? <PairPanel session={session} /> : portal === "enot" ? <EnotDeskPanel paused={paused} /> : <MyDevices />}
   </>;
 }
 

@@ -455,7 +455,7 @@ export function buildIntelligenceHandoff(item: IntelligenceItem, sources: readon
       return { ...base, destination: "procurement", data };
     }
     case "contracts": {
-      const data = assignFields({ ...emptyContract(), date: "" }, selected, fieldDefinitions.contracts.map((field) => field.key));
+      const data = assignFields({ ...emptyContract(), date: "", currency: "" }, selected, fieldDefinitions.contracts.map((field) => field.key));
       data.notes = appendProvenance(data.notes, provenance);
       return { ...base, destination: "contracts", data };
     }

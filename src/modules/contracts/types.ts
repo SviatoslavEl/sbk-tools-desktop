@@ -10,6 +10,11 @@ export interface ContractDocument {
   signedBy?: "customer" | "performer" | "both";
   signature?: "scan" | "edo" | "verified";
   actDate?: string;
+  customerSignedAt?: string;
+  signatureSource?: string;
+  documentNumber?: string;
+  replacesId?: string;
+  allocations?: {assignmentId:string; milestoneId:string; amount:number}[];
   assignmentId?: string;
   milestoneId?: string;
   source?: string;
@@ -33,7 +38,9 @@ export interface ContractData {
   adjustedAmount?: number;
   eligibleAmount?: number;
   currency?: string;
-  taxBase?: "gross"|"net";
+  taxBase?: "gross"|"net"|"exempt";
+  fxUnits?: number;
+  fxDirection?: "rubPerUnit"|"unitPerRub";
   fxDate?: string;
   fxSource?: string;
   fxRate?: number;
@@ -93,6 +100,7 @@ export const emptyContract = (): ContractData => ({
   customer: "",
   customerCompanyId: "",
   subject: "", industry: "", serviceType: "", standards: [], workScope: "", contractRole: "Генеральный подрядчик",
+  currency: "RUB",
   amount: 0,
   ourShareAmount: 0,
   startDate: "",

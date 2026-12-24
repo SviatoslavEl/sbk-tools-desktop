@@ -1,8 +1,8 @@
 import { bindSources } from "./attachments";
-import { compileTerms, prepareTerms, type Prepared } from "./terms";
+import { searchDictionaryVersion, compileTerms, prepareTerms, type Prepared } from "./terms";
 import { isProfessionalCertificate } from "../staff/selection";
 import { listRecords, readDraft, type ModuleId, type StoredRecord } from "../../lib/storage";
-import { buildCompanyDirectoryMigration, emptyCompanyDirectory, normalizeCompanyName, type CompanyDirectoryData } from "../contracts/companies";
+import { visibleRegistration, buildCompanyDirectoryMigration, emptyCompanyDirectory, normalizeCompanyName, type CompanyDirectoryData } from "../contracts/companies";
 import type { ContractData } from "../contracts/types";
 import type { StaffData } from "../staff/types";
 import type { RegistryField } from "./registryQuery";
@@ -18,14 +18,14 @@ export interface SearchEntry {
 export interface SearchHit extends SearchEntry {
   snippet: string; score: number; kind?: "exact"|"adjacent"; matchReason?:string; documentText?:string;
 }
-type IndexedFields={ all:Prepared; parts:Prepared[] };
+type IndexedFields={ version:number; all:Prepared; parts:Prepared[] };
 const prepared = new WeakMap<SearchEntry,IndexedFields>();
 function prepare(entry:SearchEntry) {
   let index=prepared.get(entry);
-  if (!index) {
+  if (index?.version !== searchDictionaryVersion) {
     // Normalize each field separately, avoiding a phrase made from unrelated fields.
     const parts=[entry.title,...entry.fields].map(prepareTerms);
-    index={all:{tokens:parts.flatMap(p=>p.tokens), clean:parts.map(p=>p.clean).join(" "),service:parts.find(p=>p.service)?.service},parts};
+    index={version:searchDictionaryVersion,all:{tokens:parts.flatMap(p=>p.tokens), clean:parts.map(p=>p.clean).join(" "),service:parts.find(p=>p.service)?.service},parts};
     prepared.set(entry,index);
   }
   return index;
@@ -176,7 +176,7 @@ export async function loadSearchIndex(scope: SearchTool | "all" = "all"): Promis
         if (key) restrictedCompanies.add(key);
       }
     }
-    entries.push(...directory.companies.filter(company=>!company.accessDenied).map((company) => bindSources({
+    entries.push(...directory.companies.filter(company=>!company.accessDenied).map(c=>({...c,...visibleRegistration(c)})).map((company) => bindSources({
       id: company.id, tool: "counterparties" as const, title: company.name, inn: company.inn,
       archived: company.archived, fields: searchableFields(company), updatedAt: company.updatedAt,
       restricted: !!company.exportForbidden || !!company.restrictedFields?.length || company.source === "contracts" && (contractResult.status === "rejected"

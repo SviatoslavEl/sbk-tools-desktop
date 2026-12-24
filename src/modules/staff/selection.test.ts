@@ -42,7 +42,7 @@ describe("подбор кадров", () => {
 
   it("фильтрует по сертификату, образованию и совместительству", () => {
     const item = { ...emptyStaff(), role: "Аудитор", competencies: ["ГОСТ", "информационная безопасность"], disclosureAllowed: true, organizationalAssignments: [
-      { ...emptyOrganizationalAssignment(), engagementType: "Внешнее совместительство" as const, position: "Аудитор" },
+      { ...emptyOrganizationalAssignment(), engagementType: "Внешнее совместительство" as const, position: "Аудитор", startDate: "2025-01-01", legalEntity: "Тест А", status:"Работает" as const },
     ], documents: [
       { ...emptyStaffDocument("certificate"), name: "ISO 27001 Lead Auditor", expiresDate: "2027-05-01" },
       { ...emptyStaffDocument("education"), name: "Диплом по информационной безопасности", issuer: "МИФИ" },

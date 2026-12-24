@@ -10,10 +10,4 @@ export function runSubmissionWorker<T>(label: string, operation: SubmissionComma
   }));
 }
 
-export function parseSubmissionPrice(value: string): number | undefined {
-  const compact = value.trim().replace(/[ \u00a0\u202f]/gu, "");
-  const match = /^(\d{1,13})(?:[.,](\d{1,2}))?$/u.exec(compact);
-  if (!match) return undefined;
-  const minor = Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0"));
-  return minor > 0 && minor < 1e15 ? minor : undefined;
-}
+export { priceMinor as parseSubmissionPrice } from "./invitationPrice";

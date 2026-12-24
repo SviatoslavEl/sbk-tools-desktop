@@ -1,3 +1,4 @@
+import { editDocument, isExtension, newCertificateVersion, resetOwnerProofs } from "./certificateVersions";
 import type { StaffImportMapping } from "./import";
 import { primaryAssignment, type StaffData, type StaffDocument } from "./types";
 
@@ -52,7 +53,8 @@ export function mergeImportedStaffData(previous: StaffData, imported: StaffData,
     (document.category === "certificate" && mapping.certificates >= 0)
     || (document.category === "education" && mapping.education >= 0));
   const seen = new Map<string, StaffDocument>();
-  next.documents = structuredClone(previous.documents || []);
+  const ownerChanged = normalizedDocumentName(next.fullName)!==normalizedDocumentName(previous.fullName)||next.birthDate!==previous.birthDate;
+  next.documents = ownerChanged ? resetOwnerProofs(next) : structuredClone(previous.documents || []);
   for (const document of relevant) {
     const name = normalizedDocumentName(document.name);
     if (!name) continue;
@@ -63,7 +65,12 @@ export function mergeImportedStaffData(previous: StaffData, imported: StaffData,
       continue;
     }
     seen.set(key, document);
-    const matches = next.documents.filter((entry) => entry.category === document.category && normalizedDocumentName(entry.name) === name);
+    const versions = next.documents.filter((entry) => entry.category === document.category && normalizedDocumentName(entry.name) === name);
+    // One tip of a renewal chain is unambiguous. Independent holders of
+    // the same name must still be resolved in the card before import.
+    const superseded = new Set(versions.map(d=>d.renewalOf).filter(Boolean));
+    const matches = versions.filter(d=>!superseded.has(d.id));
+    if(versions.length && !matches.length) throw new Error("Проверьте связь версий сертификата.");
     if (matches.length > 1) throw new Error(`Документ «${document.name}» неоднозначен: в карточке ${matches.length} одноимённых документов. Уточните названия в карточке или исключите эту колонку из обновления.`);
     const certificateStatusProvided = document.category === "certificate" && mapping.certificateStatuses >= 0
       && Boolean(document.comment.trim()) && document.comment !== "Срок действия не указан";
@@ -73,10 +80,13 @@ export function mergeImportedStaffData(previous: StaffData, imported: StaffData,
       continue;
     }
     const previousDocument = matches[0];
-    // Identity, file and all manual metadata remain intact; only an explicitly
-    // provided validity value is changed for a matched certificate.
-    const merged = certificateStatusProvided ? { ...previousDocument, expiresDate: document.expiresDate, unlimited: document.unlimited } : previousDocument;
-    next.documents = next.documents.map((entry) => entry.id === previousDocument.id ? merged : entry);
+    if (!certificateStatusProvided || versions.some(d=>d.expiresDate===document.expiresDate && d.unlimited===document.unlimited)) continue;
+    if (isExtension(previousDocument,document)) {
+      next.documents.push(newCertificateVersion(previousDocument,document.expiresDate,document.unlimited));
+    } else {
+      const merged=editDocument(previousDocument,{expiresDate:document.expiresDate,unlimited:document.unlimited});
+      next.documents = next.documents.map((entry) => entry.id === previousDocument.id ? merged : entry);
+    }
   }
   return next;
 }

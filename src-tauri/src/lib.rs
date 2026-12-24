@@ -40,6 +40,7 @@ mod backup_restore;
 mod collaboration;
 mod collaboration_web;
 mod company_excel;
+mod contract_output;
 mod contract_release;
 mod contract_sources;
 mod database;
@@ -48,6 +49,7 @@ mod quality_files;
 #[cfg(windows)]
 use device_access::mesh_assistant;
 use device_access::mesh_portal;
+use device_access::{enotdesk, enotdesk_operator};
 mod bid_package;
 mod diagnostics;
 mod diagnostics_commands;
@@ -1013,7 +1015,9 @@ fn disconnect_workspace_network_inner(
         authorize_network_disconnect(&workspace, gate, &password)?;
     }
     emit_network_status(&app);
-    let portal_closed = mesh_portal::close(&app);
+    let portal_closed = mesh_portal::close(&app)
+        .and(enotdesk_operator::close(&app))
+        .and(enotdesk::stop_help(&app));
     #[cfg(windows)]
     let portal_closed = portal_closed.and(mesh_assistant::stop(&app));
     scanner_warmup::stop();
@@ -1728,7 +1732,6 @@ fn docx_paragraph(value: &str, bold: bool, size: u16, color: &str, after: u16) -
     )
 }
 
-#[tauri::command]
 fn write_contract_report_docx(path: String, data: ContractReportData) -> Result<(), String> {
     let file = File::create(&path).map_err(|error| format!("Не удалось создать DOCX: {error}"))?;
     let mut archive = zip::ZipWriter::new(file);
@@ -1749,7 +1752,7 @@ fn write_contract_report_docx(path: String, data: ContractReportData) -> Result<
         ));
     }
     body.push_str(&docx_paragraph(
-        &format!("Подобрано договоров: {}", data.rows.len()),
+        &format!("Строк в отчёте: {}", data.rows.len()),
         true,
         20,
         "333333",
@@ -1785,7 +1788,7 @@ fn write_contract_report_docx(path: String, data: ContractReportData) -> Result<
             40,
         ));
         body.push_str(&docx_paragraph(
-            &format!("Стоимость: {}. Период: {}", row.amount, row.period),
+            &format!("Стоимость: {} · Период: {}", row.amount, row.period),
             false,
             20,
             "222222",
@@ -1836,7 +1839,12 @@ fn wrap_report_text(value: &str, width: usize) -> Vec<String> {
         if !line.is_empty() {
             line.push(' ');
         }
-        line.push_str(word);
+        for ch in word.chars() {
+            if line.chars().count() == width {
+                result.push(std::mem::take(&mut line));
+            }
+            line.push(ch);
+        }
     }
     if !line.is_empty() {
         result.push(line);
@@ -1851,7 +1859,6 @@ fn pdf_safe_text(value: &str) -> String {
     value.replace('₽', "руб.").replace(['—', '–', '‑'], "-")
 }
 
-#[tauri::command]
 fn write_contract_report_pdf(path: String, data: ContractReportData) -> Result<(), String> {
     use printpdf::{Color, Mm, PdfDocument, Rgb};
     let (document, first_page, first_layer) =
@@ -1909,7 +1916,7 @@ fn write_contract_report_pdf(path: String, data: ContractReportData) -> Result<(
         &mut layer,
     );
     write_lines(
-        vec![format!("Подобрано договоров: {}", data.rows.len())],
+        vec![format!("Строк в отчёте: {}", data.rows.len())],
         10.0,
         &mut y,
         &mut page,
@@ -1931,7 +1938,7 @@ fn write_contract_report_pdf(path: String, data: ContractReportData) -> Result<(
             format!("Юрлицо-исполнитель: {}", row.legal_entity),
             format!("Заказчик: {}", row.customer),
             format!("Предмет: {}", row.subject),
-            format!("Стоимость: {}. Период: {}", row.amount, row.period),
+            format!("Стоимость: {} · Период: {}", row.amount, row.period),
             format!("Конфиденциальность: {}", row.disclosure_status),
         ] {
             write_lines(
@@ -4065,12 +4072,31 @@ fn create_backup(
     create_backup_impl(&state.workspace, module)
 }
 
+#[cfg(test)]
 fn create_registry_archive_impl(
     workspace: &Workspace,
     module: &str,
     destination: &Path,
     record_ids: Option<&HashSet<String>>,
     attachment_paths: Option<&HashSet<String>>,
+) -> Result<BackupInfo, String> {
+    publish_registry_archive(
+        workspace,
+        module,
+        destination,
+        record_ids,
+        attachment_paths,
+        &[],
+    )
+}
+
+fn publish_registry_archive(
+    workspace: &Workspace,
+    module: &str,
+    destination: &Path,
+    record_ids: Option<&HashSet<String>>,
+    attachment_paths: Option<&HashSet<String>>,
+    versions: &[contract_output::Version],
 ) -> Result<BackupInfo, String> {
     let module = validated_module(module)?;
     if destination.extension().and_then(|value| value.to_str()) != Some("zip") {
@@ -4103,7 +4129,8 @@ fn create_registry_archive_impl(
                     "Изменились разрешения на передачу данных сотрудника. Обновите подбор.".into(),
                 );
             }
-            if let Some(paths) = attachment_paths
+            if module != "contract-experience"
+                && let Some(paths) = attachment_paths
                 && let Some(documents) = record
                     .payload
                     .get_mut("documents")
@@ -4132,6 +4159,7 @@ fn create_registry_archive_impl(
                 )?;
             }
             if module == "contract-experience" {
+                contract_output::verify_selection(&record, versions)?;
                 contract_release::prepare(
                     &mut record,
                     records.len() + 1,
@@ -4248,6 +4276,10 @@ fn create_registry_archive_impl(
         let completed = archive.finish().map_err(|error| error.to_string())?;
         file_sync::sync_file(&completed).map_err(|error| error.to_string())?;
         drop(completed);
+        if module == "contract-experience" {
+            workspace.require_editor()?;
+            contract_output::verify(&connection, versions, false)?;
+        }
         // Atomic publication, including a file created after the save dialog.
         // Do not delete an existing archive to make room for a new one.
         let publication = publication::publish_no_replace(&temporary, destination);
@@ -4275,23 +4307,31 @@ fn create_registry_archive(
     path: String,
     record_ids: Option<Vec<String>>,
     attachment_paths: Option<Vec<String>>,
+    versions: Option<Vec<contract_output::Version>>,
 ) -> Result<BackupInfo, String> {
     let _maintenance = state
         .maintenance
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
+    if module == "contract-experience" {
+        state.workspace.require_editor()?;
+        if record_ids.is_none() {
+            return Err("Отметьте договоры для передачи.".into());
+        }
+    }
     if module == "staff" && record_ids.is_none() {
         return Err("Отметьте сотрудников, чьи данные разрешено передавать.".into());
     }
     let selected = record_ids.map(|values| values.into_iter().collect::<HashSet<_>>());
     let selected_attachments =
         attachment_paths.map(|values| values.into_iter().collect::<HashSet<_>>());
-    create_registry_archive_impl(
+    publish_registry_archive(
         &state.workspace,
         &module,
         &PathBuf::from(path),
         selected.as_ref(),
         selected_attachments.as_ref(),
+        versions.as_deref().unwrap_or_default(),
     )
 }
 
@@ -6375,11 +6415,17 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(device_access::DeviceAccess::default())
         .manage(mesh_portal::Portal::default())
+        .manage(enotdesk_operator::Portal::default())
+        .manage(enotdesk::Help::default())
         .manage(bid_package::Intake::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 device_access::destroyed(window.app_handle(), window.label());
                 mesh_portal::destroyed(window.app_handle(), window.label());
+                enotdesk_operator::destroyed(window.app_handle(), window.label());
+                if window.label() == "main" {
+                    let _ = enotdesk::stop_help(window.app_handle());
+                }
                 #[cfg(windows)]
                 if window.label() == "main" {
                     let _ = mesh_assistant::stop(window.app_handle());
@@ -6472,6 +6518,11 @@ pub fn run() {
                     }
                 };
                 let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                    enotdesk::enotdesk_status,
+                    enotdesk::enotdesk_open_operator,
+                    enotdesk::enotdesk_close_operator,
+                    enotdesk::enotdesk_open_help,
+                    enotdesk::enotdesk_close_help,
                     mesh_portal::mesh_portal_status,
                     mesh_portal::mesh_portal_open,
                     mesh_portal::mesh_portal_close,
@@ -6553,8 +6604,7 @@ pub fn run() {
                     write_xlsx,
                     company_excel::reveal_exported_xlsx,
                     contract_sources::choose_contract_source_folder,
-                    write_contract_report_docx,
-                    write_contract_report_pdf,
+                    contract_output::write_contract_output,
                     list_records,
                     get_record,
                     record_history,
@@ -6615,6 +6665,7 @@ pub fn run() {
             }
             #[cfg(windows)]
             let _ = mesh_assistant::stop(app);
+            let _ = enotdesk::stop_help(app);
             scanner_warmup::stop();
             if let Some(state) = app.try_state::<AppState>()
                 && let Ok(_maintenance) = state.maintenance.lock()

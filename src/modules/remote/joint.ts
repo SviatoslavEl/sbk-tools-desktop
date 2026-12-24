@@ -67,7 +67,7 @@ function fromGuest(s: JointState, m: GuestMessage): JointState {
   if (m.seq < s.seq) return s;
   if (m.mode === "owner") {
     if (m.seq === s.seq && s.mode === "owner") return s;
-    return { ...s, seq: m.seq, mode: "owner", grant: "", notice: "Собеседник отменил запрос." };
+    return { ...s, seq: m.seq, mode: "owner", grant: "", notice: "Собеседник отменил запрос на правку черновика." };
   }
   if (m.mode === "ask") {
     if (m.seq <= s.seq) return s;
@@ -75,7 +75,7 @@ function fromGuest(s: JointState, m: GuestMessage): JointState {
   }
   // An old snapshot arriving after revocation or a new handover has no authority.
   if (s.mode !== "edit" || m.seq !== s.seq || m.grant !== s.grant || !m.draft) return s;
-  if (m.mode === "return") return { ...s, draft: m.draft, mode: "owner", grant: "", notice: "Собеседник вернул управление." };
+  if (m.mode === "return") return { ...s, draft: m.draft, mode: "owner", grant: "", notice: "Собеседник завершил правку черновика." };
   return { ...s, draft: m.draft };
 }
 
@@ -84,13 +84,13 @@ function fromHost(s: JointState, m: HostMessage): JointState {
   if (s.mode === "ask" && m.answer === s.seq) {
     return m.grant
       ? { ...s, mode: "edit", grant: m.grant, draft: m.draft, notice: "" }
-      : { ...s, mode: "owner", draft: m.draft, notice: "Ведущий отклонил запрос." };
+      : { ...s, mode: "owner", draft: m.draft, notice: "Ведущий отклонил запрос на правку черновика." };
   }
   if (s.mode === "edit" || s.mode === "return") {
     // The local editor may be several keystrokes ahead of the server copy.
     if (m.answer === s.seq && m.grant === s.grant) return s;
     return { ...s, mode: "owner", grant: "", draft: m.draft,
-      notice: s.mode === "return" ? "Черновик передан." : "Разрешение на редактирование отозвано." };
+      notice: s.mode === "return" ? "Правка черновика завершена." : "Ведущий отозвал право на правку черновика." };
   }
   return { ...s, draft: m.draft };
 }
@@ -100,7 +100,7 @@ export function jointReducer(s: JointState, action: Action): JointState {
     case "receive": {
       const m = decode(action.raw);
       if (!m || (s.host ? m.sender !== "guest" : m.sender !== "host")) {
-        return { ...s, mode: "owner", grant: "", supported: false, notice: "Совместное управление недоступно." };
+        return { ...s, mode: "owner", grant: "", supported: false, notice: "Общий черновик недоступен." };
       }
       const ready = s.supported ? s : { ...s, supported: true, notice: "" };
       return m.sender === "guest" ? fromGuest(ready, m) : fromHost(ready, m);
@@ -110,16 +110,16 @@ export function jointReducer(s: JointState, action: Action): JointState {
       return { ...s, seq: s.seq + 1, mode: "ask", notice: "" };
     case "cancel":
       if (s.host || s.mode !== "ask") return s;
-      return { ...s, mode: "owner", notice: "Запрос отменён." };
+      return { ...s, mode: "owner", notice: "Запрос на правку черновика отменён." };
     case "approve":
     case "decline":
       if (!s.host || s.mode !== "ask" || s.seq !== action.seq || !s.supported) return s;
-      if (action.type === "decline") return { ...s, mode: "owner", notice: "Запрос отклонён." };
+      if (action.type === "decline") return { ...s, mode: "owner", notice: "Запрос на правку черновика отклонён." };
       if (!validGrant(action.grant)) return s;
       return { ...s, mode: "edit", grant: action.grant, notice: "" };
     case "revoke":
       if (!s.host || s.mode !== "edit") return s;
-      return { ...s, mode: "owner", grant: "", notice: "У собеседника остался только просмотр." };
+      return { ...s, mode: "owner", grant: "", notice: "Собеседник может только просматривать черновик." };
     case "return":
       if (s.host || s.mode !== "edit") return s;
       // Preserve the last edit until the host receives the handover.

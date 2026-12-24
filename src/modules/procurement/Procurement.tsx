@@ -1,7 +1,9 @@
+import { procurementCurrency, rubleNmc } from "./invitationPrice";
 import { BidPackage } from "./BidPackage";
 import { Correspondence, InvitationPanel } from "./InvitationPanel";
 import { Applicant, DecisionSummary } from "./AssessmentPanel";
-import { freshLinks } from "./assessment";
+import { criterion, freshLinks } from "./assessment";
+import { staffProofChanged, type LiveStaff } from "./staffProof";
 import { listRecords, writeTextFile } from "../../lib/storage";
 import { matchTerms } from "../search/terms";
 import { MAX_AMOUNT, amountIssue } from "../calculator/amount";
@@ -105,7 +107,12 @@ const procurementColumns = [
   { key: "matrix", label: "Матрица", compact: false, width: 102 },
 ];
 
-export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProposal, intelligenceHandoff, onIntelligenceHandoffConsumed }: { openRecordId?: string; onRecordOpened?: () => void; onCreateProposal?: (proposal: ProposalData) => void; intelligenceHandoff?: Extract<IntelligenceHandoff, { destination: "procurement" }>; onIntelligenceHandoffConsumed?: () => void } = {}) {
+function reviewedMatrix(item:ProcurementData,liveStaff?:LiveStaff, liveContracts?:import("./assessment").LiveContracts) {
+  return complianceSummary(item.requirements.map(row=>row.status==="Подтверждено" && (row.evidenceKind==="Сотрудник"||row.evidenceKind==="Опыт")
+    && !criterion(item,row,liveStaff,liveContracts).confirmed?{...row,status:"Требует уточнения" as const}:row));
+}
+
+export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, onCreateProposal, intelligenceHandoff, onIntelligenceHandoffConsumed }: { openRecordId?: string; openField?:"deadline"; onRecordOpened?: () => void; onCreateProposal?: (proposal: ProposalData) => void; intelligenceHandoff?: Extract<IntelligenceHandoff, { destination: "procurement" }>; onIntelligenceHandoffConsumed?: () => void } = {}) {
   const workspaceAccess = useWorkspaceAccess();
   const readOnly = !workspaceAccess.editor;
   const store = useRecords<ProcurementData>("procurement");
@@ -130,15 +137,17 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
   }, [intelligenceHandoff, editing, readOnly, onIntelligenceHandoffConsumed]);
   const [archiving, setArchiving] =
     useState<StoredRecord<ProcurementData> | null>(null);
+  const [focusDeadline,setFocusDeadline]=useState(false);
   const [actionError, setActionError] = useState("");
+  const [priceReview, setPriceReview] = useState<{sourceId:string; field:string}>();
   const [proposalSource, setProposalSource] = useState<StoredRecord<ProcurementData> | null>(null);
   useEffect(() => {
     if (!openRecordId || store.loading || store.error) return;
     const record = store.records.find((entry) => entry.id === openRecordId);
-    if (record) setEditing(record);
+    if (record) {setFocusDeadline(openField==="deadline"); setEditing(record);}
     else setActionError("Закупка недоступна: возможно, её уже перенесли в архив. Обновите список.");
     onRecordOpened?.();
-  }, [openRecordId, onRecordOpened, store.loading, store.error, store.records]);
+  }, [openField, openRecordId, onRecordOpened, store.loading, store.error, store.records]);
   const query = search.trim();
   const searched = useMemo(() => {
     if (!query) return store.records;
@@ -229,7 +238,7 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
               {filtered.map((record) => {
                 const item = record.payload;
                 const deadline = procurementDeadline(item);
-                const compliance = complianceSummary(item.requirements);
+                const compliance = reviewedMatrix(item);
                 return (
                   <tr key={record.id}>
                     <td className="sticky-cell">
@@ -244,7 +253,7 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
                     </td>
                     {columns.visible("customer") && <td><RegistryCellText text={item.customer} /></td>}
                     {columns.visible("subject") && <td className="wide-cell"><RegistryCellText text={item.subject} /></td>}
-                    {columns.visible("nmc") && <td><span className="registry-money">{nmcLabel(item.nmc, item.nmcNotRequired === true)}</span></td>}
+                    {columns.visible("nmc") && <td><span className="registry-money">{nmcLabel(item.nmc, item.nmcNotRequired === true,procurementCurrency(item))}</span></td>}
                     {columns.visible("platform") && <td><RegistryCellText text={item.platform || "—"} /></td>}
                     {columns.visible("deadline") && <td>
                       <span
@@ -257,6 +266,7 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
                     {columns.visible("status") && <td>{item.status}</td>}
                     {columns.visible("matrix") && <td>
                       {compliance.confirmed} из {compliance.total}
+                      {item.requirements.some(row=>row.evidenceKind==="Сотрудник")&&<small>по снимку</small>}
                     </td>}
                     <td className="registry-row-actions"><div className="row-actions">
                       <button className="secondary small" type="button" aria-label={`Открыть закупку ${item.name}`} onClick={() => setEditing(record)}>Открыть</button>
@@ -300,15 +310,23 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
           </div>
         )}
       </div>
-      {proposalSource && onCreateProposal && <ProcurementProposalSource data={normalizeProcurement({ ...proposalSource.payload })} recordId={proposalSource.id} onClose={() => setProposalSource(null)} onCreate={(proposal) => { setProposalSource(null); onCreateProposal(proposal); }} />}
+      {proposalSource && onCreateProposal && <ProcurementProposalSource data={normalizeProcurement({ ...proposalSource.payload })} recordId={proposalSource.id}
+        onReview={(sourceId,field) => {
+          setPriceReview({sourceId,field});
+          setEditing(proposalSource);
+          setProposalSource(null);
+        }}
+        onClose={() => setProposalSource(null)} onCreate={(proposal) => { setProposalSource(null); onCreateProposal(proposal); }} />}
       {editing && (
         <ProcurementEditor
           key={editing === "new" ? intelligenceSeed?.id || "new" : editing.id}
           record={editing === "new" ? undefined : editing}
+          focusDeadline={focusDeadline}
+          priceReview={priceReview}
           incoming={inbound}
           initialValue={editing === "new" ? intelligenceSeed?.data : undefined}
           readOnly={readOnly}
-          onClose={() => { setInbound(undefined); setEditing(null); setIntelligenceSeed(null); }}
+          onClose={() => { setFocusDeadline(false); setPriceReview(undefined); setInbound(undefined); setEditing(null); setIntelligenceSeed(null); }}
           onSave={async (item, id) => {
             const saved = await store.save(item.name, item, id, editing === "new" ? undefined : editing.updatedAt);
             setIntelligenceSeed(null);
@@ -335,6 +353,8 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
 }
 
 export function ProcurementEditor({
+  focusDeadline,
+  priceReview,
   incoming,
   record,
   initialValue,
@@ -342,6 +362,8 @@ export function ProcurementEditor({
   onClose,
   readOnly = false,
 }: {
+  focusDeadline?:boolean;
+  priceReview?: { sourceId:string; field:string };
   incoming?: ProcurementData;
   record?: StoredRecord<ProcurementData>;
   initialValue?: ProcurementData;
@@ -362,9 +384,31 @@ export function ProcurementEditor({
   );
   const [savedSnapshot, setSavedSnapshot] = useState(() => incoming || (initialValue && !record) ? "" : JSON.stringify(item));
   const dirty = JSON.stringify(item) !== savedSnapshot;
+  useEffect(()=>{
+    if(!focusDeadline)return;
+    const frame=requestAnimationFrame(()=>{
+      const el=document.querySelector<HTMLInputElement>("[data-sbk-deadline]");
+      el?.focus(); el?.scrollIntoView({block:"center"});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[focusDeadline]);
   const [expanded, setExpanded] = useState(false);
   const [selectionQuery,setSelectionQuery] = useState("");
-  const [tab, setTab] = useState<ProcurementSection>("main");
+  const [tab, setTab] = useState<ProcurementSection>(priceReview
+    ? priceReview.sourceId.startsWith("scenario:") ? "s2:finance" : "calculations"
+    : "main");
+  useEffect(() => {
+    if (!priceReview) return;
+    const frame = requestAnimationFrame(() => {
+      const row = Array.from(document.querySelectorAll<HTMLElement>("[data-price-source]"))
+        .find(node=>node.dataset.priceSource === priceReview.sourceId);
+      const target = Array.from(row?.querySelectorAll<HTMLElement>("[data-price-field]") ?? [])
+        .find(input=>input.dataset.priceField === priceReview.field);
+      (target ?? row)?.focus();
+      (target ?? row)?.scrollIntoView({block:"center"});
+    });
+    return () => cancelAnimationFrame(frame);
+  },[priceReview]);
   const activeStage = workflowStage(tab);
   const expertSection = stage2Section(tab);
   const [error, setError] = useState("");
@@ -411,18 +455,21 @@ export function ProcurementEditor({
   const protectedClose = () => { if (!saveInFlight.current) onClose(); };
   const { requestClose: checkClose, confirmation: discardConfirmation } = useUnsavedChanges(dirty, protectedClose);
   const requestClose = () => { if (!saveInFlight.current) checkClose(); };
-  const compliance = complianceSummary(item.requirements);
+  const liveContracts = contracts.loading||contracts.stale||contracts.error ? [] : contracts.records;
+  const liveStaff = staff.loading||staff.stale||staff.error ? [] : staff.records;
+  const compliance = reviewedMatrix(item,liveStaff,liveContracts);
   const rebid = useMemo(() => {
     try {
+      if (item.nmc > 0 && !rubleNmc(item)) throw new Error("Сначала подтвердите рублёвую цену. Переторжка с иностранной НМЦ недоступна.");
       if (item.nmcNotRequired === true && item.nmc === 0) throw new Error("Для переторжки нужна НМЦ, от которой считаются шаги снижения.");
       if (cost.trim() === "" || rebidVat === "") throw new Error("Укажите затраты без НДС и ставку НДС предложения.");
       const issue = amountIssue(cost);
       if (issue) throw new Error(issue);
-      return { steps: buildRebidSteps(item.nmc, Number(cost), stepCount, reduction, rebidPreset, rebidVat), error: "" };
+      return { steps: buildRebidSteps(rubleNmc(item), Number(cost), stepCount, reduction, rebidPreset, rebidVat), error: "" };
     } catch (reason) {
       return { steps: [], error: reason instanceof Error ? reason.message : String(reason) };
     }
-  }, [item.nmc, item.nmcNotRequired, cost, stepCount, reduction, rebidPreset, rebidVat]);
+  }, [item.nmc, item.nmcNotRequired, item.nmcCurrency, item.invitation, cost, stepCount, reduction, rebidPreset, rebidVat]);
   const { steps } = rebid;
   const update = <K extends keyof ProcurementData>(
     key: K,
@@ -512,6 +559,13 @@ export function ProcurementEditor({
       const current=await listRecords(team?"staff":"contract-experience");
       const allowed=freshLinks(links,current).filter(l=>team || ["discloseCustomer","discloseSubject","discloseAmount","discloseNumber"].every(k=>l.snapshot[k]===true));
       if(!links.length || links.length!==allowed.length) throw new Error("Снимок устарел, не выбран или раскрытие не разрешено. Проверьте раздел «Опыт и команда».");
+      if(team && item.requirements.some(row=>row.evidenceKind==="Сотрудник" && row.status!=="Неприменимо" &&
+        (row.mandatory||row.rule?.staffProof) && !criterion(item,row,current).confirmed))
+        throw new Error("Сверьте сотрудника, назначение и версию документа до выдачи состава команды.");
+      if(!team && item.requirements.some(row=>row.evidenceKind==="Опыт" && row.status!=="Неприменимо" &&
+        row.rule?.proofIds?.length && !criterion(item,row,undefined,current as StoredRecord<ContractData>[]).confirmed)){
+        throw Error("Сверьте требования и подтвердите актуальный подбор до выдачи справки.");
+      }
       const body=team?teamListBody(item):experienceReferenceBody(item);
       await writeTextFile(path,documentHtml(item,title,body));
     } catch (reason) {setError(String(reason))}
@@ -609,7 +663,7 @@ export function ProcurementEditor({
         ))}
       </nav>
       <div className="drawer-body">
-        <DecisionSummary item={item} navigate={setTab}/>
+        <DecisionSummary item={item} liveStaff={liveStaff} liveContracts={liveContracts} navigate={setTab}/>
         {([...item.team,...item.experience,...item.calculations]).some(l=>{
           const store=l.sourceModule==="staff"?staff:l.sourceModule==="calculator"?calculations:contracts;
           if(store.loading)return false;
@@ -703,6 +757,11 @@ export function ProcurementEditor({
                   onChange={(event) => update("nmcNotRequired", event.target.checked)} />
                 Заказчик не установил НМЦ
               </label>
+              <label>Валюта НМЦ
+                <input value={item.nmcCurrency ?? procurementCurrency(item)} maxLength={3}
+                  placeholder="Код валюты" onChange={e=>update("nmcCurrency",e.target.value.toUpperCase())}/>
+                {procurementCurrency(item)!=="RUB" && <small>Без подтверждённого пересчёта сумма не участвует в рублёвых расчётах.</small>}
+              </label>
               <label>
                 Статус
                 <select
@@ -752,7 +811,7 @@ export function ProcurementEditor({
                 Подача до
                 <input
                   type="date"
-                  value={item.submissionDeadline}
+                  data-sbk-deadline="" value={item.submissionDeadline}
                   onChange={(event) =>
                     update("submissionDeadline", event.target.value)
                   }
@@ -942,7 +1001,14 @@ export function ProcurementEditor({
             refresh={(key,old,current)=>{
               if(readOnly||saving||item.status==="Подана"||item.status==="Победа"||item.status==="Проигрыш")return;
               const replacement={...snapshot(old.sourceModule,current),id:old.id};
-              const requirements=item.requirements.map(r=>r.rule?.proofIds?.includes(old.id)?{...r,status:"Требует уточнения" as const}:r);
+              const requirements=item.requirements.map(r=>{
+                if(!r.rule?.proofIds?.includes(old.id)||r.status==="Неприменимо") return r;
+                if(old.sourceModule==="staff"&&r.rule.staffProof&&!staffProofChanged(r.rule,old,current.payload)) return r;
+                return {...r,status:"Требует уточнения" as const,history:[...r.history,{
+                  id:crypto.randomUUID(), changedAt:new Date().toISOString(), changedBy:item.responsible||"Пользователь",
+                  fromStatus:r.status,toStatus:"Требует уточнения" as const, comment:"Обновлено основание после сверки со справочником",
+                }]};
+              });
               setItem(markSignificantChange({...item,previousSnapshots:[...(item.previousSnapshots||[]),old],requirements,[key]:item[key].map(l=>l.id===old.id?replacement:l)}));
             }}
             remove={remove}
@@ -1316,7 +1382,7 @@ export function ProcurementEditor({
             ))}
           </>
         )}
-        {(tab === "exports" || tab==="s2:application") && <BidPackage item={item} id={record?.id} stamp={record?.updatedAt} dirty={dirty} readOnly={readOnly||saving} onChange={setItem} navigate={setTab}/>}
+        {(tab === "exports" || tab==="s2:application") && <BidPackage liveStaff={liveStaff} liveContracts={liveContracts} item={item} id={record?.id} stamp={record?.updatedAt} dirty={dirty} readOnly={readOnly||saving} onChange={setItem} navigate={setTab}/>}
         {tab === "exports" && (
           <>
             <h3>Документы заявки</h3>
@@ -1432,6 +1498,7 @@ export function ProcurementEditor({
         )}
         <div hidden={!expertSection}>
           <Stage2Workspace
+            liveStaff={liveStaff} liveContracts={liveContracts}
             section={expertSection || "overview"}
             readOnly={readOnly}
             item={item}
@@ -1531,7 +1598,7 @@ function LinkSelection({
             const current = records.find((record) => record.id === link.sourceId);
             const differences = snapshotDifferences(link.snapshot, current?.payload);
             return (
-            <div key={link.id}>
+            <div key={link.id} data-price-source={key === "calculations" ? `calculation:${link.id}` : undefined} tabIndex={key === "calculations" ? -1 : undefined}>
               <span>
                 <strong>{link.title}</strong>
                 <small>

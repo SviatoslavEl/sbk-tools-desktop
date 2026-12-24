@@ -50,7 +50,7 @@ export function CompanyExcelDialog({ sets, companies, archived, fresh, onClose }
               onChange={e=>setColumns(e.target.checked?[...columns,key]:columns.filter(c=>c!==key))} />
             {companyColumnLabels[key]}
           </label>)}</div>
-          <small>Рабочие контакты и лица, принимающие решения, доступны только редактору по явному выбору.</small>
+          <small>Контакты доступны редактору по явному выбору. Для каждого лица будет создана отдельная строка.</small>
         </fieldset>
       </>}
       {error&&<p className="notice error" role="alert">{error}</p>}

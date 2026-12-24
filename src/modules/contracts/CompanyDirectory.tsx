@@ -1,3 +1,4 @@
+import { visibleRegistration } from "./companies";
 import {eligibleLicense} from "./evidence";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -297,7 +298,7 @@ export function CompanyNameField({
   onChange: (name: string, id: string) => void;
 }) {
   const resolution = resolveCompanyReference(companyId, value, companies);
-  const available = companies
+  const available = companies.filter(c=>!c.accessDenied)
     .filter(
       (company) =>
         (!company.archived && company.scope === (role === "ours" ? "internal" : "external")) ||
@@ -342,7 +343,7 @@ export function CompanyNameField({
           </option>
           {available.map((company) => (
             <option key={company.id} value={company.id}>
-              {company.shortName || company.name}{company.archived ? company.id === companyId ? " (в архиве — текущая связь)" : " (в архиве)" : ""} · ИНН {company.inn || "не указан"} · ID {company.id}
+              {company.shortName || company.name}{company.archived ? company.id === companyId ? " (в архиве — текущая связь)" : " (в архиве)" : ""} · ИНН {company.restrictedFields?.includes("inn") ? "скрыт" : company.inn || "не указан"} · ID {company.id}
             </option>
           ))}
           <option value="__manual">+ Ввести новую компанию</option>
@@ -387,7 +388,9 @@ export function CompanyDirectoryDialog({
       companies
         .filter((company) => {
           if (filter !== "all" && company.scope !== filter) return false;
-          return [company.name, company.shortName, company.inn, company.ogrn, ...companyDocumentFields(company), ...company.authorizedSigners.flatMap((person) => [person.fullName, person.position, person.powerOfAttorneyNumber])]
+          if(company.accessDenied)return false;
+          const registration=visibleRegistration(company);
+          return [company.name, company.shortName, registration.inn, registration.ogrn, ...companyDocumentFields(company), ...company.authorizedSigners.flatMap((person) => [person.fullName, person.position, person.powerOfAttorneyNumber])]
             .join(" ")
             .toLocaleLowerCase("ru")
             .includes(search.toLocaleLowerCase("ru"));
@@ -506,8 +509,8 @@ export function CompanyDirectoryDialog({
                           </span>
                         </td>
                         <td>
-                          {company.inn || "—"}
-                          {company.kpp ? ` / ${company.kpp}` : ""}
+                          {company.restrictedFields?.includes("inn") ? "ИНН скрыт" : company.inn || "—"}
+                          {visibleRegistration(company).kpp ? ` / ${company.kpp}` : ""}
                         </td>
                         <td>
                           {relationships.length
@@ -605,7 +608,7 @@ export function CompanyEditor({
   const staging = useRef({ active: true, busy: false, used: false });
   const innHintId = useId();
   const innValidation = validateCompanyInn(item, companies);
-  const innMessage = innValidation.error || innValidation.warning;
+  const innMessage = item.restrictedFields?.includes("inn") ? "ИНН скрыт" : innValidation.error || innValidation.warning;
   useEffect(() => {
     const session = staging.current;
     session.active = true;
@@ -712,6 +715,13 @@ export function CompanyEditor({
               onChange={(event) => update("shortName", event.target.value)}
             />
           </label>
+          <label>Тип регистрации
+            <select value={item.legalType??""} onChange={event=>update("legalType",event.target.value as CompanyCard["legalType"]||undefined)}>
+              <option value="">Не уточнён</option><option value="domestic">Российская организация</option>
+              <option value="branch">Филиал в РФ</option><option value="individual">ИП в РФ</option>
+              <option value="foreign">Иностранная организация</option>
+            </select>
+          </label>
           <label>
             ИНН
             <input
@@ -719,17 +729,17 @@ export function CompanyEditor({
               aria-invalid={Boolean(innValidation.error)}
               aria-describedby={`${innHintId}${innMessage ? ` ${innHintId}-message` : ""}`}
               inputMode="numeric"
-              value={item.inn}
+              disabled={item.restrictedFields?.includes("inn")} value={visibleRegistration(item).inn}
               onChange={(event) => update("inn", event.target.value)}
             />
-            <small id={innHintId} className="help-text">{companyInnFormatHint}</small>
+            <small id={innHintId} className="help-text">{item.legalType==="foreign" ? "Российский ИНН при наличии." : item.scope==="internal" ? "Для российского участника закупки требуется ИНН. Проверьте 10 или 12 цифр." : companyInnFormatHint}</small>
             {innMessage && <small id={`${innHintId}-message`} className={innValidation.error ? "field-error" : "notice warning"} role="status">{innMessage}</small>}
           </label>
           <label>
             КПП
             <input
               inputMode="numeric"
-              value={item.kpp}
+              disabled={item.restrictedFields?.includes("kpp")} value={visibleRegistration(item).kpp}
               onChange={(event) => update("kpp", event.target.value)}
             />
           </label>
@@ -737,7 +747,7 @@ export function CompanyEditor({
             ОГРН
             <input
               inputMode="numeric"
-              value={item.ogrn}
+              disabled={item.restrictedFields?.includes("ogrn")} value={visibleRegistration(item).ogrn}
               onChange={(event) => update("ogrn", event.target.value)}
             />
           </label>
@@ -756,7 +766,7 @@ export function CompanyEditor({
             />
           </label>
         </div>
-        {!!item.nameHistory?.length&&<details className="experience-panel"><summary>История реквизитов</summary>{item.nameHistory.map((h,i)=><p key={i}>{h.name} · ИНН {h.inn||"—"} · ОГРН {h.ogrn||"—"} · до {h.to}</p>)}</details>}
+        {!!item.nameHistory?.length&&<details className="experience-panel"><summary>История реквизитов</summary>{visibleRegistration(item).nameHistory?.map((h,i)=><p key={i}>{h.name} · ИНН {h.inn||"—"} · ОГРН {h.ogrn||"—"} · до {h.to}</p>)}</details>}
         {(item.documents??[]).some(d=>d.type==="Лицензия")&&<LicenseCheck item={item}/>}
         <CompanyDocumentsEditor ownerId={item.id} documents={item.documents ?? []} onChange={(documents) => update("documents", documents)}
           upload={upload} readOnly={readOnly} revealKey={revealInvalidBlocks} />

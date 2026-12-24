@@ -85,6 +85,22 @@ describe.each([false, true])("Remote via internet = %s", online => {
     expect(values.size).toBe(0);
   });
 
+  it("exchanges requests and refusals without sending any image or disturbing legacy messages", async () => {
+    const { host, connect } = await room(online);
+    const guest = await connect();
+    const standby = { ...empty, screen: "ready::" };
+    const ask = { ...empty, screen: "unavailable:1234567890abcdef:" };
+    const decline = { ...empty, screen: "ready::1234567890abcdef" };
+    await host.tick(standby);
+    expect((await guest.tick(ask)).remote).toEqual({ ...mac, ...standby });
+    expect((await host.tick(decline)).remote).toEqual({ ...win, ...ask });
+    expect((await guest.tick(standby)).remote).toEqual({ ...mac, ...decline });
+    expect((await host.tick(empty)).remote).toEqual({ ...win, ...standby });
+    expect((await guest.tick()).remote).toEqual({ ...mac, ...empty });
+    await expect(host.tick({ ...empty, screen: "a".repeat(49) })).rejects.toThrow();
+    await Promise.all([host.close(), guest.close()]);
+  });
+
   it("does not deliver withdrawn content after a delayed read", async () => {
     const { host, connect, store } = await room(online);
     const guest = await connect();

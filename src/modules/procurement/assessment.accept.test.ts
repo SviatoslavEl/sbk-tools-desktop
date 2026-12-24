@@ -119,7 +119,7 @@ describe("Проверка условий и комплекта", () => {
     expect(score({ facts: "1000;190", perUnit: 200 })).toBe(0);
     expect(score({ facts: "1000;200", perUnit: 200 })).toBe(7);
     expect(
-      score({ facts: "201;202", method: "scale", scale: "300:2;500:7" }),
+      score({ facts: "201;202", method: "scale", scaleMode: "standalone", scale: "300:2;500:7" }),
     ).toBe(2);
     expect(score({ facts: "201;202", method: "unknown" })).toBe(0);
     expect(score({ facts: "201;202", method: "proportion", decimals: 1 })).toBe(

@@ -1,3 +1,5 @@
+import { marginGapMinor, moneyMinor, rubles as moneyFromMinor } from "./money";
+import { activeSchedule, stageCharges } from "./financing";
 import { amountIssue, MAX_AMOUNT } from "./amount";
 import { GroupedNumberInput, numberRangeIssue } from "../../components/GroupedNumberInput";
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
@@ -23,7 +25,8 @@ import {
 } from "./types";
 
 const money = (value: number) => new Intl.NumberFormat("ru-RU", {
-  maximumFractionDigits: 0,
+  maximumFractionDigits: 2,
+  minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
 }).format(Number.isFinite(value) ? value : 0) + " ₽";
 
 const percent = (value: number) => Number.isFinite(value) ? `${value.toFixed(1)}%` : "—";
@@ -39,12 +42,13 @@ function restoredCalculatorData(value: unknown) {
   }
 }
 
-function NumberField({ value, onChange, min, max, suffix }: {
+function NumberField({ value, onChange, min, max, suffix, decimals = 2 }: {
   value: number;
   onChange: (value: number) => void;
   min?: number;
   max?: number;
   suffix?: string;
+  decimals?: 2 | 4;
 }) {
   const id = useId();
   const reportValidity = useContext(NumberValidityContext);
@@ -52,7 +56,7 @@ function NumberField({ value, onChange, min, max, suffix }: {
   useEffect(() => setText((current) => current && Number(current) === value ? current : String(value)), [value]);
   const rubles = suffix === "₽";
   const ceiling = max ?? (rubles ? MAX_AMOUNT : undefined);
-  const issue = !text.trim() ? "Введите число." : (rubles && amountIssue(text)) || numberRangeIssue(text, min, ceiling);
+  const issue = !text.trim() ? "Введите число." : (rubles && amountIssue(text, decimals)) || numberRangeIssue(text, min, ceiling);
   const invalid = Boolean(issue);
   useEffect(() => {
     reportValidity(id, invalid);
@@ -62,14 +66,14 @@ function NumberField({ value, onChange, min, max, suffix }: {
     <GroupedNumberInput
       min={min}
       max={ceiling}
-      step={rubles ? 0.01 : undefined}
+      step={rubles ? 10 ** -decimals : undefined}
       aria-describedby={invalid ? id : undefined}
       value={text}
       aria-invalid={invalid}
       onValueChange={(next) => {
         setText(next);
         const numeric = Number(next);
-        if (next.trim() !== "" && Number.isFinite(numeric) && !(rubles && amountIssue(next))) onChange(numeric);
+        if (next.trim() !== "" && Number.isFinite(numeric) && !(rubles && amountIssue(next, decimals))) onChange(numeric);
       }}
     />
     {suffix && <span>{suffix}</span>}
@@ -152,6 +156,12 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   const result = useMemo(() => calculate(data), [data]);
   const calculationValid = result.valid && invalidNumberFields.size === 0;
   const resultStatus = calculationValid ? result.status : "danger";
+  const gap = calculationValid && result.priceNet > 0 && resultStatus === "danger"
+    ? marginGapMinor(moneyMinor(result.profit), moneyMinor(result.priceNet), data.minMargin) : 0n;
+  const floor = data.minMargin.toLocaleString("ru-RU", {maximumFractionDigits: 12}) + "%";
+  const marginLabel = !calculationValid || !result.priceNet ? "—"
+    : gap > 0n && Number(result.margin.toFixed(1)) >= data.minMargin ? "< " + floor : percent(result.margin);
+  const gapNotice = gap > 0n ? `До маржи ${floor} не хватает ${money(moneyFromMinor(gap))} прибыли при текущей выручке.` : "";
   const scenarios = useMemo(() => priceScenarios(data), [data]);
   const recommendation = useMemo(() => recommendPrice(data), [data]);
   const reportNumberValidity = useCallback((id: string, invalid: boolean) => {
@@ -363,7 +373,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
     {!chatSession && saved.error && <div className="notice error"><strong>База недоступна.</strong><span>{saved.error}</span><button type="button" onClick={() => void saved.reload()}>Повторить загрузку</button></div>}
     {formError && <div className="notice error" role="alert"><strong>Проверьте результат действия.</strong><span>{formError}</span></div>}
     <div className="calculator-layout">
-      {(experienceMode === "expert" || step < 4) && <aside className={`surface calculator-live-summary ${resultStatus}`} aria-label="Текущий итог расчёта"><div><span>Цена с НДС</span><strong>{calculationValid ? money(result.priceGross) : "Проверьте поля"}</strong></div><div><span>Прибыль</span><strong>{calculationValid ? money(result.profit) : "—"}</strong></div><div><span>Маржа</span><strong>{calculationValid ? percent(result.margin) : "—"}</strong></div><small>{!calculationValid ? result.issues.find((issue) => issue.blocking)?.message || "Исправьте неверно заполненные числовые поля." : resultStatus === "danger" ? "Убыток или маржа ниже порога" : resultStatus === "warning" ? "Маржа ниже желаемой" : "По текущим данным"}{experienceMode === "guided" && " · подробный итог на шаге 5"}</small></aside>}
+      {(experienceMode === "expert" || step < 4) && <aside className={`surface calculator-live-summary ${resultStatus}`} aria-label="Текущий итог расчёта"><div><span>Цена с НДС</span><strong>{calculationValid ? money(result.priceGross) : "Проверьте поля"}</strong></div><div><span>Прибыль</span><strong>{calculationValid ? money(result.profit) : "—"}</strong></div><div><span>Маржа</span><strong>{marginLabel}</strong></div><small>{!calculationValid ? result.issues.find((issue) => issue.blocking)?.message || "Исправьте неверно заполненные числовые поля." : resultStatus === "danger" ? gapNotice || "Убыток или маржа ниже порога" : resultStatus === "warning" ? "Маржа ниже желаемой" : "По текущим данным"}{experienceMode === "guided" && " · подробный итог на шаге 5"}</small></aside>}
       <section className="input-column" hidden={experienceMode === "guided" && step === 4}>
         <div className="surface" hidden={!visibleStep(0)}>
           <div className="surface-title"><h2>Основные параметры</h2></div>
@@ -388,7 +398,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
               <label>Целевой показатель<select value={data.targetType} onChange={(event) => update("targetType", event.target.value as CalculatorData["targetType"])}><option value="margin">Маржа</option><option value="markup">Наценка</option></select></label>
               <label>Значение<NumberField value={data.targetValue} min={-99} max={data.targetType === "margin" ? 99 : 10_000} onChange={(value) => update("targetValue", value)} suffix="%" /></label>
             </> : <>
-              <label>Предлагаемая цена<NumberField value={data.proposedPrice} min={0} onChange={(value) => update("proposedPrice", value)} suffix="₽" /></label>
+              <label>Предлагаемая цена<NumberField value={data.proposedPrice} decimals={4} min={0} onChange={(value) => update("proposedPrice", value)} suffix="₽" /></label>
               <label>Формат цены<select value={data.priceAmountType} onChange={(event) => update("priceAmountType", event.target.value as CalculatorData["priceAmountType"])}><option value="with-vat">С НДС</option><option value="without-vat">Без НДС</option></select></label>
             </>}
             <label>НДС заказчику<VatSelect value={data.priceVatRate} onChange={(value) => update("priceVatRate", value)} /></label>
@@ -411,11 +421,11 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
             </div>}
             <Subcontractors items={data.subcontractors} onChange={(items) => update("subcontractors", items)} />
             <label className="checkbox-row"><input type="checkbox" checked={data.currencyComponentEnabled} onChange={(event) => update("currencyComponentEnabled", event.target.checked)} /> Учитывать валютную составляющую по фиксированному курсу</label>
-            {data.currencyComponentEnabled && <div className="form-grid compact"><label>Валюта<select value={data.foreignCurrency} onChange={(event) => update("foreignCurrency", event.target.value as CalculatorData["foreignCurrency"])}><option>USD</option><option>EUR</option><option>CNY</option></select></label><label>Сумма<NumberField value={data.foreignAmount} min={0} onChange={(value) => update("foreignAmount", value)} suffix={data.foreignCurrency} /></label><label>Курс к рублю<NumberField value={data.exchangeRate} min={0.0001} onChange={(value) => update("exchangeRate", value)} suffix="₽" /></label><div className="metric-inline"><span>В затратах</span><strong>{money(data.foreignAmount * data.exchangeRate)}</strong></div></div>}
+            {data.currencyComponentEnabled && <div className="form-grid compact"><label>Валюта<select value={data.foreignCurrency} onChange={(event) => update("foreignCurrency", event.target.value as CalculatorData["foreignCurrency"])}><option>USD</option><option>EUR</option><option>CNY</option></select></label><label>Сумма<NumberField value={data.foreignAmount} min={0} onChange={(value) => update("foreignAmount", value)} suffix={data.foreignCurrency} /></label><label>Курс к рублю<NumberField value={data.exchangeRate} min={0.0001} onChange={(value) => update("exchangeRate", value)} suffix="₽ за ед." /></label><div className="metric-inline"><span>В затратах</span><strong>{money(data.foreignAmount * data.exchangeRate)}</strong></div></div>}
             <label className="checkbox-row"><input type="checkbox" checked={data.financingEnabled} onChange={(event) => update("financingEnabled", event.target.checked)} /> Учитывать стоимость финансирования и гарантий</label>
             {data.financingEnabled && <div className="form-grid compact">
-              <label>Аванс<NumberField value={data.advancePercent} min={0} max={100} onChange={(value) => update("advancePercent", value)} suffix="%" /></label>
-              <label>Отсрочка<NumberField value={data.paymentDelayDays} min={0} max={3650} onChange={(value) => update("paymentDelayDays", value)} suffix="дней" /></label>
+              {!activeSchedule(data) && <><label>Аванс<NumberField value={data.advancePercent} min={0} max={100} onChange={(value) => update("advancePercent", value)} suffix="%" /></label>
+              <label>Отсрочка<NumberField value={data.paymentDelayDays} min={0} max={3650} onChange={(value) => update("paymentDelayDays", value)} suffix="дней" /></label></>}
               <label>Ставка финансирования<NumberField value={data.annualFinancingRate} min={0} max={1000} onChange={(value) => update("annualFinancingRate", value)} suffix="%" /></label>
               <label>Период ставки<select value={data.financingRatePeriod} onChange={(event) => update("financingRatePeriod", event.target.value as CalculatorData["financingRatePeriod"])}><option value="annual">в год</option><option value="monthly">в месяц</option></select></label>
               <label className="checkbox-row"><input type="checkbox" checked={data.factoringEnabled} onChange={(event) => update("factoringEnabled", event.target.checked)} /> Факторинг / ранняя выплата</label>
@@ -423,9 +433,9 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
               <label>Гарантия заявки<NumberField value={data.bidGuaranteeCost} min={0} onChange={(value) => update("bidGuaranteeCost", value)} suffix="₽" /></label>
               <label>Гарантия исполнения<NumberField value={data.performanceGuaranteeCost} min={0} onChange={(value) => update("performanceGuaranteeCost", value)} suffix="₽" /></label>
               <label>Гарантия аванса<NumberField value={data.advanceGuaranteeCost} min={0} onChange={(value) => update("advanceGuaranteeCost", value)} suffix="₽" /></label>
-              <label>Резерв роста стоимости<NumberField value={data.costGrowthReservePercent} min={0} max={100} onChange={(value) => update("costGrowthReservePercent", value)} suffix="% прямых затрат" /></label>
+              <label>Резерв роста стоимости<NumberField value={data.costGrowthReservePercent} min={0} max={100} onChange={(value) => update("costGrowthReservePercent", value)} suffix="%" /><small>База с валютной частью · {money(result.financing.reserveBase)}</small></label>
             </div>}
-            {data.financingEnabled && <PaymentStages data={data} setData={setData} />}
+            {data.financingEnabled && <PaymentStages data={data} setData={setData} result={result} />}
           </div>
         </details>
 
@@ -447,9 +457,10 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
           <div className="surface-body">
             <span className="eyebrow">Цена для заказчика с НДС</span>
             <strong className="hero-number">{calculationValid ? money(result.priceGross) : "Расчёт невозможен"}</strong>
+            {gapNotice && <p className="notice warning">{gapNotice}</p>}
             <div className="metric-grid">
               <div><span>Прибыль</span><strong>{money(result.profit)}</strong></div>
-              <div><span>Маржа</span><strong>{percent(result.margin)}</strong></div>
+              <div><span>Маржа</span><strong>{marginLabel}</strong></div>
               <div><span>Без НДС</span><strong>{money(result.priceNet)}</strong></div>
               <div><span>Наценка на полные затраты</span><strong>{percent(result.markup)}</strong></div>
               <div><span>Выходной НДС</span><strong>{money(result.outputVat)}</strong></div>
@@ -463,7 +474,8 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
               <div><span>Полные затраты</span><strong>{money(result.fullCosts)}</strong></div>
               <div><span>Рентабельность полных затрат</span><strong>{percent(result.profitability)}</strong></div>
             </div>
-            <details className="formula-details"><summary>Как получены цена и прибыль</summary><div><span>Полные затраты = прямые {money(result.directCosts)} + валюта {money(result.currencyCost)} + дополнительные {money(result.additionalCosts)} + агент {money(result.agentCommission)} + финансирование {money(result.financingCost)}</span><strong>{money(result.fullCosts)}</strong><span>Прибыль = цена без НДС {money(result.priceNet)} − полные затраты {money(result.fullCosts)}</span><strong>{money(result.profit)}</strong><span>Маржа = прибыль ÷ цена без НДС; наценка = прибыль ÷ полные затраты</span><strong>{percent(result.margin)} / {percent(result.markup)}</strong>{result.expenseResults.map((expense) => <small key={expense.id}>{expense.name}: {expense.explanation} → {money(expense.effectiveCost)}</small>)}</div></details>
+            {data.financingEnabled && <FinancingSummary data={data} result={result} />}
+            <details className="formula-details"><summary>Как получены цена и прибыль</summary><div><span>Полные затраты = прямые {money(result.directCosts)} + валюта {money(result.currencyCost)} + дополнительные {money(result.additionalCosts)} + агент {money(result.agentCommission)} + финансирование {money(result.financingCost)}</span><strong>{money(result.fullCosts)}</strong><span>Прибыль = цена без НДС {money(result.priceNet)} − полные затраты {money(result.fullCosts)}</span><strong>{money(result.profit)}</strong><span>Маржа = прибыль ÷ цена без НДС; наценка = прибыль ÷ полные затраты</span><strong>{marginLabel} / {percent(result.markup)}</strong>{result.expenseResults.map((expense) => <small key={expense.id}>{expense.name}: {expense.explanation}{expense.baseAmount != null && ` · ${money(expense.baseAmount)}`} → {money(expense.effectiveCost)}</small>)}</div></details>
             {!calculationValid && <div className="notice error"><strong>Цена не рассчитана.</strong><span>{result.issues.find((issue) => issue.blocking)?.message || "Исправьте неверно заполненные числовые поля."}</span></div>}
             {calculationValid && result.status === "danger" && <div className="notice warning"><strong>Проверьте цену.</strong><span>Расчёт убыточный или находится ниже установленного порога.</span></div>}
             {recommendation && !recommendation.valid && <div className="notice error"><strong>Рекомендация недоступна.</strong><span>{recommendation.issue?.message}</span></div>}
@@ -508,16 +520,72 @@ function ExpensesTable({ data, setData, result }: { data: CalculatorData; setDat
     <div className="surface-body expense-table-wrap"><table className="expense-table"><thead><tr><th>Вкл.</th><th>Название и категория</th><th>Тип и база</th><th>Значение</th><th>Сумма</th><th aria-label="Действия" /></tr></thead><tbody>
       {data.expenses.map((expense) => {
         const calculated = result.expenseResults.find((item) => item.id === expense.id);
-        return <tr key={expense.id}><td><input aria-label={`Учитывать ${expense.name}`} type="checkbox" checked={expense.enabled} onChange={(event) => updateExpense(expense.id, { enabled: event.target.checked })} /></td><td><input aria-label="Название расхода" value={expense.name} onChange={(event) => updateExpense(expense.id, { name: event.target.value })} /><input aria-label="Категория расхода" className="sub-input" value={expense.category} onChange={(event) => updateExpense(expense.id, { category: event.target.value })} /></td><td><select value={expense.type} onChange={(event) => updateExpense(expense.id, { type: event.target.value as Expense["type"] })}><option value="fixed">Сумма</option><option value="percent">Процент</option></select>{expense.type === "percent" && <><select value={expense.percentBase} onChange={(event) => updateExpense(expense.id, { percentBase: event.target.value as Expense["percentBase"] })}><option value="cost">от прямых затрат</option><option value="contract-price">от цены контракта</option><option value="custom">от своей базы</option></select>{expense.percentBase === "contract-price" && <select aria-label="Формат базы цены" value={expense.percentPriceBase} onChange={(event) => updateExpense(expense.id, { percentPriceBase: event.target.value as Expense["percentPriceBase"] })}><option value="net">цена без НДС</option><option value="gross">цена с НДС</option></select>}</>}</td><td><NumberField value={expense.value} min={0} onChange={(value) => updateExpense(expense.id, { value })} suffix={expense.type === "percent" ? "%" : "₽"} />{expense.type === "percent" && expense.percentBase === "custom" && <NumberField value={expense.customBase || 0} min={0} onChange={(value) => updateExpense(expense.id, { customBase: value })} suffix="₽ база" />}<select aria-label="Налоговый режим расхода" value={expense.taxRegime} onChange={(event) => updateExpense(expense.id, { taxRegime: event.target.value as Expense["taxRegime"] })}><option value="no-vat">без НДС / УСН</option><option value="vat-payer">плательщик НДС</option></select>{expense.taxRegime === "vat-payer" && <><VatSelect value={expense.vatRate} onChange={(value) => updateExpense(expense.id, { vatRate: value })} /><label className="checkbox-row"><input type="checkbox" checked={expense.inputVatDeductible} onChange={(event) => updateExpense(expense.id, { inputVatDeductible: event.target.checked })} /> к вычету</label></>}</td><td><strong>{money(calculated?.effectiveCost || 0)}</strong><small>{calculated?.explanation}</small></td><td><div className="row-actions"><button className="icon-button" type="button" title="Дублировать" onClick={() => setData((current) => ({ ...current, expenses: [...current.expenses, { ...expense, id: crypto.randomUUID(), name: `${expense.name} — копия` }] }))}>⧉</button><button className="icon-button danger" type="button" title="Удалить" onClick={() => setData((current) => ({ ...current, expenses: current.expenses.filter((item) => item.id !== expense.id) }))}>×</button></div></td></tr>;
+        return <tr key={expense.id}><td><input aria-label={`Учитывать ${expense.name}`} type="checkbox" checked={expense.enabled} onChange={(event) => updateExpense(expense.id, { enabled: event.target.checked })} /></td><td><input aria-label="Название расхода" value={expense.name} onChange={(event) => updateExpense(expense.id, { name: event.target.value })} /><input aria-label="Категория расхода" className="sub-input" value={expense.category} onChange={(event) => updateExpense(expense.id, { category: event.target.value })} /></td><td><select value={expense.type} onChange={(event) => updateExpense(expense.id, { type: event.target.value as Expense["type"] })}><option value="fixed">Сумма</option><option value="percent">Процент</option></select>{expense.type === "percent" && <><select value={expense.percentBase} onChange={(event) => updateExpense(expense.id, { percentBase: event.target.value as Expense["percentBase"] })}><option value="cost">прямые затраты без валютной части</option><option value="contract-price">от цены контракта</option><option value="custom">от своей базы</option></select>{expense.percentBase === "contract-price" && <select aria-label="Формат базы цены" value={expense.percentPriceBase} onChange={(event) => updateExpense(expense.id, { percentPriceBase: event.target.value as Expense["percentPriceBase"] })}><option value="net">цена без НДС</option><option value="gross">цена с НДС</option></select>}</>}</td><td><NumberField value={expense.value} min={0} onChange={(value) => updateExpense(expense.id, { value })} suffix={expense.type === "percent" ? "%" : "₽"} />{expense.type === "percent" && expense.percentBase === "custom" && <NumberField value={expense.customBase || 0} min={0} onChange={(value) => updateExpense(expense.id, { customBase: value })} suffix="₽ база" />}<select aria-label="Налоговый режим расхода" value={expense.taxRegime} onChange={(event) => updateExpense(expense.id, { taxRegime: event.target.value as Expense["taxRegime"] })}><option value="no-vat">без НДС / УСН</option><option value="vat-payer">плательщик НДС</option></select>{expense.taxRegime === "vat-payer" && <><VatSelect value={expense.vatRate} onChange={(value) => updateExpense(expense.id, { vatRate: value })} /><label className="checkbox-row"><input type="checkbox" checked={expense.inputVatDeductible} onChange={(event) => updateExpense(expense.id, { inputVatDeductible: event.target.checked })} /> к вычету</label></>}</td><td><strong>{money(calculated?.effectiveCost || 0)}</strong><small>{calculated?.explanation}{calculated?.baseAmount != null && ` · ${money(calculated.baseAmount)}`}</small></td><td><div className="row-actions"><button className="icon-button" type="button" title="Дублировать" onClick={() => setData((current) => ({ ...current, expenses: [...current.expenses, { ...expense, id: crypto.randomUUID(), name: `${expense.name} — копия` }] }))}>⧉</button><button className="icon-button danger" type="button" title="Удалить" onClick={() => setData((current) => ({ ...current, expenses: current.expenses.filter((item) => item.id !== expense.id) }))}>×</button></div></td></tr>;
       })}
     </tbody></table><div className="total-row"><span>Всего дополнительных расходов</span><strong>{money(result.expensesTotal)}</strong></div></div>
   </div>;
 }
 
-function PaymentStages({ data, setData }: { data: CalculatorData; setData: Dispatch<SetStateAction<CalculatorData>> }) {
+export function FinancingSummary({ data, result }: { data: CalculatorData; result: CalculationResult }) {
+  const {financing} = result;
+  return <details className="formula-details">
+    <summary>Финансирование и гарантии · {money(financing.total)}</summary>
+    <div>
+      {financing.stages.map(stage=><small key={stage.id}>
+        <strong>{stage.name}</strong> · {stage.kind === "advance" ? "аванс" : stage.kind === "payment" ? "платёж" : "тип не указан"}
+        <br/>База {money(stage.base)} · {stage.sharePercent}% цены с НДС
+        <br/>Проценты {stage.charges.interest
+          ? `${financing.rate}% × ${stage.delayDays} дн. / ${financing.period} дн. = ${money(stage.interest)}`
+          : "не начисляются"}
+        <br/>Комиссия {stage.charges.commission && data.factoringEnabled
+          ? `${financing.commissionRate}% = ${money(stage.commission)}`
+          : "не начисляется"}
+      </small>)}
+      <span>Проценты {money(financing.interest)} · Комиссия {money(financing.commission)}</span>
+      <span>Гарантии {money(financing.guarantees)}</span>
+      <span>Резерв {data.costGrowthReservePercent}% от {money(financing.reserveBase)} с учётом валютной части · {money(financing.reserve)}</span>
+    </div>
+  </details>;
+}
+
+export function PaymentStages({ data, setData, result }: { data: CalculatorData; setData: Dispatch<SetStateAction<CalculatorData>>; result: CalculationResult }) {
   const update = (id: string, patch: Partial<CalculatorData["paymentStages"][number]>) => setData((current) => ({ ...current, paymentStages: current.paymentStages.map((stage) => stage.id === id ? { ...stage, ...patch } : stage) }));
   const total = data.paymentStages.reduce((sum, stage) => sum + stage.sharePercent, 0);
-  return <div className="repeatable-block"><div className="inline-heading"><div><h3>График платежей</h3><p>{data.paymentStages.length ? `Сумма долей: ${total.toFixed(1)}%` : "Если не задан, используются общий аванс и отсрочка."}</p></div><button className="secondary small" type="button" onClick={() => setData((current) => ({ ...current, paymentStages: [...current.paymentStages, { id: crypto.randomUUID(), name: `Этап ${current.paymentStages.length + 1}`, sharePercent: 0, delayDays: 0, plannedDate: "" }] }))}>Добавить этап</button></div>{data.paymentStages.map((stage) => <div className="payment-stage-row" key={stage.id}><input aria-label="Название этапа" value={stage.name} onChange={(event) => update(stage.id, { name: event.target.value })} /><label>Доля, %<NumberField value={stage.sharePercent} min={0} max={100} onChange={(value) => update(stage.id, { sharePercent: value })} /></label><label>Отсрочка, дней<NumberField value={stage.delayDays} min={0} max={3650} onChange={(value) => update(stage.id, { delayDays: value })} /></label><label>Плановая дата<input type="date" value={stage.plannedDate} onChange={(event) => update(stage.id, { plannedDate: event.target.value })} /></label><button className="icon-button danger" type="button" onClick={() => setData((current) => ({ ...current, paymentStages: current.paymentStages.filter((item) => item.id !== stage.id) }))}>×</button></div>)}</div>;
+  return <div className="repeatable-block">
+    <div className="inline-heading">
+      <div>
+        <h3>График платежей</h3>
+        <p>{activeSchedule(data) ? `Сумма долей ${Number(total.toFixed(9)).toLocaleString("ru-RU",{maximumFractionDigits:9})}%. Укажите все платежи, включая аванс.` : "Без графика проценты и комиссия начисляются на остаток после аванса."}</p>
+      </div>
+      <button className="secondary small" type="button" onClick={() => setData((current) => ({
+        ...current, paymentStages: [...current.paymentStages, { id: crypto.randomUUID(), name: `Этап ${current.paymentStages.length + 1}`,
+          kind:"payment", sharePercent: 0, delayDays: 0, plannedDate: "" }],
+      }))}>Добавить этап</button>
+    </div>
+    {result.issues.filter(issue=>issue.field==="paymentStages").map(issue=>
+      <div className={`notice ${issue.blocking ? "error" : "warning"}`} role={issue.blocking?"alert":"status"} key={issue.message}>{issue.message}</div>)}
+    {data.paymentStages.map(stage => {
+      const charges = stageCharges(stage);
+      return <div className="payment-stage-row" key={stage.id}>
+        <input aria-label="Название этапа" value={stage.name} onChange={(event) => update(stage.id, { name: event.target.value })} />
+        <label>Тип платежа<select value={stage.kind ?? ""} onChange={event=>update(stage.id,{
+            kind:event.target.value==="advance" ? "advance" : "payment", chargeInterest:undefined, chargeCommission:undefined,
+          })}>
+          {!stage.kind && <option value="" disabled>Уточните тип</option>}
+          <option value="advance">Аванс</option><option value="payment">Платёж</option>
+        </select></label>
+        <label>Доля, %<NumberField value={stage.sharePercent} min={0} max={100} onChange={value => update(stage.id, { sharePercent:value })} /></label>
+        <label>Отсрочка, дней<NumberField value={stage.delayDays} min={0} max={3650} onChange={value => update(stage.id, { delayDays:value })} /></label>
+        <label>Плановая дата<input type="date" value={stage.plannedDate} onChange={event => update(stage.id, { plannedDate:event.target.value })} /></label>
+        <label className="checkbox-row"><input type="checkbox" checked={charges.interest}
+          onChange={event=>update(stage.id,{chargeInterest:event.target.checked})} />Начислять проценты</label>
+        {data.factoringEnabled && <label className="checkbox-row"><input type="checkbox" checked={charges.commission}
+          onChange={event=>update(stage.id,{chargeCommission:event.target.checked})} />Начислять комиссию</label>}
+        <button className="icon-button danger" type="button" aria-label={`Удалить этап ${stage.name}`}
+          onClick={() => setData(current => ({ ...current, paymentStages: current.paymentStages.filter(item => item.id !== stage.id) }))}>×</button>
+      </div>;
+    })}
+  </div>;
 }
 
 function Subcontractors({ items, onChange }: { items: Subcontractor[]; onChange: (items: Subcontractor[]) => void }) {

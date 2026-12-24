@@ -140,7 +140,7 @@ const helpText: Record<ToolId | "devices", string> = {
     "Архивные расчёты, договоры и кадровые карточки можно восстановить. Окончательное удаление также удаляет историю и связанные файлы.",
   proposals: "Создавайте предложение по шагам. Данные сторон и цены сохраняются снимком; изменения справочника не меняют готовое КП. Внутренние заметки не включаются в клиентский документ.",
   intelligence: "Добавьте материал и задачу, выберите подключение к модели. Проверьте ответ, отметьте нужные поля и откройте новую карточку в нужном разделе. Карточка сохраняется обычной кнопкой после проверки. Ключ подключения хранится только до закрытия программы.",
-  devices: "В СБК Remote выберите общую папку или укажите одинаковый HTTPS-адрес сервера СБК. Создайте сеанс, передайте код лично собеседнику и сверьте номер на двух экранах. Для управления общим окном участник нажимает «Запросить управление», а ведущий — «Разрешить управление». Можно менять вид изображения ведущего, вводить суммы в расчёт и редактировать заметки. Ведущий может забрать управление в любой момент. Файлы каждый выбирает и сохраняет сам. Выход из вкладки завершает сеанс. Для работы с карточками и задачами откройте «Совместная работа». Для управления рабочим столом выберите MeshCentral или RustDesk. В MeshCentral Assistant на Windows подтвердите доступ к экрану и файлам отдельно. Для RustDesk на Windows выберите RustDesk.exe и при необходимости включите запуск вместе с СБК. На Mac настройте сервер и сохраните ID компьютера. Закрытие СБК не завершает работу внешнего клиента или браузера.",
+  devices: "В СБК Remote выберите общую папку или укажите одинаковый HTTPS-адрес сервера СБК. Создайте сеанс, передайте код лично собеседнику и сверьте номер на двух экранах. Чтобы увидеть экран собеседника, попросите его включить показ на своём компьютере и выбрать окно или экран. При просмотре можно ставить указки. Управление компьютером не передаётся. Для редактирования участник нажимает «Запросить правку черновика», а ведущий — «Разрешить правку». Участник сможет менять вид изображения ведущего, редактировать расчёт, заметки и задачи. Ведущий может отозвать право на правку в любой момент. Файлы каждый выбирает и сохраняет сам. Выход из вкладки завершает сеанс. Для работы с карточками и задачами откройте «Совместная работа». Для управления рабочим столом выберите MeshCentral или RustDesk. В MeshCentral Assistant на Windows подтвердите доступ к экрану и файлам отдельно. Для RustDesk на Windows выберите RustDesk.exe и при необходимости включите запуск вместе с СБК. На Mac настройте сервер и сохраните ID компьютера. Закрытие СБК не завершает работу внешнего клиента или браузера.",
   status: "Центр состояния только читает сведения. Он не перехватывает редактора и не снимает блокировки. Состояние сетевой папки проверяется отдельно от наличия резервной копии.",
   settings:
     "Резервная копия включает базы и вложения. Перед восстановлением приложение автоматически создаёт страховочную копию текущих данных.",
@@ -353,7 +353,7 @@ function App() {
   const chatBesideTool = chatDocked && !intelligenceOnly;
   const [showHelp, setShowHelp] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
-  const [openRecord, setOpenRecord] = useState<{ tool: ToolId; id: string } | null>(null);
+  const [openRecord, setOpenRecord] = useState<{ tool: ToolId; id: string; field?: "deadline" } | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const layoutRef = useRef<HTMLDivElement>(null);
   const taskDocumentRef = useRef<HTMLDivElement>(null);
@@ -373,7 +373,7 @@ function App() {
   }, []);
   useEffect(() => { contentRef.current?.scrollTo(0, 0); }, [activeTool, section]);
   const recordOpened = () => setOpenRecord(null);
-  const selectTool = (tool: ToolId, recordId?: string) => {
+  const selectTool = (tool: ToolId, recordId?: string, field?: "deadline") => {
     if (tool === "scanner") setScannerOpened(true);
     if (tool === "calculator") setCalculatorOpened(true);
     if (tool === "proposals") {
@@ -381,7 +381,7 @@ function App() {
       setTaskPane((current) => reduceTaskPaneState(current, { type: "return-results" }));
     }
     if (tool === "intelligence") setIntelligenceOpened(true);
-    setOpenRecord(recordId ? { tool, id: recordId } : null);
+    setOpenRecord(recordId ? { tool, id: recordId, field } : null);
     setNavigation({ tool });
     localStorage.setItem("sbk-tools:last-tool", tool);
   };
@@ -844,7 +844,7 @@ function App() {
             </div>}
             <ReadOnlyWorkspaceBoundary>
               {activeTool === "dashboard" && <div className="module-stack"><Dashboard onNavigate={selectTool} /><section className="dashboard-calendar" aria-label="Календарь тендеров"><h2>Календарь тендеров</h2><p className="help-text">Дважды щёлкните по дню, чтобы назначить закупку. С клавиатуры — Enter на выбранном дне.</p><TenderCalendar /></section></div>}
-              {activeTool === "procurement" && <ProcurementRegistry key={`procurement-${workspace.root}`} onCreateProposal={createProposal} intelligenceHandoff={intelligenceHandoff?.destination === "procurement" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "procurement" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
+              {activeTool === "procurement" && <ProcurementRegistry key={`procurement-${workspace.root}`} onCreateProposal={createProposal} intelligenceHandoff={intelligenceHandoff?.destination === "procurement" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openField={openRecord?.field} openRecordId={openRecord?.tool === "procurement" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
               {calculatorOpened && <div hidden={activeTool !== "calculator"} key={`calculator-${workspace.root}`}><Calculator onCreateProposal={createProposal} active={activeTool === "calculator"} openRecordId={openRecord?.tool === "calculator" ? openRecord.id : undefined} onRecordOpened={recordOpened} /></div>}
               {proposalsOpened && <div ref={taskDocumentRef} tabIndex={-1} role={taskDocumentVisible ? "region" : undefined} aria-label={taskDocumentVisible ? "КП текущей задачи" : undefined} hidden={activeTool !== "proposals" && !taskDocumentVisible} key={`proposals-${workspace.root}`}>
                 {taskDocumentVisible && taskPaneView.pendingOrigin && <p className="notice" role="status">Открываем выбранный результат задачи. Если уже есть несохранённые правки, сначала выберите, что с ними сделать.</p>}

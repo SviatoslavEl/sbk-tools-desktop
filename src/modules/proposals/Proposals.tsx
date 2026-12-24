@@ -9,7 +9,7 @@ import { clearDraft, copyAttachment, getWorkspaceInfo, listRecords, readDraft, s
 import { watchWorkspaceRead } from "../../lib/workspaceRefresh";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import { trackedOperation } from "../../lib/activity";
-import { normalizeCompanyDirectory, type CompanyCard, type CompanyDirectoryData } from "../contracts/companies";
+import { visibleRegistration, normalizeCompanyDirectory, type CompanyCard, type CompanyDirectoryData } from "../contracts/companies";
 import { BUILTIN_TEMPLATES, cloneProposal, createProposal, emptyContact, emptyParty, nextProposalRevision } from "./defaults";
 import { assertProposalAnalysisProvenance, buildProposalDocumentPublic, proposalExportAssets, proposalHasFullWidthScope, proposalHasStructuredScopePriceReference, proposalPrivateSourceQuestions, safeProposalFileName, validateProposal } from "./exportPublic";
 import { CommercialProposalEditor } from "./CommercialProposalEditor";
@@ -295,7 +295,9 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     useEffect(() => watchWorkspaceRead(
         () => readDraft<CompanyDirectoryData>("contract-experience", "company-directory-v1"),
         value => {
-            setCompanies(normalizeCompanyDirectory(value).companies.filter((entry) => !entry.archived));
+            setCompanies(normalizeCompanyDirectory(value).companies
+                .filter((entry) => !entry.archived && !entry.accessDenied && !entry.exportForbidden)
+                .map(entry=>({...entry,...visibleRegistration(entry)})));
             setDirectoryError("");
         },
         reason => setDirectoryError(`Справочник недоступен: ${message(reason)}. Реквизиты можно ввести вручную.`),

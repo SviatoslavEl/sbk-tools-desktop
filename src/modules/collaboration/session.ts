@@ -87,7 +87,7 @@ function internet(origin: string, token: string): Exchange {
 }
 
 export type RemoteIdentity = { device: string; platform: "Mac" | "Windows" | "СБК" };
-export type RemoteData = { file: string; share: string; text: string; joint?: string };
+export type RemoteData = { file: string; share: string; text: string; joint?: string; screen?: string };
 type RemoteFrame = RemoteIdentity & RemoteData;
 
 interface Frame {
@@ -204,15 +204,17 @@ export function contentOf(value: Content): Content {
 }
 
 function checkedRemote(frame: RemoteFrame, active: boolean): RemoteFrame {
-  const { device, platform, file, share, text, joint } = frame;
+  const { device, platform, file, share, text, joint, screen } = frame;
   requireValid(typeof device === "string" && /^[A-F0-9]{12}$/.test(device));
   requireValid(platform === "Mac" || platform === "Windows" || platform === "СБК");
   requireValid(typeof file === "string" && typeof share === "string" && typeof text === "string");
-  requireValid(active || (!file && !share && !text && !joint));
+  requireValid(active || (!file && !share && !text && !joint && !screen));
   requireValid(encoder.encode(file).length <= 30000 && encoder.encode(share).length <= 32500 && text.length <= 1000);
   // Count nested JSON escaping as well. Keep space for a simultaneous file block, picture and text.
   requireValid(joint === undefined || (typeof joint === "string" && encoder.encode(JSON.stringify(joint)).length <= 4000));
-  return { device, platform, file, share, text, ...(joint ? { joint } : {}) };
+  // Only short presentation status messages are allowed, independent of the draft and the image.
+  requireValid(screen === undefined || (typeof screen === "string" && /^[a-z0-9:]{1,48}$/.test(screen)));
+  return { device, platform, file, share, text, ...(joint ? { joint } : {}), ...(screen ? { screen } : {}) };
 }
 
 function parseFrame(data: Frame, remote: boolean): Frame {
@@ -305,7 +307,7 @@ export class Session {
       peer: this.other?.name ?? "", phase, code: phase === "inviting" ? this.invitation : "",
       mine: ready ? this.mine.posts : [], theirs: ready ? this.other!.posts : [],
       ...(this.mine.remote ? { created: this.mine.created, remoteHost: this.slot === "host", remote: this.other?.remote && {
-        ...this.other.remote, ...(!ready ? { file: "", share: "", text: "", joint: undefined } : {}),
+        ...this.other.remote, ...(!ready ? { file: "", share: "", text: "", joint: undefined, screen: undefined } : {}),
       } } : {}),
     };
   }
@@ -381,12 +383,12 @@ export class Session {
       const read = () => typeof outgoing === "function" ? outgoing() : outgoing;
       const latest = read();
       const changed = current && latest && (latest.share !== current.share || latest.file !== current.file ||
-        latest.text !== current.text || (latest.joint || "") !== (current.joint || ""));
+        latest.text !== current.text || latest.screen !== current.screen || (latest.joint || "") !== (current.joint || ""));
       if (current && latest && (changed || Date.now() - this.sent >= keepAlive)) {
-        const remote = checkedRemote({ ...current, share: latest.share, file: latest.file, text: latest.text, joint: latest.joint }, true);
+        const remote = checkedRemote({ ...current, share: latest.share, file: latest.file, text: latest.text, joint: latest.joint, screen: latest.screen }, true);
         await this.publish({ ...this.mine, remote }, false, () => {
           const now = read();
-          return now?.share === remote.share && now.file === remote.file && now.text === remote.text &&
+          return now?.share === remote.share && now.file === remote.file && now.text === remote.text && now.screen === remote.screen &&
             (now.joint || "") === (remote.joint || "");
         });
       } else if (Date.now() - this.sent >= keepAlive) await this.publish(this.mine);

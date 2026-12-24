@@ -26,6 +26,8 @@ describe("company attachments", () => {
     expect(html).toContain("Добавить файлы");
     expect(html).toContain("Раскрыть: Лицензия на работы");
     expect(html).toContain("Заменить файл");
+    const hidden = {...current,inn:"0000000012",restrictedFields:["inn"]};
+    expect(renderToStaticMarkup(<CompanyReadCard {...props} company={hidden} />)).not.toContain("0000000012");
     const viewer = renderToStaticMarkup(<CompanyReadCard {...props} />);
     for (const value of [file.name, file.type, file.number, file.notes, "Открыть license.pdf"]) expect(viewer).toContain(value);
     expect(viewer).not.toMatch(/Добавить файлы|Заменить файл|Убрать из карточки|<input/);
@@ -34,7 +36,7 @@ describe("company attachments", () => {
     const legacy = { ...emptyCompany("2026", "legacy"), name: "Контакт" };
     const signer = { id: "s", fullName: "Мария", position: "", powerOfAttorneyNumber: "123", issuedAt: "", expiresAt: "", notes: "", document: { ...file, relativePath: "attachments/contract-experience/company-directory-v1/power.pdf" } };
     const other = { ...company, id: "other", authorizedSigners: [signer], documents: [file, { ...file, relativePath: "attachments/contract-experience/test/second.pdf" }] };
-    const normalized = normalizeCompanyDirectory({ schemaVersion: 1, companies: [legacy, {...company,inn:"0000000012"}, {...other,inn:"0000000012"}] });
+    const normalized = normalizeCompanyDirectory({ schemaVersion: 1, companies: [legacy, {...company,inn:"0000000012"}, {...other,inn:"0000000012"}] }, "merge-legacy-by-inn");
     expect(normalized.companies[0]).not.toHaveProperty("documents");
     const merged = normalized.companies[1];
     expect(merged.documents?.map((row) => row.relativePath)).toEqual([file.relativePath, other.documents[1].relativePath]);
@@ -58,7 +60,7 @@ describe("company attachments", () => {
     const signer = { id: "s", fullName: "Ольга", position: "", powerOfAttorneyNumber: "1", issuedAt: "", expiresAt: "", notes: "", document: { relativePath: "attachments/old.pdf" } };
     const first = { ...company, authorizedSigners: [signer] };
     const second = { ...company, id: "second", authorizedSigners: [signer, { ...signer, document: { relativePath: "attachments/new.pdf" } }], documents: [{ ...file, relativePath: "attachments/new-law.pdf" }] };
-    const normalize = () => normalizeCompanyDirectory({ schemaVersion: 1, companies: [{...first,inn:"0000000012"}, {...second,inn:"0000000012"}] }).companies[0];
+    const normalize = () => normalizeCompanyDirectory({ schemaVersion: 1, companies: [{...first,inn:"0000000012"}, {...second,inn:"0000000012"}] }, "merge-legacy-by-inn").companies[0];
     const merged = normalize();
     expect(merged.authorizedSigners.map((item) => item.document.relativePath)).toEqual(["attachments/old.pdf", "attachments/new.pdf"]);
     expect(new Set(merged.authorizedSigners.map((item) => item.id)).size).toBe(2);

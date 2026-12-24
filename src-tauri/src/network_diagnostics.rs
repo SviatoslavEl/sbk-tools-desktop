@@ -213,6 +213,9 @@ pub(crate) fn local_command(command: &str) -> bool {
     matches!(
         command,
         "network_access_status"
+            | "enotdesk_status"
+            | "enotdesk_close_operator"
+            | "enotdesk_close_help"
             | "mesh_portal_status"
             | "mesh_portal_close"
             | "mesh_assistant_status"
@@ -324,6 +327,8 @@ mod tests {
             "collaboration_put",
             "collaboration_remove",
             "device_access_open",
+            "enotdesk_open_operator",
+            "enotdesk_open_help",
             "mesh_portal_open",
             "mesh_assistant_open",
             "mesh_portal_downloads",
@@ -336,6 +341,9 @@ mod tests {
         for command in [
             "network_access_status",
             "device_access_status",
+            "enotdesk_status",
+            "enotdesk_close_operator",
+            "enotdesk_close_help",
             "mesh_portal_status",
             "mesh_portal_close",
             "mesh_assistant_status",

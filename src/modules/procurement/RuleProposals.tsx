@@ -125,11 +125,12 @@ export function AttachmentFields({
         return (
           <article key={s.messageId}>
             <strong>{s.sender}</strong>
+            {s.priceIssue && <p role="alert">{s.priceRaw} · {s.priceIssue}</p>}
             {(Object.keys(labels) as Array<keyof typeof labels>)
               .filter((k) => s[k])
               .map((k) => (
                 <p key={k}>
-                  {labels[k]} · {s[k]}{" "}
+                  {labels[k]} · {s[k]} {k==="nmc" && s.currency}{" "}
                   {diff.conflicts.includes(k) &&
                     "· конфликт, останется " + item[k]}
                 </p>

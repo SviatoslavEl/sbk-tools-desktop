@@ -7,6 +7,7 @@ import { parseCsv } from "../../lib/csv";
 import { chooseOpenPath, chooseOpenPaths } from "../../lib/files";
 import { copyAttachment, deleteAttachment, listRecords, readTextFile, readXlsx, type StoredRecord } from "../../lib/storage";
 import { emptyContract, emptyContractDocument, type ContractData, type ContractDocument } from "./types";
+import { parseContractCurrency } from "./contractAmount";
 import { localDate } from "../procurement/sources";
 import { parseSubmissionPrice } from "../procurement/submissionWorker";
 
@@ -65,7 +66,16 @@ export function reconcileContract(base:Origin, entry:Entry, picked:Field[],by:st
           next[target]=company.id;next[key]=company.name;continue;
         }
       }
-      if(key==="currency"&&val!==base.currency)next.checkedAmount=false;
+      if(key==="currency"){
+        const code=parseContractCurrency(entry.amount??"",val);
+        if(!code)throw new Error("Уточните исходную валюту договора и суммы.");
+        if(code!==base.currency){
+          next.checkedAmount=false;
+          next.fxRate=next.fxDate=next.fxSource=next.fxUnits=next.fxDirection=undefined;
+        }
+        next.currency=code;
+        continue;
+      }
       next[key]=val;
     }
   }
@@ -89,7 +99,7 @@ export async function applySource({rec,entry,picked,by,files,kind,save,companies
   const candidates=sourceMatches(fresh,entry);
   if(rec&&!fresh.some(r=>r.id===rec.id&&!r.archived&&r.updatedAt===rec.updatedAt))throw new Error("Карточка изменилась. Обновите список и повторите сверку.");
   if(candidates.length&&(!rec||!candidates.some(r=>r.id===rec.id)))throw new Error("В реестре или архиве есть совпадения. Выберите существующую карточку.");
-  const base:Origin=rec?.payload??{...emptyContract(),date:""};
+  const base:Origin=rec?.payload??{...emptyContract(),currency:"",date:""};
   const next=reconcileContract(base,entry,picked,by,companies);
   const target=rec?.id??crypto.randomUUID();
   const added:string[]=[];
@@ -124,7 +134,7 @@ export function SourceReconciliation({records,save,reload,companies}:{records:Ro
   const entry:Entry=Object.fromEntries(fields.map(k=>[k,rows[index]?.[map[k]??-1]?.trim()||""]));
   const options=sourceMatches(records,entry);
   const rec=records.find(r=>r.id===id);
-  const base:Origin=rec?.payload??{...emptyContract(),date:""};
+  const base:Origin=rec?.payload??{...emptyContract(),currency:"",date:""};
   const clear=()=>{tick([]);setId("");paths([]);tell("")};
   const load=async()=>{
     try{

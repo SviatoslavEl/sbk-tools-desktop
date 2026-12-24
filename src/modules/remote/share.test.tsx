@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteShare } from "./RemoteShare";
+import { parseScreenSignal, screenSignal } from "./screenSignal";
 import { JPEG_PREFIX, MAX_EDGE, MAX_JPEG, movePoint, packShare, position, readShare, type Frame } from "./share";
 import { fileFrame, showScreen } from "./shareMedia";
 
@@ -53,35 +54,72 @@ describe("RemoteShare snapshots", () => {
     expect(movePoint([12, 300], "F5")).toBeUndefined();
   });
 
-  it("offers only image selection if screen sharing is unavailable and never opens a picker on render", () => {
+  it("explains the unavailable local picker, still allows viewing, and never opens a picker on render", () => {
     const publish = vi.fn();
     vi.stubGlobal("navigator", {});
     const render = () => renderToStaticMarkup(<RemoteShare incoming={packShare(state)} publish={publish} />);
     const html = render();
     expect(html).toContain('accept="image/png,image/jpeg"');
     expect(html).toContain("Показ экрана здесь недоступен");
-    expect(html).not.toContain("Показать экран");
+    expect(html).toMatch(/<button[^>]*disabled[^>]*aria-describedby=[^>]+>.*?Показать свой экран<\/button>/);
+    expect(html).toContain("обновите СБК на обоих устройствах");
     expect(html).toContain(JPEG_PREFIX + jpeg);
     const getDisplayMedia = vi.fn();
     vi.stubGlobal("navigator", { mediaDevices: { getDisplayMedia } });
-    expect(render()).toContain("Показать экран");
+    expect(render()).toContain("Показать свой экран");
     expect(getDisplayMedia).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("only conveys a request for a local decision, never starts capture remotely", () => {
+    const getDisplayMedia = vi.fn();
+    vi.stubGlobal("navigator", { mediaDevices: { getDisplayMedia } });
+    const send = vi.fn(), publish = vi.fn();
+    const render = (peerSignal: string) => renderToStaticMarkup(
+      <RemoteShare incoming="" publish={publish} presentation={{ peerSignal, peerName: "Тестовый Mac", send }} />);
+    const request = screenSignal({ status: "unavailable", ask: frame.id, declined: "" });
+    expect(parseScreenSignal(request)).toEqual({ status: "unavailable", ask: frame.id, declined: "" });
+    const html = render(request);
+    expect(html).toContain("Тестовый Mac");
+    expect(html).toContain("просит показать ваш экран");
+    expect(html).toContain("Отклонить запрос");
+    expect(html).not.toContain("Запросить показ экрана");
+    expect(html).not.toContain("Показать свой экран");
+    expect(html).toContain("Выбрать окно или экран");
+    for (const raw of ["", "ready", "ready::", "ready:bad:", "ready:" + frame.id + ":extra", "ready:" + frame.id + "::"]) {
+      expect(render(raw)).not.toContain("просит показать ваш экран");
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(getDisplayMedia).not.toHaveBeenCalled();
+  });
+
+  it("offers a large local view of the shared screen independently of draft editing", () => {
+    const screen = packShare({ frame: { ...frame, kind: "screen" }, pointer: null });
+    const html = renderToStaticMarkup(<RemoteShare incoming={screen} publish={vi.fn()} />);
+    expect(html).toContain("Экран собеседника");
+    expect(html).toContain("На всё окно");
+    expect(html).toContain("только просмотр");
+    expect(html).not.toContain("Запросить показ экрана");
+    expect(html).not.toContain("Показать свой экран");
+    expect(html).not.toContain("Повернуть влево");
   });
 });
 
 function setupMedia() {
   vi.useFakeTimers();
   const track = Object.assign(new EventTarget(), { readyState: "live", muted: false, stop: vi.fn() });
-  const stream = Object.assign(new EventTarget(), { getTracks: () => [track], getVideoTracks: () => [track] });
+  const stream = Object.assign(new EventTarget(), { active: true, getTracks: () => [track], getVideoTracks: () => [track] });
   const getDisplayMedia = vi.fn().mockResolvedValue(stream);
   const video = Object.assign(new EventTarget(), { play: vi.fn(), readyState: 2, videoWidth: 3840, videoHeight: 2160, srcObject: null });
   const toDataURL = vi.fn(() => JPEG_PREFIX + jpeg);
   const canvas = { width: 0, height: 0, toDataURL, getContext: () => ({ fillRect: vi.fn(), drawImage: vi.fn() }) };
   vi.stubGlobal("navigator", { mediaDevices: { getDisplayMedia } });
-  vi.stubGlobal("document", { hidden: false, createElement: (tag: string) => tag === "video" ? video : canvas });
+  vi.stubGlobal("document", Object.assign(new EventTarget(), {
+    hidden: false, createElement: (tag: string) => tag === "video" ? video : canvas,
+  }));
   vi.stubGlobal("window", { setInterval, clearInterval, setTimeout, clearTimeout });
-  return { track, getDisplayMedia, video, canvas, abort: new AbortController(), emit: vi.fn(), end: vi.fn() };
+  return { track, stream, getDisplayMedia, video, canvas, abort: new AbortController(), emit: vi.fn(), end: vi.fn() };
 }
 
 describe("RemoteShare local media lifecycle", () => {
@@ -97,8 +135,74 @@ describe("RemoteShare local media lifecycle", () => {
     expect(end).not.toHaveBeenCalled();
   });
 
-  it.each(["ended", "mute", "abort", "hidden"])("cleans up the video and timer on %s", async reason => {
-    const { track, video, canvas, abort, emit, end } = setupMedia();
+  it.each(["ended", "inactive"])("rejects a picker result that is already %s", async reason => {
+    const { track, stream, video, abort, emit, end } = setupMedia();
+    if (reason === "ended") track.readyState = "ended";
+    else stream.active = false;
+    await showScreen(abort.signal, emit, end);
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(video.play).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    expect(end).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("waits for an initially muted track and a usable video without reopening the picker", async () => {
+    const { track, getDisplayMedia, video, canvas, abort, emit, end } = setupMedia();
+    track.muted = true;
+    await showScreen(abort.signal, emit, end);
+    track.dispatchEvent(new Event("mute"));
+    vi.advanceTimersByTime(1100);
+    video.readyState = 1;
+    track.muted = false;
+    track.dispatchEvent(new Event("unmute"));
+    vi.advanceTimersByTime(550);
+    video.videoWidth = 0;
+    video.readyState = 2;
+    vi.advanceTimersByTime(550);
+    video.videoWidth = 3840;
+    video.videoHeight = 0;
+    vi.advanceTimersByTime(550);
+    expect(canvas.toDataURL).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(end).not.toHaveBeenCalled();
+
+    video.videoHeight = 2160;
+    vi.advanceTimersByTime(550);
+    expect(emit).toHaveBeenCalledWith(jpeg);
+    vi.advanceTimersByTime(10_000);
+    expect(end).not.toHaveBeenCalled();
+    expect(getDisplayMedia).toHaveBeenCalledOnce();
+    track.dispatchEvent(new Event("mute"));
+    expect(end).toHaveBeenCalledOnce();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["ended", "inactive", "abort", "hidden"])("stops immediately on %s while waiting for the first frame", async reason => {
+    const { track, stream, video, abort, emit, end } = setupMedia();
+    track.muted = true;
+    await showScreen(abort.signal, emit, end);
+    expect(track.stop).not.toHaveBeenCalled();
+    if (reason === "abort") abort.abort();
+    else if (reason === "hidden") {
+      Object.assign(document, { hidden: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    } else if (reason === "inactive") stream.dispatchEvent(new Event(reason));
+    else track.dispatchEvent(new Event(reason));
+    expect(vi.getTimerCount()).toBe(0);
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(video.srcObject).toBeNull();
+    track.muted = false;
+    track.dispatchEvent(new Event("unmute"));
+    vi.advanceTimersByTime(11_000);
+    expect(emit).not.toHaveBeenCalled();
+    expect(end).toHaveBeenCalledTimes(reason === "abort" ? 0 : 1);
+  });
+
+  it.each(["ended", "inactive", "mute", "abort", "hidden"])("cleans up the video and timer on %s", async reason => {
+    const { track, stream, video, canvas, abort, emit, end } = setupMedia();
     canvas.toDataURL.mockReturnValueOnce(JPEG_PREFIX + "A".repeat(MAX_JPEG + 4));
     await showScreen(abort.signal, emit, end);
     expect(canvas.width).toBeLessThanOrEqual(MAX_EDGE);
@@ -106,6 +210,7 @@ describe("RemoteShare local media lifecycle", () => {
     expect(emit).toHaveBeenCalledWith(jpeg);
     if (reason === "abort") abort.abort();
     else if (reason === "hidden") Object.assign(document, { hidden: true });
+    else if (reason === "inactive") stream.dispatchEvent(new Event(reason));
     else track.dispatchEvent(new Event(reason));
     vi.advanceTimersByTime(6000);
     expect(emit).toHaveBeenCalledOnce();
@@ -124,11 +229,15 @@ describe("RemoteShare local media lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("releases a stalled video even if the webview never produces a frame", async () => {
+  it.each(["no data", "muted", "no dimensions"])("releases a stalled video at the startup deadline (%s)", async reason => {
     const { track, video, abort, emit, end } = setupMedia();
-    video.readyState = 0;
+    if (reason === "muted") track.muted = true;
+    else if (reason === "no dimensions") video.videoHeight = 0;
+    else video.readyState = 0;
     await showScreen(abort.signal, emit, end);
-    vi.advanceTimersByTime(11_000);
+    vi.advanceTimersByTime(9999);
+    expect(track.stop).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(track.stop).toHaveBeenCalledOnce();
     expect(video.srcObject).toBeNull();
     expect(emit).not.toHaveBeenCalled();

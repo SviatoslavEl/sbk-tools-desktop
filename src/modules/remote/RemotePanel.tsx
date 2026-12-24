@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ToolIcon } from "../../components/ToolIcon";
 import { isDesktopRuntime } from "../../lib/networkDiagnostics";
 import { inviteLifetime, rememberOrigin, savedOrigin, type RemoteIdentity, type SessionView } from "../collaboration/session";
+import { EnotDeskPanel } from "./EnotDeskPanel";
 import { RemoteFiles } from "./RemoteFiles";
 import { JointWorkspace } from "./JointWorkspace";
 import { useRemote } from "./useRemote";
@@ -92,7 +93,7 @@ function Room({ session, view }: { session: ReturnType<typeof useRemote>; view: 
   const { phase, remote } = view;
   const active = phase === "active";
   const request = phase === "request";
-  const bar = (controls?: ReactNode) => <div className="sr-bar">
+  const bar = () => <div className="sr-bar">
       <div className="sr-label"><span className={active ? "sr-live" : "sr-pending"} />
         <strong>{active ? "На связи" : request ? "Запрос на подключение" : "Подключение"}</strong>
         <span>{view.online ? "Интернет" : "Общая папка"}</span>
@@ -101,7 +102,6 @@ function Room({ session, view }: { session: ReturnType<typeof useRemote>; view: 
         {view.peer !== remote.platform + " · " + remote.device.slice(-4) && <><bdi>{view.peer}</bdi> · </>}
         {remote.platform} · {pretty(remote.device)}
       </div>}
-      {controls}
       <button type="button" className="secondary sr-stop" data-network-offline-allowed onClick={() =>
         session.stop(request ? "Запрос отклонён." : active ? "Сеанс завершён." : "Подключение отменено.")}>
         {request ? "Отклонить" : active ? "Завершить сеанс" : "Отменить"}</button>
@@ -117,7 +117,7 @@ function Room({ session, view }: { session: ReturnType<typeof useRemote>; view: 
         <h3>{request ? "Сверьте номер с собеседником" : phase === "waiting" ? "Ожидаем подтверждения" : "Устанавливаем связь"}</h3>
         <div className="sr-pin">{view.verification}</div>
         <p>Номер должен совпадать на обоих экранах. Если он отличается или вы не знаете собеседника, отмените подключение.</p>
-        <p>Собеседник увидит общий черновик, выбранные вами изображения и отправленные данные. Для совместного управления внутри СБК понадобится отдельное разрешение ведущего.</p>
+        <p>После подключения вы увидите общий черновик. Для показа экрана или окна потребуется отдельно выбрать источник на своём компьютере. Мышь и клавиатура остаются у владельца.</p>
         {request && <div><button type="button" className="primary" disabled={session.busy} onClick={session.accept}>Принять</button></div>}
       </>}
       <Countdown start={view.created!} />
@@ -153,9 +153,10 @@ export function RemotePanel() {
   }
   return <section className="sbk-remote" aria-label="СБК Remote" data-workspace-viewer-allowed>
     {session.view && !session.paused ? <Room session={session} view={session.view} /> : <>
+      <EnotDeskPanel paused={session.paused} />
       <section className="sr-card sr-setup">
         <div className="sr-head">
-          <div><h2>СБК Remote</h2><p>Управление общим окном, расчёты и обмен документами.</p></div>
+          <div><h2>Общий черновик и показ экрана</h2><p>Расчёты, заметки и обмен документами внутри СБК.</p></div>
           <div className="sr-id"><ToolIcon name="devices" /><div><small>Это устройство · {identity.platform}</small>
             <strong>{pretty(identity.device)}</strong></div></div>
         </div>
@@ -205,7 +206,7 @@ export function RemotePanel() {
           <button type="submit" className="secondary" disabled={!canStart || !code.trim()}>Запросить подключение</button>
         </form>
       </div>}
-      <div className="sr-hint"><ToolIcon name="lock" /><p>Сеанс создаёт ведущий. Участник может запросить управление общим окном СБК. Доступ к рабочему столу и права на базу не передаются.</p></div>
+      <div className="sr-hint"><ToolIcon name="lock" /><p>В общем черновике можно запросить показ экрана. Управление компьютером и права на базу не передаются.</p></div>
     </>}
   </section>;
 }

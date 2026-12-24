@@ -255,19 +255,14 @@ export interface ContractReportData {
     disclosureStatus: string;
   }>;
 }
-export async function writeContractReportDocx(
+export async function writeContractOutput(
   path: string,
-  data: ContractReportData,
-): Promise<void> {
-  if (!isTauri()) throw new Error("Экспорт DOCX доступен в desktop-версии");
-  await invoke("write_contract_report_docx", { path, data });
-}
-export async function writeContractReportPdf(
-  path: string,
-  data: ContractReportData,
-): Promise<void> {
-  if (!isTauri()) throw new Error("Экспорт PDF доступен в desktop-версии");
-  await invoke("write_contract_report_pdf", { path, data });
+  output: {kind:"csv"|"listing"} | {kind:"workbook"; data:SpreadsheetData} | {kind:"docx"|"pdf"; data:ContractReportData},
+  records: StoredRecord[],
+) {
+  if(!isTauri()) throw Error("Экспорт доступен в настольном приложении.");
+  const versions=records.map(({id,updatedAt,payload})=>({id,updatedAt,payload}));
+  await invoke("write_contract_output", {path,output,versions});
 }
 
 export async function writeXlsx(
@@ -668,6 +663,7 @@ export async function createRegistryArchive(
   path: string,
   recordIds?: string[],
   attachmentPaths?: string[],
+  records?: StoredRecord[],
 ): Promise<BackupInfo> {
   if (!isTauri())
     throw new Error("Архив со вложениями доступен в desktop-версии");
@@ -676,6 +672,7 @@ export async function createRegistryArchive(
     path,
     recordIds: recordIds || null,
     attachmentPaths: attachmentPaths || null,
+    ...(records ? {versions:records.map(({id,updatedAt,payload})=>({id,updatedAt,payload}))} : {}),
   });
 }
 export async function createEncryptedBackup(

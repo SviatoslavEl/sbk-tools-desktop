@@ -9,9 +9,10 @@ export function documentExpiry(document: StaffDocument, warningDays: number, now
   if (document.unlimited) return document.expiresDate ? "missing" : "unlimited";
   if (!calendarDate(document.expiresDate)) return "missing";
   const today = dayStart(now);
-  const expires = new Date(`${document.expiresDate}T23:59:59`);
+  const expires = new Date(`${document.expiresDate}T00:00:00`);
   if (expires < today) return "expired";
-  return expires <= new Date(today.getTime() + warningDays * 86_400_000) ? "expiring" : "valid";
+  const cutoff = new Date(today.getFullYear(),today.getMonth(),today.getDate()+warningDays);
+  return expires <= cutoff ? "expiring" : "valid";
 }
 
 export function urgentDocument(documents: StaffDocument[], warningDays: number, now = new Date()) {

@@ -5,6 +5,8 @@ import {
 } from "./jointImage";
 import { JPEG_PREFIX, movePoint, packShare, position, readShare, type Frame, type Point, type Snapshot } from "./share";
 import { FILE_LIMIT_MB, canShowScreen, fileFrame, showScreen } from "./shareMedia";
+import { ScreenRequest, type Presentation } from "./ScreenRequest";
+import { parseScreenSignal } from "./screenSignal";
 import "./share.css";
 
 const empty: Snapshot = { frame: null, pointer: null };
@@ -31,7 +33,7 @@ function ImageTools({ view, onChange }: { view: JointImage; onChange?: Joint["on
   </>;
 }
 
-function Board({ frame, title, mine, theirs, onPoint, help, joint }: {
+function Board({ frame, title, mine, theirs, onPoint, help, joint, large }: {
   frame: Frame;
   title: string;
   mine: Point | null;
@@ -39,6 +41,7 @@ function Board({ frame, title, mine, theirs, onPoint, help, joint }: {
   onPoint: (point: Point | null) => void;
   help: string;
   joint?: Joint;
+  large?: boolean;
 }) {
   const [ratio, setRatio] = useState(1);
   const drag = useRef<{ pointer: number; left: number; top: number; view: JointImage } | null>(null);
@@ -68,7 +71,8 @@ function Board({ frame, title, mine, theirs, onPoint, help, joint }: {
     <div className="rs-mat">
       <button className={joint ? "rs-image rs-viewport" : "rs-image"} type="button"
         aria-label={`Поставить указку · ${title}`} aria-describedby={help}
-        style={joint ? { width: `min(100%, ${46 * aspect}vh)`, aspectRatio: aspect, touchAction: canPan ? "none" : undefined } : undefined}
+        style={joint ? { width: `min(100%, ${46 * aspect}vh)`, aspectRatio: aspect, touchAction: canPan ? "none" : undefined } :
+          large ? { width: `min(100cqw, ${100 * ratio}cqh)`, aspectRatio: ratio } : undefined}
         onPointerDown={event => {
           if (!event.isPrimary || event.button !== 0) return;
           dragged.current = false;
@@ -101,6 +105,7 @@ function Board({ frame, title, mine, theirs, onPoint, help, joint }: {
         }}
         onKeyDown={event => {
           if (event.altKey || event.ctrlKey || event.metaKey) return;
+          if (event.key === "Escape" && event.currentTarget.closest("dialog")) return;
           if (event.shiftKey) {
             if (!change || !canPan) return;
             const next = panWithArrow(view, event.key);
@@ -116,7 +121,7 @@ function Board({ frame, title, mine, theirs, onPoint, help, joint }: {
           onPoint(point && imagePoint(view, point));
         }}>
         <img draggable={false} src={JPEG_PREFIX + frame.jpeg} alt={title}
-          onLoad={frame.kind === "image" ? ({ currentTarget }) => setRatio(currentTarget.naturalWidth / currentTarget.naturalHeight) : undefined}
+          onLoad={large || frame.kind === "image" ? ({ currentTarget }) => setRatio(currentTarget.naturalWidth / currentTarget.naturalHeight) : undefined}
           style={joint ? {
             width: sideways ? `${100 * ratio}%` : "100%",
             left: `${50 + view.x / 10}%`, top: `${50 + view.y / 10}%`,
@@ -134,7 +139,13 @@ function showing(element: HTMLElement | null) {
     element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
 }
 
-export function RemoteShare({ incoming, publish, joint }: { incoming: string; publish: (v: string) => void; joint?: Joint }) {
+export function RemoteShare({ incoming, publish, joint, presentation }: {
+  incoming: string; publish: (v: string) => void; joint?: Joint; presentation?: Presentation;
+}) {
+  const hint = useId();
+  const responding = useRef("");
+  const viewer = useRef<HTMLDialogElement>(null);
+  const [expanded, setExpanded] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const request = useRef<AbortController | null>(null);
   const send = useRef(publish);
@@ -150,6 +161,7 @@ export function RemoteShare({ incoming, publish, joint }: { incoming: string; pu
   useLayoutEffect(() => { send.current = publish; }, [publish]);
 
   const release = useCallback(() => {
+    responding.current = "";
     request.current?.abort();
     request.current = null;
     if (last.current) {
@@ -205,8 +217,26 @@ export function RemoteShare({ incoming, publish, joint }: { incoming: string; pu
     }
   }, [visible, local, peer.frame?.id]);
 
-  function start(file?: File) {
+  const requested = parseScreenSignal(presentation?.peerSignal)?.ask ?? "";
+  useLayoutEffect(() => {
+    if (responding.current && requested !== responding.current) {
+      stop("Запрос показа отменён. Чтобы начать показ, выберите источник заново.");
+    }
+  }, [requested, stop]);
+
+  const receiving = peer.frame?.kind === "screen";
+  useLayoutEffect(() => {
+    const dialog = viewer.current;
+    if (!expanded || !receiving || !visible) {
+      if (dialog?.open) dialog.close();
+      if (expanded) setExpanded(false);
+    } else if (dialog && !dialog.open) dialog.showModal();
+  }, [expanded, receiving, visible]);
+
+  function start(file?: File, invitation = "") {
     if (request.current || !visible || !showing(panel.current)) return;
+    if (invitation && invitation !== requested) return;
+    responding.current = invitation;
     const controller = new AbortController();
     request.current = controller;
     const { signal } = controller;
@@ -217,6 +247,7 @@ export function RemoteShare({ incoming, publish, joint }: { incoming: string; pu
     const emit = (jpeg: string) => {
       if (signal.aborted) return;
       if (!showing(panel.current)) return stop();
+      responding.current = "";
       setLocal(current => ({ ...current, frame: { id, kind, jpeg, point: current.frame?.point ?? null } }));
     };
     const end = (reason: string) => { if (!signal.aborted) stop(reason); };
@@ -229,19 +260,30 @@ export function RemoteShare({ incoming, publish, joint }: { incoming: string; pu
     }
   }
 
-  return <section className="remote-share" aria-label="Совместный просмотр" ref={panel}>
+  const peerBoard = peer.frame && <Board key={`peer-${peer.frame.id}`} frame={peer.frame}
+    title={receiving ? "Экран собеседника" : "Изображение собеседника"}
+    joint={!joint?.host && peer.frame.kind === "image" ? joint : undefined}
+    large={expanded && receiving} help={help} mine={local.pointer?.id === peer.frame.id ? local.pointer.point : null} theirs={peer.frame.point}
+    onPoint={point => {
+      const id = peer.frame?.id;
+      setLocal(current => ({ ...current, pointer: point && id ? { id, point } : null }));
+    }} />;
+  return <section className="remote-share" aria-label="Показ экрана" ref={panel}>
     <div className={mode ? "rs-row rs-broadcast" : "rs-row"}>
       <strong role="status" className={mode ? "rs-live" : ""}>
-        {!mode ? "Совместный просмотр" : !local.frame ? (mode === "screen" ? "Запуск показа экрана…" : "Подготовка…")
+        {!mode ? receiving ? "Идёт показ · только просмотр" : "Показ экрана" : !local.frame ? (mode === "screen" ? "Запуск показа экрана…" : "Подготовка…")
           : mode === "screen" ? "Вы показываете экран" : "Вы показываете изображение"}
       </strong>
+      {receiving && <button type="button" className="rs-clear" onClick={() => setExpanded(true)}>На всё окно</button>}
       {mode && <button className="rs-stop" type="button" data-network-offline-allowed onClick={() => stop()}>
         {local.frame ? "Остановить показ" : "Отменить"}
       </button>}
     </div>
-    {!mode && visible && <>
+    <ScreenRequest presentation={presentation} visible={visible} available={screen} mode={mode}
+      receiving={receiving} choose={id => start(undefined, id)}>
       <div className="rs-actions">
-        {screen && <button type="button" onClick={() => start()}><ToolIcon name="devices" />Показать экран</button>}
+        <button type="button" disabled={!screen} aria-describedby={hint} onClick={() => start()}>
+          <ToolIcon name="devices" />Показать свой экран</button>
         <label className="rs-picker"><ToolIcon name="folder" />Показать изображение
           <input type="file" accept="image/png,image/jpeg" onChange={event => {
             const file = event.currentTarget.files?.[0];
@@ -250,22 +292,25 @@ export function RemoteShare({ incoming, publish, joint }: { incoming: string; pu
           }} />
         </label>
       </div>
-      <p>{screen ? "Система предложит выбрать экран или окно. Звук не передаётся." :
-        "Показ экрана здесь недоступен. Можно выбрать снимок экрана."} Собеседник сразу увидит копию выбранного изображения PNG или JPEG.</p>
-    </>}
+      <p id={hint}>{screen ? "Для показа выберите окно или экран в системном диалоге. Звук не передаётся." :
+        "Показ экрана здесь недоступен. Можно выбрать снимок экрана."} Выбранное изображение PNG или JPEG сразу увидит собеседник.</p>
+    </ScreenRequest>
+    {receiving && !expanded && peerBoard}
+    {receiving && expanded && <dialog className="rs-viewer" aria-label="Экран собеседника" ref={viewer} onClose={() => setExpanded(false)}>
+      <div className="rs-row">
+        <strong>Только просмотр · щелчок ставит указку</strong>
+        {mode && <button type="button" className="rs-stop" onClick={() => stop()}>Остановить свой показ</button>}
+        <button type="button" className="rs-clear" onClick={() => viewer.current?.close()}>Свернуть · Esc</button>
+      </div>
+      {peerBoard}
+    </dialog>}
     {message && <p role="status">{message}</p>}
     {visible && local.frame && <Board key={`local-${local.frame.id}`} frame={local.frame} title="Ваш показ" help={help}
       joint={joint?.host && local.frame.kind === "image" ? joint : undefined}
       mine={local.frame.point} theirs={peer.pointer?.id === local.frame.id ? peer.pointer.point : null}
       onPoint={point => setLocal(current => current.frame ?
         { ...current, frame: { ...current.frame, point } } : current)} />}
-    {peer.frame && <Board key={`peer-${peer.frame.id}`} frame={peer.frame} title={peer.frame.kind === "screen" ? "Экран собеседника" : "Изображение собеседника"}
-      joint={!joint?.host && peer.frame.kind === "image" ? joint : undefined}
-      help={help} mine={local.pointer?.id === peer.frame.id ? local.pointer.point : null} theirs={peer.frame.point}
-      onPoint={point => {
-        const id = peer.frame?.id;
-        setLocal(current => ({ ...current, pointer: point && id ? { id, point } : null }));
-      }} />}
+    {!receiving && peerBoard}
     {visible && (local.frame || peer.frame) && <>
       <div className="rs-key"><span className="rs-mine">Вы</span><span className="rs-peer">Собеседник</span></div>
       <p id={help}>Щёлкните по изображению или передвигайте указку стрелками. Esc убирает указку. Управление компьютером не передаётся.</p>

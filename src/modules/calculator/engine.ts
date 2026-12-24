@@ -1,3 +1,5 @@
+import { activeSchedule, financingAtPrice, scheduleIssues } from "./financing";
+import { belowPercent, moneyMinor, quotedMoney, rubles } from "./money";
 import { amountIssue, MAX_AMOUNT } from "./amount";
 import type {
   AmountType,
@@ -61,6 +63,7 @@ function expenseResultsAtPrice(
     }
     let amount = Math.max(0, expense.value);
     let explanation = "Фиксированная сумма";
+    let baseAmount: number | undefined;
     if (expense.type === "percent") {
       const base = expense.percentBase === "contract-price"
         ? expense.percentPriceBase === "gross" ? priceGross : priceNet
@@ -71,7 +74,8 @@ function expenseResultsAtPrice(
         ? `цены контракта ${expense.percentPriceBase === "gross" ? "с НДС" : "без НДС"}`
         : expense.percentBase === "custom"
           ? "указанной базы"
-          : "прямых затрат";
+          : "прямых затрат без валютной части";
+      baseAmount = base;
       amount = base * Math.max(0, expense.value) / 100;
       explanation = `${expense.value}% от ${label}`;
     }
@@ -83,28 +87,8 @@ function expenseResultsAtPrice(
       expense.inputVatDeductible,
       expense.includeInTotalCost,
     );
-    return { ...expense, ...breakdown, amount, explanation };
+    return { ...expense, ...breakdown, amount, explanation, baseAmount };
   });
-}
-
-function financingCostAtPrice(data: CalculatorData, directCosts: number, priceGross: number) {
-  if (!data.financingEnabled) return 0;
-  const financingRate = Math.max(0, data.annualFinancingRate) / 100;
-  const stages = data.paymentStages.length ? data.paymentStages : [{ sharePercent: 100 - Math.max(0, Math.min(100, data.advancePercent)), delayDays: data.paymentDelayDays }];
-  const financing = stages.reduce((sum, stage) => {
-    const financedAmount = priceGross * Math.max(0, stage.sharePercent) / 100;
-    const delayDays = Math.max(0, stage.delayDays);
-    return sum + (data.financingRatePeriod === "monthly" ? financedAmount * financingRate * delayDays / 30 : financedAmount * financingRate * delayDays / 365);
-  }, 0);
-  const financedAmount = priceGross * Math.max(0, stages.reduce((sum, stage) => sum + stage.sharePercent, 0)) / 100;
-  const factoring = data.factoringEnabled
-    ? financedAmount * Math.max(0, data.factoringCommissionPercent) / 100
-    : 0;
-  const guarantees = Math.max(0, data.bidGuaranteeCost)
-    + Math.max(0, data.performanceGuaranteeCost)
-    + Math.max(0, data.advanceGuaranteeCost);
-  const reserve = directCosts * Math.max(0, data.costGrowthReservePercent) / 100;
-  return financing + factoring + guarantees + reserve;
 }
 
 function validationIssues(data: CalculatorData): CalculationIssue[] {
@@ -126,7 +110,7 @@ function validationIssues(data: CalculatorData): CalculationIssue[] {
       message: "Предлагаемая цена должна быть от 0 до 1 000 000 000 000 ₽.",
     });
   }
-  if (data.warningMargin < data.minMargin) {
+  if (!Number.isFinite(data.minMargin) || !Number.isFinite(data.warningMargin) || data.warningMargin < data.minMargin) {
     issues.push({
       code: "invalid-thresholds",
       field: "warningMargin",
@@ -142,8 +126,7 @@ function validationIssues(data: CalculatorData): CalculationIssue[] {
       message: "Целевой показатель должен быть конечным числом.",
     });
   }
-  const stageShare = data.paymentStages.reduce((sum, stage) => sum + stage.sharePercent, 0);
-  if (data.paymentStages.length && Math.abs(stageShare - 100) > 0.001) issues.push({ code: "invalid-data", field: "paymentStages", blocking: true, message: `Сумма долей графика платежей должна быть 100%, сейчас ${stageShare.toFixed(2)}%.` });
+  issues.push(...scheduleIssues(data));
   if (data.currencyComponentEnabled && (data.foreignAmount < 0 || data.exchangeRate <= 0)) issues.push({ code: "invalid-data", field: "exchangeRate", blocking: true, message: "Для валютной составляющей укажите положительные сумму и курс." });
   return issues;
 }
@@ -152,9 +135,10 @@ function resultAtPrice(
   data: CalculatorData,
   priceNet: number,
   extraIssues: CalculationIssue[] = [],
+  quote?: ReturnType<typeof quotedMoney>,
 ): CalculationResult {
-  const safePriceNet = Math.max(0, Number.isFinite(priceNet) ? priceNet : 0);
-  const priceGross = toGross(safePriceNet, data.priceVatRate);
+  const safePriceNet = quote?.priceNet ?? Math.max(0, Number.isFinite(priceNet) ? priceNet : 0);
+  const priceGross = quote?.priceGross ?? toGross(safePriceNet, data.priceVatRate);
   const internal = costBreakdown(
     data.cost,
     data.costVatRate,
@@ -190,22 +174,30 @@ function resultAtPrice(
     data.agentInputVatDeductible,
     data.hasAgent && data.agentIncludeInTotalCost,
   );
-  const financingCost = financingCostAtPrice(data, directCosts + currencyCost, priceGross);
-  const fullCosts = directCosts + currencyCost + additionalCosts + agent.effectiveCost + financingCost;
-  const profit = safePriceNet - fullCosts;
-  const margin = safePriceNet > EPSILON ? profit / safePriceNet * 100 : profit < 0 ? -Infinity : 0;
+  const financing = financingAtPrice(data, directCosts + currencyCost, priceGross, !!quote);
+  const financingCost = financing.total;
+  const parts = [directCosts, currencyCost, additionalCosts, agent.effectiveCost, financingCost];
+  const netMinor = quote ? moneyMinor(safePriceNet) : 0n;
+  const costMinor = quote ? parts.reduce((sum, amount) => sum + moneyMinor(amount), 0n) : 0n;
+  const profitMinor = netMinor - costMinor;
+  const fullCosts = quote ? rubles(costMinor) : parts.reduce((sum, amount) => sum + amount, 0);
+  const profit = quote ? rubles(profitMinor) : safePriceNet - fullCosts;
+  const margin = safePriceNet > EPSILON
+    ? quote ? Number(profitMinor * 100n) / Number(netMinor) : profit / safePriceNet * 100
+    : profit < 0 ? -Infinity : 0;
   const markup = fullCosts > EPSILON ? profit / fullCosts * 100 : profit > 0 ? Infinity : 0;
   const profitability = fullCosts > EPSILON ? profit / fullCosts * 100 : 0;
-  const outputVat = priceGross - safePriceNet;
+  const outputVat = quote?.outputVat ?? (priceGross - safePriceNet);
   const inputVatDeductible = internal.deductibleVat
     + subcontractors.reduce((sum, item) => sum + item.deductibleVat, 0)
     + expenseResults.reduce((sum, item) => sum + item.deductibleVat, 0)
     + agent.deductibleVat;
   const issues = [...validationIssues(data), ...extraIssues];
   const valid = !issues.some((issue) => issue.blocking);
-  const status = !valid || profit < 0 || margin < data.minMargin
+  const below = (percent: number) => quote ? belowPercent(profitMinor, netMinor, percent) : margin < percent;
+  const status = !valid || profit < 0 || below(data.minMargin)
     ? "danger"
-    : margin < data.warningMargin ? "warning" : "success";
+    : below(data.warningMargin) ? "warning" : "success";
   return {
     valid,
     issues,
@@ -222,6 +214,7 @@ function resultAtPrice(
     additionalCosts,
     agentCommission: agent.effectiveCost,
     financingCost,
+    financing,
     currencyCost,
     fullCosts,
     totalCost: fullCosts,
@@ -260,7 +253,7 @@ function limitingVariableCost(data: CalculatorData): { rate: number; label: stri
   if (data.hasAgent && data.agentIncludeInTotalCost && data.agentType === "percent") {
     candidates.push([data.agentValue, "комиссия агента"]);
   }
-  if (data.financingEnabled && data.paymentDelayDays > 0 && data.annualFinancingRate > 0) {
+  if (data.financingEnabled && !activeSchedule(data) && data.paymentDelayDays > 0 && data.annualFinancingRate > 0) {
     const financingPercent = data.financingRatePeriod === "monthly"
       ? data.annualFinancingRate * data.paymentDelayDays / 30
       : data.annualFinancingRate * data.paymentDelayDays / 365;
@@ -345,12 +338,19 @@ export function solveTarget(data: CalculatorData): TargetSolution {
 }
 
 export function calculate(data: CalculatorData): CalculationResult {
-  if (data.mode === "price-to-margin") {
-    return resultAtPrice(data, toNet(data.proposedPrice, data.priceVatRate, data.priceAmountType));
+  try {
+    if (data.mode === "price-to-margin") {
+      const amount = Number.isFinite(data.proposedPrice) && data.proposedPrice >= 0 && data.proposedPrice <= MAX_AMOUNT ? data.proposedPrice : 0;
+      const quote = quotedMoney(amount, data.priceAmountType === "with-vat" ? "gross" : "net", data.priceVatRate);
+      return resultAtPrice(data, quote.priceNet, [], quote);
+    }
+    const solution = solveTarget(data);
+    if (!solution.ok) return resultAtPrice(data, 0, [solution.issue]);
+    const quote = quotedMoney(solution.priceNet,"net",data.priceVatRate);
+    return resultAtPrice(data, quote.priceNet, [], quote);
+  } catch (reason) {
+    return resultAtPrice(data, 0, [{ code:"invalid-data", blocking:true, message:reason instanceof Error ? reason.message : "Проверьте суммы расчёта." }]);
   }
-  const solution = solveTarget(data);
-  if (!solution.ok) return resultAtPrice(data, 0, [solution.issue]);
-  return resultAtPrice(data, solution.priceNet);
 }
 
 export function competitorComparablePrice(competitor: Competitor, basis: ComparisonBasis) {
