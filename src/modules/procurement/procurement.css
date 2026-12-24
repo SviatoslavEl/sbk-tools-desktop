@@ -48,3 +48,19 @@
 .procurement-route-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .procurement-route-options button { flex: 1 1 180px; display: grid; gap: 4px; text-align: left; }
 .procurement-route-options button.active { border-color: var(--accent, #297452); }
+
+.procurement-drawer.bid-expanded { width:100% !important;max-width:100% !important; }
+.bid-summary, .stats-row.bid-stats {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:7px;margin-bottom:12px}
+.bid-summary button {display:flex;flex-direction:column;justify-content:flex-start;align-items:flex-start;gap:4px;padding:10px;text-align:left;background:var(--primary-soft);color:var(--text);border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere;white-space:normal;font-size:12px}
+.bid-summary small {color:var(--text-secondary);font-size:11px}
+.bid-summary .notice{grid-column:1/-1}
+.bid-rule {border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0;background:var(--surface);min-width:0;overflow-wrap:anywhere}
+.bid-rule summary{font-weight:650;cursor:pointer}
+.bid-rule[open]>summary{margin-bottom:13px}
+.bid-rule p{font-size:13px;line-height:1.55}
+.bid-rule .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}
+.bid-rule .wide {grid-column:1/-1}
+.bid-rule select,.bid-rule input,.bid-rule textarea {max-width:100%; min-width:0}
+.bid-rule .checkbox-row {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.bid-rule .checkbox-row input {width:auto;min-height:0}
+.bid-rule .bid-scroll {max-height:46vh;overflow:auto}

@@ -67,3 +67,24 @@ describe("counterparty batch actions use only explicit checkboxes", () => {
     expect(text(render())).not.toContain("Нет совпадений");
   });
 });
+
+import { CompanyExcelDialog } from "./CompanyExcelDialog";
+describe("Кнопки выбора страниц и выгрузки XLSX",()=>{
+  afterEach(()=>{setViewStateWorkspace("");vi.unstubAllGlobals()});
+  it("12. Помнит первую и третью компании при перелистывании и передаёт 5, 3, 2 карточки",()=>{
+    hooks.values=[]; hooks.loading=false; hooks.error="";
+    setViewStateWorkspace("counterparty-multiselect");
+    vi.stubGlobal("document",{body:{}});
+    hooks.companies=Array.from({length:7},(_,i)=>({...emptyCompany(undefined,"id-"+i),name:"Компания "+i,
+      scope:i===3||i===4?"internal" as const:"external" as const,archived:i===5,accessDenied:i===6}));
+    const click=(label:string)=>find(render(),(kind,props)=>kind==="button"&&text(props.children)===label)!.onClick!();
+    const check=(i:number)=>find(render(),(_kind,props)=>props["aria-label"]==="Выбрать контрагента Компания "+i)!.onChange!({target:{checked:true,value:""}});
+    click("Внешние");
+    find(render(),(_kind,props)=>props["aria-label"]==="Строк на странице")!.onChange!({target:{checked:false,value:"2"}});
+    check(0);click("Далее");check(2);click("Назад");click("Выгрузить в Excel");
+    const dialog=find(render(),t=>t===CompanyExcelDialog) as unknown as {sets:Record<string,CompanyCard[]>};
+    expect(dialog.sets.all.map(c=>c.id)).toEqual(["id-0","id-1","id-2","id-3","id-4"]);
+    expect(dialog.sets.filtered.map(c=>c.id)).toEqual(["id-0","id-1","id-2"]);
+    expect(dialog.sets.selected.map(c=>c.id)).toEqual(["id-0","id-2"]);
+  });
+});

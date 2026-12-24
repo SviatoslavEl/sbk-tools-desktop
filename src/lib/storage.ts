@@ -82,6 +82,10 @@ export interface BackupListItem extends BackupInfo {
   pinned: boolean;
 }
 export interface BackupVerification {
+  records?: Record<string, number>;
+  attachments?: number;
+  missingLinks?: number;
+  missingByModule?: Record<string, number>;
   sha256: string;
   createdAt: string;
   modules: string[];
@@ -90,6 +94,8 @@ export interface BackupVerification {
 }
 
 export interface SpreadsheetData {
+  /** When supplied, non-date columns are literal text and the table gets filters. */
+  dateColumns?: number[];
   sheetName?: string;
   rows: string[][];
 }
@@ -322,6 +328,7 @@ export async function saveRecord<T>(
   title: string,
   payload: T,
   id?: string,
+  expectedUpdatedAt?: string,
 ): Promise<StoredRecord<T>> {
   if (isTauri())
     return invokeMutation<StoredRecord<T>>("upsert_record", {
@@ -329,8 +336,10 @@ export async function saveRecord<T>(
       id: id || null,
       title,
       payload,
+      ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
     });
   const records = readFallback<T>(module);
+  if (expectedUpdatedAt && !records.some(r => r.id === id && !r.archived && r.updatedAt === expectedUpdatedAt)) throw new Error("Запись изменилась. Сравните с последней версией.");
   const now = new Date().toISOString();
   const record: StoredRecord<T> = {
     id: id || crypto.randomUUID(),
@@ -486,11 +495,12 @@ export async function saveContractWithCompanyDirectoryAtomic<T, D>(
   payload: T,
   directory: D,
   id?: string,
+  expectedUpdatedAt?: string,
 ): Promise<StoredRecord<T>> {
   if (isTauri())
     return invokeMutation<StoredRecord<T>>(
       "save_contract_with_company_directory_atomic",
-      { id: id || null, title, payload, directory },
+      { id: id || null, title, payload, directory, expectedUpdatedAt: expectedUpdatedAt??null },
     );
   const recordsKey = fallbackKey("contract-experience");
   const draftKey = "sbk-tools:draft:contract-experience:company-directory-v1";
@@ -501,6 +511,7 @@ export async function saveContractWithCompanyDirectoryAtomic<T, D>(
     const now = new Date().toISOString();
     const recordId = id || crypto.randomUUID();
     const existing = records.find((record) => record.id === recordId);
+    if(expectedUpdatedAt!==undefined&&(existing?.archived||(existing?.updatedAt??"")!==expectedUpdatedAt)) throw new Error("Карточка изменилась. Повторите сверку.");
     const saved: StoredRecord<T> = {
       id: recordId,
       title,
@@ -640,9 +651,15 @@ export async function readTextFile(path: string): Promise<string> {
   return invoke<string>("read_text_file", { path, maxBytes: 20 * 1024 * 1024 });
 }
 
-export async function createBackup(module?: ModuleId): Promise<BackupInfo> {
+export async function setBackupSessionPassword(password: string, mirror?: string): Promise<void> {
+  if (!isTauri()) throw new Error("Защита доступна в установленном приложении.");
+  await invokeMutation("set_backup_session_password", { password, mirror: mirror || null });
+}
+
+export async function createBackup(module?: ModuleId, automaticProtection?: "session-password" | "plain"): Promise<BackupInfo> {
   if (!isTauri()) throw new Error("Резервные копии доступны в desktop-версии");
   return invokeMutation<BackupInfo>("create_backup", {
+    automaticProtection: automaticProtection ?? null,
     module: module || null,
   });
 }

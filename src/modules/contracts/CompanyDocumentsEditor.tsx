@@ -11,7 +11,8 @@ const extensions = ["pdf", "doc", "docx", "xls", "xlsx", "odt", "ods", "rtf", "p
 const defaultName = (file: AttachmentInfo) => file.fileName.replace(/\.[^.]+$/, "").trim() || file.fileName;
 const types = companyDocumentTypes.map((type) => <option key={type}>{type}</option>);
 
-export function CompanyDocumentsEditor({ documents, onChange, upload, readOnly, revealKey }: {
+export function CompanyDocumentsEditor({ ownerId, documents, onChange, upload, readOnly, revealKey }: {
+  ownerId?:string;
   documents: CompanyDocument[];
   onChange: (documents: CompanyDocument[]) => void;
   upload: (task: (copy: (path: string) => Promise<AttachmentInfo>) => Promise<void>) => Promise<void>;
@@ -24,7 +25,7 @@ export function CompanyDocumentsEditor({ documents, onChange, upload, readOnly, 
   const [error, setError] = useState("");
   const [newDocumentId, setNewDocumentId] = useState("");
   const update = (id: string, patch: Partial<CompanyDocument>) =>
-    onChange(documents.map((doc) => doc.id === id ? { ...doc, ...patch } : doc));
+    onChange(documents.map((doc) => doc.id === id ? { ...doc, ...patch,...(("issuedAt" in patch||"expiresAt" in patch||"type" in patch||"number" in patch)?{checkedHash:undefined}:{}) } : doc));
   const pick = (replace?: CompanyDocument) => upload(async (copy) => {
     setError("");
     try {
@@ -39,7 +40,7 @@ export function CompanyDocumentsEditor({ documents, onChange, upload, readOnly, 
           if (!extensions.includes(path.split(".").pop()?.toLowerCase() ?? "")) throw new Error("Неподдерживаемый формат");
           const file = await copy(path);
           if (replace) {
-            update(replace.id, { ...file, name: replace.name === defaultName(replace) ? defaultName(file) : replace.name });
+            update(replace.id, { ...file, checkedHash:undefined,ownerId:undefined,name: replace.name === defaultName(replace) ? defaultName(file) : replace.name });
           } else {
             added.push({ ...file, id: crypto.randomUUID(), type: kind, name: defaultName(file), number: "", issuedAt: "", expiresAt: "", notes: "" });
           }
@@ -87,6 +88,12 @@ export function CompanyDocumentsEditor({ documents, onChange, upload, readOnly, 
           <label>Действует до<input type="date" value={doc.expiresAt} min={doc.issuedAt || undefined} aria-invalid={datesInvalid} onChange={(event) => update(doc.id, { expiresAt: event.target.value })} />
             {datesInvalid && <small className="field-error">Укажите дату не раньше даты выдачи.</small>}
           </label>
+          {doc.type==="Лицензия"&&<>
+            <label>Область действия<input value={doc.licenseScope??""} onChange={e=>update(doc.id,{licenseScope:e.target.value,checkedHash:undefined})}/></label>
+            <label>Пункты через запятую<input value={doc.clauses?.join(",")??""} onChange={e=>update(doc.id,{clauses:e.target.value.split(",").map(v=>v.trim()),checkedHash:undefined})}/></label>
+            <label className="checkbox-row"><input type="checkbox" checked={!!doc.indefinite} onChange={e=>update(doc.id,{indefinite:e.target.checked,checkedHash:undefined})}/> Бессрочная</label>
+            <label className="checkbox-row"><input type="checkbox" disabled={!ownerId||!doc.sha256||!doc.licenseScope?.trim()} checked={!!ownerId&&doc.ownerId===ownerId&&doc.checkedHash===doc.sha256} onChange={e=>update(doc.id,{ownerId:e.target.checked?ownerId:undefined,checkedHash:e.target.checked?doc.sha256:undefined})}/> Владелец и условия сверены с файлом</label>
+          </>}
           <label className="wide">Примечание<input value={doc.notes} onChange={(event) => update(doc.id, { notes: event.target.value })} /></label>
         </div>
         <div className="company-stored-document document-file">

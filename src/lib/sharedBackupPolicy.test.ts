@@ -62,3 +62,22 @@ describe("shared backup policy", () => {
     expect(window.dispatchEvent).not.toHaveBeenCalled();
   });
 });
+
+describe("protected schedules", () => {
+  it("writes a versioned policy, no key material, preserving protection on status updates", async () => {
+    await saveSharedBackupPolicy("test", { protection: "session-password" });
+    expect(stored).toEqual({ ...shared, version: 2, protection: "session-password" });
+    await saveSharedBackupPolicy("test", { lastAttemptAt: 2000, lastError: "Unavailable" });
+    expect(stored).toEqual({ ...shared, version: 2, protection: "session-password", lastAttemptAt: 2000, lastError: "Unavailable" });
+    await saveSharedBackupPolicy("test", { protection: undefined });
+    expect(stored).toEqual({ ...shared, lastAttemptAt: 2000, lastError: "Unavailable" });
+  });
+  it.each([{version: 2}, {version: 2, protection: "other"}, {version: 1, protection: "session-password"}])(
+    "stops when the protection settings are unknown, even with a local schedule", async (changes) => {
+      stored = { ...shared, ...changes };
+      local.set(workspaceLocalKey(accessTimerKey, "test"), JSON.stringify({ backupHours: 12 }));
+      await expect(readSharedBackupPolicy("test")).rejects.toThrow();
+      expect(saveDraft).not.toHaveBeenCalled();
+    },
+  );
+});

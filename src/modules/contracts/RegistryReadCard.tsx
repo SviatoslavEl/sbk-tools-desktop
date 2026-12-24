@@ -1,3 +1,4 @@
+import { EvidenceBadge } from "./ExperienceControls";
 import { useState, type ReactNode } from "react";
 import { openDocumentPath as openPath } from "../../lib/networkDiagnostics";
 import { DrawerBackdrop } from "../../components/DrawerBackdrop";
@@ -31,8 +32,9 @@ export function ReadAttachment({ relativePath, fileName }: { relativePath?: stri
 }
 
 export function RegistryReadCard({ title, module, record, children, onClose }: { title: string; module: ModuleId; record: StoredRecord<unknown>; children: ReactNode; onClose: () => void }) {
-  return <DrawerBackdrop onClose={onClose}><aside className="detail-drawer registry-read-card" role="dialog" aria-modal="true" aria-label={`Просмотр: ${title}`} data-workspace-viewer-allowed>
-    <header><div><h2>{title}</h2><p>Просмотр карточки · вложения и история доступны без прав редактора</p></div><button className="icon-button" type="button" aria-label="Закрыть просмотр" onClick={onClose}>×</button></header>
+  const [expanded,setExpanded]=useState(false);
+  return <DrawerBackdrop onClose={onClose}><aside className={"detail-drawer registry-read-card"+(expanded?" contract-expanded":"")} role="dialog" aria-modal="true" aria-label={`Просмотр: ${title}`} data-workspace-viewer-allowed>
+    <header><div><h2>{title}</h2><p>Просмотр карточки · вложения и история доступны без прав редактора</p></div><button type="button" className="secondary small" aria-pressed={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?"Свернуть":"Развернуть"}</button><button className="icon-button" type="button" aria-label="Закрыть просмотр" onClick={onClose}>×</button></header>
     <div className="drawer-body">{children}<h3>История</h3><ReadFields fields={[["Создано", new Date(record.createdAt).toLocaleString("ru-RU")], ["Обновлено", new Date(record.updatedAt).toLocaleString("ru-RU")]]} /><WorkspaceAccessProvider editor={false} message="Карточка открыта для просмотра"><VersionHistory module={module} id={record.id} title={title} payload={record.payload} /></WorkspaceAccessProvider></div>
     <footer><button className="secondary" type="button" onClick={onClose}>Закрыть</button></footer>
   </aside></DrawerBackdrop>;
@@ -41,15 +43,20 @@ export function RegistryReadCard({ title, module, record, children, onClose }: {
 export function ContractReadCard({ record, onClose }: { record: StoredRecord<ContractData>; onClose: () => void }) {
   const item = record.payload;
   const labels: Record<Exclude<keyof ContractData, "documents" | "performingLegalEntityId" | "customerCompanyId">, string> = {
+    frameId:"Рамочный договор", assignmentId:"Задание", projectId:"Проект", milestoneId:"Этап",
+    frameLimit:"Лимит рамки", adjustedAmount:"Цена с ДС", eligibleAmount:"Подходящие работы",
+    currency:"Валюта", taxBase:"База НДС", fxDate:"Дата курса", fxSource:"Источник курса", fxRate:"Курс",
+    discloseFiles:"Разрешена передача файлов",useInBids:"Использован в заявках",checkedAmount:"Сумма сверена",requiredDocuments:"Требуются документы",
     performingLegalEntity: "Юрлицо-исполнитель", number: "Номер", date: "Дата", customer: "Заказчик", subject: "Предмет", industry: "Отрасль", serviceType: "Вид услуги", standards: "Стандарты", workScope: "Состав работ", contractRole: "Роль в договоре", amount: "Сумма, ₽", ourShareAmount: "Стоимость нашей части, ₽", startDate: "Начало", endDate: "Окончание", stage: "Стадия", paymentStatus: "Оплата", actsStatus: "Акты", paidAmount: "Оплачено, ₽", paymentPlannedDate: "Плановая дата оплаты", paymentActualDate: "Фактическая дата оплаты", nextImportantDate: "Ближайшая важная дата", responsible: "Ответственный", contact: "Дополнительные контакты", contactName: "Контактное лицо", contactPosition: "Должность контакта", contactPhone: "Телефон", contactEmail: "Email", reviewAvailable: "Есть отзыв", disclosureAllowed: "Раскрытие разрешено", discloseCustomer: "Разрешено раскрывать заказчика", discloseNumber: "Разрешено раскрывать номер", discloseSubject: "Разрешено раскрывать предмет", discloseAmount: "Разрешено раскрывать стоимость", notes: "Примечания",
   };
   return <RegistryReadCard title={`Договор ${item.number}`} module="contract-experience" record={record} onClose={onClose}>
+    <EvidenceBadge item={item}/>
     {!item.disclosureAllowed && <p className="notice warning">Запрещено раскрывать информацию. Справочная отметка — все сведения доступны внутри программы.</p>}
     <ReadFields fields={Object.entries(labels).map(([key, label]) => {
       const value = item[key as keyof ContractData];
       return [label, key === "amount" || key === "ourShareAmount" || key === "paidAmount" ? contractAmountText(value) : value];
     })} />
-    <h3>Документы ({item.documents.length})</h3>{!item.documents.length && <p>Документы не добавлены.</p>}{item.documents.map((document) => <section className="registry-read-document" key={document.id}><ReadFields fields={[["Вид", document.type], ["Название", document.name], ["Комментарий", document.comment]]} /><ReadAttachment {...document} /></section>)}
+    <h3>Документы ({item.documents.length})</h3>{!item.documents.length && <p>Документы не добавлены.</p>}{item.documents.map((document) => <section className="registry-read-document" key={document.id}><ReadFields fields={[["Вид", document.type], ["Название", document.name], ["Источник", document.source], ["Подписант",document.signedBy?({performer:"Исполнитель",customer:"Заказчик",both:"Обе стороны"})[document.signedBy]:"Не установлен"], ["Сверено",document.verifiedAt],["Задание",document.assignmentId],["Этап",document.milestoneId],["Сумма",document.coveredAmount],["Комментарий", document.comment]]} /><ReadAttachment {...document} /></section>)}
   </RegistryReadCard>;
 }
 

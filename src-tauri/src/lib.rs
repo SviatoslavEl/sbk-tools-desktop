@@ -33,16 +33,22 @@ use zip::write::SimpleFileOptions;
 
 mod administration;
 mod attachments;
+mod backup_checks;
 #[cfg(test)]
 mod backup_regression_tests;
 mod backup_restore;
 mod collaboration;
 mod collaboration_web;
+mod company_excel;
+mod contract_release;
+mod contract_sources;
 mod database;
 mod device_access;
+mod quality_files;
 #[cfg(windows)]
 use device_access::mesh_assistant;
 use device_access::mesh_portal;
+mod bid_package;
 mod diagnostics;
 mod diagnostics_commands;
 mod file_sync;
@@ -363,13 +369,19 @@ struct HealthBackup {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct HealthBackups {
+    session_ready: bool,
+    mirror_enabled: bool,
     latest: Option<HealthBackup>,
     verification: HealthVerification,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct HealthVerification {
+    receipt: Option<backup_checks::Receipt>,
+    last_full: Option<backup_checks::Receipt>,
     status: &'static str,
     message: String,
 }
@@ -434,17 +446,29 @@ fn workspace_health_impl(workspace: &Workspace) -> WorkspaceHealth {
         rows.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
         Ok(rows)
     })();
-    let latest = match backup_rows {
-        Ok(rows) => rows.into_iter().next(),
+    let rows = match backup_rows {
+        Ok(rows) => rows,
         Err(error) => {
             issues.push(HealthIssue {
                 code: "backup-list-unavailable",
                 severity: "error",
                 message: format!("Не удалось прочитать список копий: {error}"),
             });
-            None
+            Vec::new()
         }
     };
+    let verification = backup_checks::health(&workspace.root, &rows);
+    let (session_ready, mirror_enabled) = workspace
+        .backup_secret
+        .lock()
+        .map(|guard| {
+            (
+                guard.is_some(),
+                guard.as_ref().is_some_and(|s| s.mirror.is_some()),
+            )
+        })
+        .unwrap_or_default();
+    let latest = rows.into_iter().next();
     let editor = workspace.editor_state();
     if let Some(message) = editor.message.as_ref() {
         issues.push(HealthIssue {
@@ -454,11 +478,26 @@ fn workspace_health_impl(workspace: &Workspace) -> WorkspaceHealth {
         });
     }
     WorkspaceHealth {
-        checked_at: Utc::now().to_rfc3339(), app_version: env!("CARGO_PKG_VERSION").into(), schema_version: SCHEMA_VERSION,
-        root: workspace.root.to_string_lossy().into_owned(), available, writable: workspace.writable,
-        writable_basis: "last-known-os-access-not-a-write-probe", read_latency_ms,
-        editor: HealthEditor { busy: editor.busy, owned_by_this_instance: workspace.is_editor(), owner: editor.presence.map(|p| p.owner), message: editor.message },
-        backup: HealthBackups { latest, verification: HealthVerification { status: "not-recorded", message: "Постоянный отчёт проверки не хранится. Дата копии не подтверждает её целостность; выполните проверку в этом сеансе.".into() } },
+        checked_at: Utc::now().to_rfc3339(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        schema_version: SCHEMA_VERSION,
+        root: workspace.root.to_string_lossy().into_owned(),
+        available,
+        writable: workspace.writable,
+        writable_basis: "last-known-os-access-not-a-write-probe",
+        read_latency_ms,
+        editor: HealthEditor {
+            busy: editor.busy,
+            owned_by_this_instance: workspace.is_editor(),
+            owner: editor.presence.map(|p| p.owner),
+            message: editor.message,
+        },
+        backup: HealthBackups {
+            session_ready,
+            mirror_enabled,
+            latest,
+            verification,
+        },
         issues,
     }
 }
@@ -577,9 +616,14 @@ struct BackupListItem {
     pinned: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupVerification {
+    records: BTreeMap<String, u64>,
+    attachments: usize,
+    missing_links: usize,
+    #[serde(default)]
+    missing_by_module: BTreeMap<String, usize>,
     sha256: String,
     created_at: String,
     modules: Vec<String>,
@@ -739,12 +783,20 @@ struct RuntimeManifest {
 
 const TRUSTED_RUNTIME_MANIFEST: &str =
     include_str!(concat!(env!("OUT_DIR"), "/trusted-runtime-manifest.json"));
-static RUNTIME_VERIFICATION: OnceLock<Result<(), String>> = OnceLock::new();
+struct VerifiedRuntime {
+    worker: PathBuf,
+    runtime: PathBuf,
+    program: PathBuf,
+}
+static RUNTIME_VERIFICATION: OnceLock<Result<VerifiedRuntime, String>> = OnceLock::new();
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SpreadsheetData {
     sheet_name: Option<String>,
+    // None preserves the existing numeric detection for legacy exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    date_columns: Option<Vec<usize>>,
     rows: Vec<Vec<String>>,
 }
 
@@ -1458,6 +1510,7 @@ fn read_xlsx(path: String) -> Result<SpreadsheetData, String> {
     let (sheet_name, rows, _) =
         selected.ok_or_else(|| "В книге нет заполненных листов".to_string())?;
     Ok(SpreadsheetData {
+        date_columns: None,
         sheet_name: Some(sheet_name),
         rows,
     })
@@ -1543,6 +1596,7 @@ fn read_docx_table(path: String) -> Result<SpreadsheetData, String> {
         return Err("В DOCX не найдена таблица с данными".to_string());
     }
     Ok(SpreadsheetData {
+        date_columns: None,
         sheet_name: Some("Таблица DOCX".to_string()),
         rows,
     })
@@ -1563,6 +1617,7 @@ fn write_xlsx(path: String, data: SpreadsheetData) -> Result<(), String> {
         .set_background_color("#1F6D3B")
         .set_text_wrap();
     let body = Format::new().set_text_wrap();
+    let date_format = Format::new().set_num_format("dd.mm.yyyy");
     let numeric_columns: HashSet<usize> = data
         .rows
         .first()
@@ -1589,6 +1644,26 @@ fn write_xlsx(path: String, data: SpreadsheetData) -> Result<(), String> {
                 worksheet
                     .write_string_with_format(row_number, column_number, value, &header)
                     .map_err(|error| error.to_string())?;
+            } else if let Some(date_columns) = &data.date_columns {
+                if value.is_empty() {
+                    continue;
+                }
+                if date_columns.contains(&column_index) {
+                    let parsed = rust_xlsxwriter::ExcelDateTime::parse_from_str(value)
+                        .map_err(|_| format!("Некорректная дата в строке {}", row_index + 1))?;
+                    worksheet
+                        .write_datetime_with_format(
+                            row_number,
+                            column_number,
+                            &parsed,
+                            &date_format,
+                        )
+                        .map_err(|error| error.to_string())?;
+                } else {
+                    worksheet
+                        .write_string_with_format(row_number, column_number, value, &body)
+                        .map_err(|error| error.to_string())?;
+                }
             } else if numeric_columns.contains(&column_index) {
                 if let Ok(number) = value.replace(' ', "").replace(',', ".").parse::<f64>() {
                     worksheet
@@ -1633,9 +1708,12 @@ fn write_xlsx(path: String, data: SpreadsheetData) -> Result<(), String> {
             )
             .map_err(|error| error.to_string())?;
     }
-    workbook
-        .save(path)
-        .map_err(|error| format!("Не удалось сохранить Excel-файл: {error}"))
+    if data.date_columns.is_some() && columns > 0 && data.rows.len() > 1 {
+        worksheet
+            .autofilter(0, 0, (data.rows.len() - 1) as u32, (columns - 1) as u16)
+            .map_err(|error| error.to_string())?;
+    }
+    company_excel::save(&mut workbook, Path::new(&path))
 }
 
 fn xml_text(value: &str) -> String {
@@ -2134,6 +2212,7 @@ fn upsert_record(
     id: Option<String>,
     title: String,
     mut payload: Value,
+    expected_updated_at: Option<String>,
 ) -> Result<StoredRecord, String> {
     let _maintenance = state
         .maintenance
@@ -2163,6 +2242,21 @@ fn upsert_record(
         let transaction = connection
             .transaction()
             .map_err(|error| error.to_string())?;
+        if let Some(expected) = &expected_updated_at {
+            let actual: Option<String> = transaction
+                .query_row(
+                    "SELECT updated_at FROM records WHERE id = ?1 AND archived = 0",
+                    [&record_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if actual.as_ref() != Some(expected) {
+                return Err(
+                    "Карточка изменилась. Сравните с последней версией перед сохранением.".into(),
+                );
+            }
+        }
         let previous: Option<String> = transaction
             .query_row(
                 "SELECT payload FROM records WHERE id = ?1",
@@ -2345,6 +2439,7 @@ fn import_records_atomic(
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     state.workspace.require_editor()?;
+    backup_checks::checkpoint(&state.workspace)?;
     let mut ids = HashSet::new();
     if records.iter().any(|record| {
         record.title.trim().is_empty()
@@ -2390,6 +2485,9 @@ fn update_records_atomic(
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     state.workspace.require_editor()?;
+    if records.len() > 1 {
+        backup_checks::checkpoint(&state.workspace)?;
+    }
     let history_limit = configured_history_limit(&state.workspace.root);
     let mut connection = open_database(&state.workspace.root, &module)?;
     let transaction = connection
@@ -2772,6 +2870,7 @@ fn import_contracts_with_company_directory_atomic(
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     state.workspace.require_editor()?;
+    backup_checks::checkpoint(&state.workspace)?;
     let mut connection = open_database(&state.workspace.root, "contract-experience")?;
     import_contract_bundle_transaction(&mut connection, records, &directory)
 }
@@ -2854,6 +2953,9 @@ fn update_contracts_and_company_directory_atomic(
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     state.workspace.require_editor()?;
+    if records.len() > 1 {
+        backup_checks::checkpoint(&state.workspace)?;
+    }
     let history_limit = configured_history_limit(&state.workspace.root);
     update_company_bundle_with_attachments(
         &state.workspace.root,
@@ -2985,6 +3087,7 @@ fn save_contract_bundle_transaction(
     payload: &Value,
     directory: &Value,
     history_limit: i64,
+    expected_updated_at: Option<&str>,
 ) -> Result<(), String> {
     if title.trim().is_empty() {
         return Err("Укажите название договора".to_string());
@@ -3003,6 +3106,23 @@ fn save_contract_bundle_transaction(
     let transaction = connection
         .transaction()
         .map_err(|error| error.to_string())?;
+    if let Some(expected) = expected_updated_at {
+        let version: Option<(String, bool)> = transaction
+            .query_row(
+                "SELECT updated_at, archived FROM records WHERE id = ?1",
+                [record_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let matches = match version {
+            Some((updated, archived)) => !archived && updated == expected,
+            None => expected.is_empty(),
+        };
+        if !matches {
+            return Err("Карточка изменилась. Повторите сверку с обновлённым реестром.".into());
+        }
+    }
     let previous: Option<String> = transaction
         .query_row(
             "SELECT payload FROM records WHERE id = ?1",
@@ -3055,6 +3175,7 @@ fn save_contract_with_company_directory_atomic(
     title: String,
     mut payload: Value,
     directory: Value,
+    expected_updated_at: Option<String>,
 ) -> Result<StoredRecord, String> {
     let _maintenance = state
         .maintenance
@@ -3064,14 +3185,17 @@ fn save_contract_with_company_directory_atomic(
     let record_id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let history_limit = configured_history_limit(&state.workspace.root);
     let mut attachment_moves = Vec::new();
-    finalize_staged_attachments(
+    let mut connection = open_database(&state.workspace.root, "contract-experience")?;
+    if let Err(error) = finalize_staged_attachments(
         &mut payload,
         &state.workspace.root,
         "contract-experience",
         &record_id,
         &mut attachment_moves,
-    )?;
-    let mut connection = open_database(&state.workspace.root, "contract-experience")?;
+    ) {
+        rollback_attachment_moves(&attachment_moves);
+        return Err(error);
+    }
     let result = save_contract_bundle_transaction(
         &mut connection,
         &record_id,
@@ -3079,6 +3203,7 @@ fn save_contract_with_company_directory_atomic(
         &payload,
         &directory,
         history_limit,
+        expected_updated_at.as_deref(),
     );
     if let Err(error) = result {
         rollback_attachment_moves(&attachment_moves);
@@ -3665,12 +3790,18 @@ fn collect_backup_files(
     prefix: &str,
     files: &mut Vec<(PathBuf, String)>,
 ) -> Result<(), String> {
-    if !source.exists() {
+    if !source
+        .try_exists()
+        .map_err(|e| format!("Не удалось открыть папку вложений. {e}"))?
+    {
         return Ok(());
     }
     for entry in WalkDir::new(source).follow_links(false) {
         let entry = entry.map_err(|error| error.to_string())?;
-        if entry.file_type().is_symlink() || !entry.file_type().is_file() {
+        if entry.file_type().is_symlink() {
+            return Err("Вместо вложения обнаружена ссылка. Проверьте папку документов.".into());
+        }
+        if !entry.file_type().is_file() {
             continue;
         }
         let relative = entry
@@ -3711,6 +3842,23 @@ fn create_backup_with_limits(
     module: Option<String>,
     limits: BackupLimits,
 ) -> Result<BackupInfo, String> {
+    let secret = backup_checks::session_secret(workspace)?;
+    write_archive(
+        workspace,
+        module,
+        limits,
+        secret.as_ref().map(|s| s.password.as_str()),
+    )
+}
+
+fn write_archive(
+    workspace: &Workspace,
+    module: Option<String>,
+    limits: BackupLimits,
+    password: Option<&str>,
+) -> Result<BackupInfo, String> {
+    workspace.require_editor()?;
+    let _operation = backup_checks::storage_guard(&workspace.root)?;
     let selected_modules: Vec<&str> = match module.as_deref() {
         Some(name) => vec![validated_module(name)?],
         None => MODULES.to_vec(),
@@ -3724,18 +3872,29 @@ fn create_backup_with_limits(
         let source_dir = workspace.root.join(name);
         let snapshot_dir = snapshot_path.join(name);
         fs::create_dir_all(&snapshot_dir).map_err(|error| error.to_string())?;
-        let connection = open_database(&workspace.root, name)?;
+        let path = database::database_path(&workspace.root, name)?;
+        let connection = if path.try_exists().map_err(|e| e.to_string())? {
+            open_database_read_only(&workspace.root, name)?
+        } else {
+            // A new/empty workspace can still lack a module database. Build
+            // that empty schema in staging, without modifying production files.
+            let empty = snapshot_path.join("empty");
+            fs::create_dir_all(empty.join(name)).map_err(|e| e.to_string())?;
+            open_database(&empty, name)?
+        };
         let snapshot_database = snapshot_dir.join("data.sqlite3");
         connection
             .backup(DatabaseName::Main, &snapshot_database, None)
             .map_err(|error| {
                 format!("Не удалось создать согласованный снимок базы {name}: {error}")
             })?;
-        let snapshot_connection = Connection::open_with_flags(
-            &snapshot_database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(|error| error.to_string())?;
+        // The backup API can retain WAL mode. Normalize only the isolated snapshot
+        // before archiving so a read-only restore never needs shared-memory files.
+        let snapshot_connection =
+            Connection::open(&snapshot_database).map_err(|e| e.to_string())?;
+        snapshot_connection
+            .pragma_update(None, "journal_mode", "DELETE")
+            .map_err(|e| e.to_string())?;
         let integrity: String = snapshot_connection
             .query_row("PRAGMA integrity_check;", [], |row| row.get(0))
             .map_err(|error| error.to_string())?;
@@ -3765,13 +3924,20 @@ fn create_backup_with_limits(
     }
     let label = module.as_deref().unwrap_or("all");
     let file_name = format!(
-        "sbk-tools-{}-{}-{:03}.sbkbackup",
+        "sbk-tools-{}-{}-{}.sbkbackup{}",
         label,
         Utc::now().format("%Y%m%d-%H%M%S"),
-        Utc::now().timestamp_subsec_millis()
+        Uuid::new_v4().simple(),
+        if password.is_some() { ".enc" } else { "" }
     );
     let destination = workspace.root.join("backups").join(&file_name);
-    let temporary = destination.with_extension("sbkbackup.part");
+    // Plain archive bytes for encrypted backups may only exist in the private
+    // local staging directory, never in the shared backup directory.
+    let temporary = if password.is_some() {
+        snapshot_path.join("staged.sbkbackup")
+    } else {
+        destination.with_extension("sbkbackup.part")
+    };
     let mut partial = PartialBackup {
         path: temporary.clone(),
         committed: false,
@@ -3836,8 +4002,29 @@ fn create_backup_with_limits(
     file_sync::sync_file(&completed).map_err(|error| error.to_string())?;
     drop(completed);
     validate_backup_container_with_limits(&temporary, limits)?;
-    fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
-    partial.committed = true;
+    let mut verified = verify_archive(workspace.runtime_root(), &temporary)?;
+    workspace.require_editor()?;
+    if let Some(password) = password {
+        let encrypted = destination.with_extension("enc.part");
+        let mut pending = PartialBackup {
+            path: encrypted.clone(),
+            committed: false,
+        };
+        encrypt_backup(&temporary, &encrypted, password)?;
+        let decrypted = snapshot_path.join("round-trip.sbkbackup");
+        decrypt_backup(&encrypted, &decrypted, password)?;
+        if sha256_file(&decrypted)? != verified.sha256 {
+            return Err("Зашифрованная копия не прошла проверку восстановления.".into());
+        }
+        verified.sha256 = sha256_file(&encrypted)?;
+        workspace.require_editor()?;
+        fs::rename(&encrypted, &destination).map_err(|e| e.to_string())?;
+        pending.committed = true;
+    } else {
+        fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
+        partial.committed = true;
+    }
+    backup_checks::record(workspace, &destination, &verified)?;
     let size_bytes = fs::metadata(&destination)
         .map_err(|error| error.to_string())?
         .len();
@@ -3862,12 +4049,19 @@ fn create_backup_with_limits(
 }
 
 #[tauri::command]
-fn create_backup(state: State<'_, AppState>, module: Option<String>) -> Result<BackupInfo, String> {
+fn create_backup(
+    state: State<'_, AppState>,
+    module: Option<String>,
+    automatic_protection: Option<String>,
+) -> Result<BackupInfo, String> {
     let _maintenance = state
         .maintenance
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     state.workspace.require_editor()?;
+    if let Some(expected) = automatic_protection {
+        return backup_checks::scheduled(&state.workspace, &expected);
+    }
     create_backup_impl(&state.workspace, module)
 }
 
@@ -3893,9 +4087,22 @@ fn create_registry_archive_impl(
         .query_map([], parse_record)
         .map_err(|error| error.to_string())?;
     let mut records = Vec::new();
+    let mut contract_sources = contract_release::Sources::new();
     for row in rows {
         let mut record = row.map_err(|error| error.to_string())?;
         if record_ids.is_none_or(|ids| ids.contains(&record.id)) {
+            if module == "staff"
+                && record_ids.is_some()
+                && record
+                    .payload
+                    .get("disclosureAllowed")
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            {
+                return Err(
+                    "Изменились разрешения на передачу данных сотрудника. Обновите подбор.".into(),
+                );
+            }
             if let Some(paths) = attachment_paths
                 && let Some(documents) = record
                     .payload
@@ -3909,8 +4116,42 @@ fn create_registry_archive_impl(
                         .is_some_and(|path| paths.contains(path))
                 });
             }
+            if module == "staff"
+                && record_ids.is_some()
+                && record.payload["documents"]
+                    .as_array()
+                    .is_some_and(|docs| docs.iter().any(|d| d["disclosureBlocked"] == true))
+            {
+                return Err("Один из документов запрещён для передачи. Измените выбор.".into());
+            }
+            if module == "staff" && record_ids.is_some() {
+                contract_release::prepare_staff(
+                    &mut record,
+                    records.len() + 1,
+                    &mut contract_sources,
+                )?;
+            }
+            if module == "contract-experience" {
+                contract_release::prepare(
+                    &mut record,
+                    records.len() + 1,
+                    attachment_paths,
+                    &mut contract_sources,
+                )?;
+            }
             records.push(record);
         }
+    }
+    if (module == "contract-experience" || (module == "staff" && record_ids.is_some()))
+        && (record_ids.is_some_and(|ids| ids.len() != records.len())
+            || attachment_paths.is_some_and(|paths| {
+                paths.is_empty()
+                    || paths
+                        .iter()
+                        .any(|p| !contract_sources.values().any(|(path, _)| path == p))
+            }))
+    {
+        return Err("Состав подбора изменился. Обновите список и проверьте файлы.".into());
     }
     if records.is_empty() {
         return Err("В выбранном наборе нет записей для экспорта".to_string());
@@ -3956,13 +4197,16 @@ fn create_registry_archive_impl(
         let mut included = HashSet::new();
         for record in &records {
             for relative_path in attachments::managed_paths(&record.payload) {
-                if attachment_paths.is_some_and(|paths| !paths.contains(&relative_path)) {
+                let approved = contract_sources.get(&relative_path);
+                if approved.is_none()
+                    && attachment_paths.is_some_and(|paths| !paths.contains(&relative_path))
+                {
                     continue;
                 }
                 if !included.insert(relative_path.clone()) {
                     continue;
                 }
-                let relative = Path::new(&relative_path);
+                let relative = Path::new(approved.map_or(&relative_path, |(path, _)| path));
                 let parts: Vec<_> = relative.components().collect();
                 let valid = parts.len() >= 4
                     && matches!(parts.first(), Some(Component::Normal(value)) if *value == "attachments")
@@ -3994,7 +4238,11 @@ fn create_registry_archive_impl(
                     .start_file(relative_path.replace('\\', "/"), options)
                     .map_err(|error| error.to_string())?;
                 let mut input = File::open(source).map_err(|error| error.to_string())?;
-                std::io::copy(&mut input, &mut archive).map_err(|error| error.to_string())?;
+                if let Some((_, hash)) = approved {
+                    contract_release::copy_verified(&mut input, &mut archive, hash)?;
+                } else {
+                    std::io::copy(&mut input, &mut archive).map_err(|error| error.to_string())?;
+                }
             }
         }
         let completed = archive.finish().map_err(|error| error.to_string())?;
@@ -4032,6 +4280,9 @@ fn create_registry_archive(
         .maintenance
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
+    if module == "staff" && record_ids.is_none() {
+        return Err("Отметьте сотрудников, чьи данные разрешено передавать.".into());
+    }
     let selected = record_ids.map(|values| values.into_iter().collect::<HashSet<_>>());
     let selected_attachments =
         attachment_paths.map(|values| values.into_iter().collect::<HashSet<_>>());
@@ -4137,22 +4388,21 @@ fn create_encrypted_backup(
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     state.workspace.require_editor()?;
-    let plain = create_backup_impl(&state.workspace, module)?;
-    let source = PathBuf::from(&plain.path);
-    let destination = PathBuf::from(format!("{}.enc", plain.path));
-    if let Err(error) = encrypt_backup(&source, &destination, &password) {
-        let _ = fs::remove_file(&source);
-        return Err(error);
-    }
-    fs::remove_file(&source).map_err(|error| error.to_string())?;
-    let size_bytes = fs::metadata(&destination)
-        .map_err(|error| error.to_string())?
-        .len();
-    Ok(BackupInfo {
-        path: destination.to_string_lossy().into_owned(),
-        file_name: format!("{}.enc", plain.file_name),
-        size_bytes,
-    })
+    let password = Zeroizing::new(password);
+    write_archive(&state.workspace, module, BACKUP_LIMITS, Some(&password))
+}
+
+#[tauri::command]
+fn set_backup_session_password(
+    state: State<'_, AppState>,
+    password: String,
+    mirror: Option<String>,
+) -> Result<(), String> {
+    let _maintenance = state
+        .maintenance
+        .lock()
+        .map_err(|_| "Хранилище временно недоступно")?;
+    backup_checks::session(&state.workspace, Zeroizing::new(password), mirror)
 }
 
 #[tauri::command]
@@ -4168,8 +4418,20 @@ fn verify_encrypted_backup(
     fs::create_dir(&directory).map_err(|error| error.to_string())?;
     let _temporary = TemporaryDirectory(directory.clone());
     let decrypted = directory.join("backup.sbkbackup");
-    decrypt_backup(Path::new(&path), &decrypted, &password)?;
-    verify_backup(state, decrypted.to_string_lossy().into_owned())
+    let _maintenance = state
+        .maintenance
+        .lock()
+        .map_err(|_| "Хранилище временно недоступно")?;
+    let original = Path::new(&path);
+    let digest = sha256_file(original)?;
+    decrypt_backup(original, &decrypted, &password)?;
+    let mut verified = verify_archive(state.workspace.runtime_root(), &decrypted)?;
+    if sha256_file(original)? != digest {
+        return Err("Файл изменился в процессе проверки.".into());
+    }
+    verified.sha256 = digest;
+    backup_checks::record(&state.workspace, original, &verified)?;
+    Ok(verified)
 }
 
 #[tauri::command]
@@ -4316,7 +4578,8 @@ fn delete_backup(state: State<'_, AppState>, file_name: String) -> Result<(), St
     }
     let path = state.workspace.root.join("backups").join(name);
     if path.is_file() {
-        fs::remove_file(path).map_err(|error| error.to_string())?;
+        fs::remove_file(&path).map_err(|error| error.to_string())?;
+        backup_checks::forget(&state.workspace.root, &path);
     }
     Ok(())
 }
@@ -4338,10 +4601,34 @@ fn rotate_backups(
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     state.workspace.require_editor()?;
-    rotate_backups_impl(&state.workspace.root, keep, max_age_days)
+    let _operation = backup_checks::storage_guard(&state.workspace.root)?;
+    rotate_backups_checked(
+        &state.workspace.root,
+        keep,
+        max_age_days,
+        state.workspace.runtime_root(),
+        || state.workspace.require_editor(),
+    )
 }
 
+#[cfg(test)]
 fn rotate_backups_impl(root: &Path, keep: usize, max_age_days: u64) -> Result<usize, String> {
+    rotate_backups_checked(
+        root,
+        keep,
+        max_age_days,
+        &root.join("runtime-cache"),
+        || Ok(()),
+    )
+}
+
+fn rotate_backups_checked(
+    root: &Path,
+    keep: usize,
+    max_age_days: u64,
+    runtime: &Path,
+    authorize: impl Fn() -> Result<(), String>,
+) -> Result<usize, String> {
     let pinned = pinned_backups(root)?;
     let mut files = Vec::new();
     // Read every candidate's metadata before deleting anything. A network
@@ -4366,9 +4653,20 @@ fn rotate_backups_impl(root: &Path, keep: usize, max_age_days: u64) -> Result<us
     let cutoff = std::time::SystemTime::now()
         .checked_sub(Duration::from_secs(max_age_days * 86_400))
         .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    if files.len() <= keep && files.iter().all(|(_, t)| *t >= cutoff) {
+        return Ok(0);
+    }
+    let Some(retain) = backup_checks::retained(root, &files, runtime)? else {
+        return Err(
+            "Очистка остановлена. Нет подтверждённой полной копии. Проверьте файлы в настройках."
+                .into(),
+        );
+    };
     for (index, (path, modified)) in files.into_iter().enumerate() {
-        if index >= keep || modified < cutoff {
-            fs::remove_file(path).map_err(|error| error.to_string())?;
+        if (index >= keep || modified < cutoff) && path != retain {
+            authorize()?;
+            fs::remove_file(&path).map_err(|error| error.to_string())?;
+            backup_checks::forget(root, &path);
             removed += 1;
         }
     }
@@ -4381,15 +4679,21 @@ fn verify_backup(state: State<'_, AppState>, path: String) -> Result<BackupVerif
         .maintenance
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
-    validate_backup_container(Path::new(&path))?;
+    let path = Path::new(&path);
+    let verified = verify_archive(state.workspace.runtime_root(), path)?;
+    backup_checks::record(&state.workspace, path, &verified)?;
+    Ok(verified)
+}
+
+fn verify_archive(runtime: &Path, path: &Path) -> Result<BackupVerification, String> {
+    validate_backup_container(path)?;
     const LIMIT: u64 = BACKUP_LIMITS.unpacked_bytes;
-    let archive_size = fs::metadata(&path)
-        .map_err(|error| error.to_string())?
-        .len();
+    let archive_size = fs::metadata(path).map_err(|error| error.to_string())?.len();
     if archive_size == 0 || archive_size > LIMIT {
         return Err("Размер резервной копии превышает безопасный предел".to_string());
     }
-    let mut archive = zip::ZipArchive::new(File::open(&path).map_err(|error| error.to_string())?)
+    let digest = sha256_file(path)?;
+    let mut archive = zip::ZipArchive::new(File::open(path).map_err(|error| error.to_string())?)
         .map_err(|_| "Файл не является резервной копией СБК".to_string())?;
     BACKUP_LIMITS.entries(archive.len())?;
     let manifest: BackupManifest = {
@@ -4419,10 +4723,7 @@ fn verify_backup(state: State<'_, AppState>, path: String) -> Result<BackupVerif
     {
         return Err("Manifest содержит неизвестные или повторяющиеся разделы".to_string());
     }
-    let stage_path = state
-        .workspace
-        .runtime_root()
-        .join(format!("verify-backup-{}", Uuid::new_v4()));
+    let stage_path = runtime.join(format!("verify-backup-{}", Uuid::new_v4()));
     fs::create_dir(&stage_path).map_err(|error| error.to_string())?;
     let _stage = TemporaryDirectory(stage_path.clone());
     let mut unpacked = 0_u64;
@@ -4465,8 +4766,19 @@ fn verify_backup(state: State<'_, AppState>, path: String) -> Result<BackupVerif
         return Err("Состав резервной копии не совпадает с manifest".to_string());
     }
     validate_sqlite_files(&stage_path, &manifest.modules)?;
+    let inventory = backup_checks::inventory(&stage_path, &manifest)?;
+    if sha256_file(path)? != digest {
+        return Err("Файл изменился в процессе проверки.".into());
+    }
     Ok(BackupVerification {
-        sha256: sha256_file(Path::new(&path))?,
+        records: inventory.records,
+        missing_links: inventory.missing.values().sum(),
+        missing_by_module: inventory.missing,
+        attachments: found
+            .iter()
+            .filter(|n| n.starts_with("attachments/"))
+            .count(),
+        sha256: digest,
         created_at: manifest.created_at,
         modules: manifest.modules,
         files: found.len(),
@@ -4513,6 +4825,22 @@ fn validate_sqlite_files(stage: &Path, modules: &[String]) -> Result<(), String>
         let connection =
             Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(|_| format!("База раздела {module} повреждена"))?;
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if !(1..=SCHEMA_VERSION).contains(&version) {
+            return Err(format!("Версия базы раздела {module} несовместима"));
+        }
+        let violation: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if violation {
+            return Err(format!("Нарушены связи базы раздела {module}"));
+        }
         let result: String = connection
             .query_row("PRAGMA integrity_check;", [], |row| row.get(0))
             .map_err(|_| format!("База раздела {module} не прошла проверку"))?;
@@ -4534,6 +4862,14 @@ fn restore_backup(state: State<'_, AppState>, path: String) -> Result<(), String
 }
 
 fn restore_backup_impl(workspace: &Workspace, path: &Path) -> Result<(), String> {
+    restore_with_capacity(workspace, path, |root| fs2::available_space(root))
+}
+
+fn restore_with_capacity(
+    workspace: &Workspace,
+    path: &Path,
+    capacity: impl FnOnce(&Path) -> std::io::Result<u64>,
+) -> Result<(), String> {
     validate_backup_container(path)?;
     const MAX_BACKUP_BYTES: u64 = BACKUP_LIMITS.unpacked_bytes;
     const MAX_MANIFEST_BYTES: u64 = BACKUP_LIMITS.manifest_bytes;
@@ -4604,7 +4940,8 @@ fn restore_backup_impl(workspace: &Workspace, path: &Path) -> Result<(), String>
         )?;
     }
     let required_space = declared_size.saturating_mul(2).saturating_add(archive_size);
-    let available = fs2::available_space(&workspace.root).map_err(|error| error.to_string())?;
+    let available = capacity(&workspace.root)
+        .map_err(|error| format!("Не удалось проверить доступность хранилища. {error}"))?;
     if available < required_space {
         return Err("Недостаточно свободного места для безопасного восстановления".to_string());
     }
@@ -4660,6 +4997,14 @@ fn restore_backup_impl(workspace: &Workspace, path: &Path) -> Result<(), String>
         }
     }
     validate_sqlite_files(&stage_path, &manifest.modules)?;
+
+    let inventory = backup_checks::inventory(&stage_path, &manifest)?;
+    let missing: usize = inventory.missing.values().sum();
+    if missing > 0 {
+        return Err(format!(
+            "Не удалось подтвердить вложения ({missing}). Восстановление отменено до замены данных."
+        ));
+    }
 
     // Reading and unpacking a large network archive may outlive our lease.
     // Reconfirm ownership before snapshotting and before the first live swap.
@@ -4797,8 +5142,55 @@ fn verify_runtime_resources(
     })
 }
 
-fn verify_packaged_runtime(worker: &Path, runtime_root: &Path) -> Result<(), String> {
-    RUNTIME_VERIFICATION
+const ENGINE_RELATIVE: &str = if cfg!(windows) {
+    "engine/sbk-document-engine.exe"
+} else {
+    "engine/sbk-document-engine"
+};
+
+// Use the immutable distribution built by Nuitka, never a writable extraction
+// cache or a directory discovered by searching the user's machine.
+fn packaged_program(
+    worker: &Path,
+    resources: &Path,
+    files: &BTreeMap<String, RuntimeFileMeta>,
+) -> Result<PathBuf, String> {
+    if !files.keys().any(|name| name.starts_with("engine/")) {
+        return Ok(worker.to_owned()); // Previous manifests only have the compatibility sidecar.
+    }
+    let damaged = "Состав встроенного модуля обработки отличается от поставки";
+    if !files.contains_key(ENGINE_RELATIVE) {
+        return Err(damaged.into());
+    }
+    for item in WalkDir::new(resources.join("engine")).follow_root_links(false) {
+        let entry = item.map_err(|_| damaged)?;
+        let ty = entry.file_type();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if entry.metadata().map_err(|_| damaged)?.file_attributes() & 0x400 != 0 {
+                return Err(damaged.into());
+            }
+        }
+        if ty.is_dir() {
+            continue;
+        }
+        let name = entry
+            .path()
+            .strip_prefix(resources)
+            .map_err(|_| damaged)?
+            .to_str()
+            .ok_or(damaged)?
+            .replace('\\', "/");
+        if !ty.is_file() || !files.contains_key(&name) {
+            return Err(damaged.into());
+        }
+    }
+    Ok(resources.join(ENGINE_RELATIVE))
+}
+
+fn verify_packaged_runtime(worker: &Path, runtime_root: &Path) -> Result<PathBuf, String> {
+    let verified = RUNTIME_VERIFICATION
         .get_or_init(|| {
             diagnostics::measure(diagnostics::Operation::RuntimeVerification, || {
                 let manifest: RuntimeManifest = serde_json::from_str(TRUSTED_RUNTIME_MANIFEST)
@@ -4809,14 +5201,26 @@ fn verify_packaged_runtime(worker: &Path, runtime_root: &Path) -> Result<(), Str
                     );
                 }
                 verify_runtime_file(worker, &manifest.worker)?;
+                let program =
+                    packaged_program(worker, &runtime_root.join("resources"), &manifest.resources)?;
                 verify_runtime_resources(
                     &runtime_root.join("resources"),
                     &manifest.resources,
                     thread::available_parallelism().is_ok_and(|count| count.get() >= 4),
-                )
+                )?;
+                Ok(VerifiedRuntime {
+                    worker: worker.to_owned(),
+                    runtime: runtime_root.to_owned(),
+                    program,
+                })
             })
         })
-        .clone()
+        .as_ref()
+        .map_err(Clone::clone)?;
+    if verified.worker != worker || verified.runtime != runtime_root {
+        return Err("Расположение модуля изменилось. Перезапустите приложение.".into());
+    }
+    Ok(verified.program.clone())
 }
 
 fn scanner_runtime_candidates(resource_dir: Option<&Path>, executable: &Path) -> Vec<PathBuf> {
@@ -5026,6 +5430,8 @@ fn validate_scanner_result(operation: &str, event: &Value) -> Result<(), String>
             || !matches!(
                 mime,
                 "application/pdf"
+                    | "image/jpeg"
+                    | "image/png"
                     | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                     | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
@@ -5098,6 +5504,76 @@ fn validate_preview_output_paths(event: &Value, owned_paths: &[PathBuf]) -> Resu
     Ok(())
 }
 
+fn validated_search_attachment(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let parts: Vec<_> = relative.split('/').collect();
+    if parts.len() < 4
+        || parts[0] != "attachments"
+        || relative.contains([':', '\\', '\0'])
+        || parts.iter().any(|part| matches!(*part, "" | "." | ".."))
+    {
+        return Err("Некорректный путь документа для поиска".to_string());
+    }
+    validated_module(parts[1])?;
+    let canonical_root = root.canonicalize().map_err(|_| "Папка недоступна")?;
+    let path = canonical_root.join(relative);
+    let authorized = authorized_document_path(&canonical_root, &path)?;
+    if path != authorized {
+        return Err("Поиск по ссылкам на другие файлы недоступен".to_string());
+    }
+    Ok(authorized)
+}
+
+// A hit conveys no text or permission. Search resolves the current attachment
+// first. Procurement uses this only to skip an identical, already stored version.
+fn unchanged_extraction(
+    path: &Path,
+    candidates: &[Value],
+    cancellation: &AtomicBool,
+) -> Result<Option<Value>, String> {
+    if candidates.is_empty() || candidates.len() > 4096 {
+        return Ok(None);
+    }
+    let mut input = File::open(path).map_err(|_| "Документ недоступен")?;
+    let before = input.metadata().map_err(|_| "Документ недоступен")?;
+    if !before.is_file() || before.len() > 100 * 1024 * 1024 {
+        return Ok(None);
+    }
+    let mut digest = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buffer = [0u8; 65536];
+    loop {
+        if cancellation.load(Ordering::Acquire) {
+            return Err("Проверка документа отменена.".into());
+        }
+        let count = input
+            .read(&mut buffer)
+            .map_err(|_| "Ошибка чтения документа")?;
+        if count == 0 {
+            break;
+        }
+        bytes += count as u64;
+        if bytes > before.len() {
+            return Ok(None);
+        }
+        digest.update(&buffer[..count]);
+    }
+    let hash = format!("{:x}", digest.finalize());
+    let after = path.metadata().map_err(|_| "Документ недоступен")?;
+    if bytes != before.len()
+        || after.len() != bytes
+        || before
+            .modified()
+            .ok()
+            .is_none_or(|t| after.modified().ok() != Some(t))
+        || !candidates.iter().any(|v| v.as_str() == Some(hash.as_str()))
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        serde_json::json!({"protocolVersion":2, "type":"extraction", "unchanged":true, "sha256":hash, "fragments":[]}),
+    ))
+}
+
 fn run_scanner_worker(
     app: AppHandle,
     workspace: Arc<Workspace>,
@@ -5130,6 +5606,24 @@ fn run_scanner_worker(
         return Err("Версия протокола сканера несовместима с приложением".to_string());
     }
     Uuid::parse_str(&job_id).map_err(|_| "Некорректный идентификатор задачи".to_string())?;
+    if operation == "extract" && config.get("searchAttachment").is_some() {
+        let relative = config["searchAttachment"]
+            .as_str()
+            .ok_or("Не указан документ для поиска")?;
+        let path = validated_search_attachment(&workspace.root, relative)?;
+        if let Some(expected) = config.get("knownSha256").filter(|v| v.is_string())
+            && let Some(hit) =
+                unchanged_extraction(&path, std::slice::from_ref(expected), &cancellation)?
+        {
+            return Ok(hit);
+        }
+        config = serde_json::json!({
+            "protocolVersion": 2,
+            "inputPath": path,
+            "knownSha256": config.get("knownSha256"),
+            "searchOcr": config.get("searchOcr").and_then(Value::as_bool) == Some(true),
+        });
+    }
     let input = config
         .get("inputPath")
         .and_then(Value::as_str)
@@ -5141,6 +5635,23 @@ fn run_scanner_worker(
             && source_path.is_dir())
     {
         return Err("Исходный файл или папка не найдены".to_string());
+    }
+    if operation == "extract"
+        && config["searchOcr"] == true
+        && config["selectedSheets"].is_null()
+        && config["includeHiddenSheets"] != true
+        && let Some(candidates) = config
+            .as_object_mut()
+            .and_then(|cfg| cfg.remove("skipBidHashes"))
+    {
+        workspace.require_editor()?;
+        if let Some(hit) = unchanged_extraction(
+            source_path,
+            candidates.as_array().ok_or("Неверные версии")?,
+            &cancellation,
+        )? {
+            return Ok(hit);
+        }
     }
     let merge_inputs = if operation == "merge" {
         let values = config
@@ -5290,17 +5801,17 @@ fn run_scanner_worker(
         keep_outputs: false,
     };
     let (mut command, packaged_worker) = scanner_worker_command()?;
-    let worker_path = PathBuf::from(command.get_program());
-    let mut runtime_root = None;
-    if let Some(scanner_runtime) = scanner_runtime_root(&app) {
-        command.env("SCANDOCUMENT_RESOURCE_ROOT", &scanner_runtime);
-        runtime_root = Some(scanner_runtime);
-    }
+    let runtime_root = scanner_runtime_root(&app);
     if packaged_worker {
         let runtime = runtime_root
             .as_deref()
             .ok_or_else(|| "В поставке отсутствуют встроенные компоненты обработки".to_string())?;
-        verify_packaged_runtime(&worker_path, runtime)?;
+        let program = verify_packaged_runtime(Path::new(command.get_program()), runtime)?;
+        command = Command::new(program);
+    }
+    let worker_path = PathBuf::from(command.get_program());
+    if let Some(runtime) = &runtime_root {
+        command.env("SCANDOCUMENT_RESOURCE_ROOT", runtime);
     }
     command
         .arg(&operation)
@@ -5864,6 +6375,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(device_access::DeviceAccess::default())
         .manage(mesh_portal::Portal::default())
+        .manage(bid_package::Intake::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 device_access::destroyed(window.app_handle(), window.label());
@@ -6012,6 +6524,7 @@ pub fn run() {
                     workspace_info,
                     read_contract_workspace,
                     workspace_health,
+                    quality_files::quality_attachment_sizes,
                     switch_workspace_mode,
                     set_workspace_access_password,
                     setup_workspace_owner,
@@ -6030,9 +6543,16 @@ pub fn run() {
                     set_workspace_location,
                     quit_application,
                     open_document_path,
+                    bid_package::monitor_sheet,
+                    bid_package::open_bid_zip,
+                    bid_package::stage_message_files,
+                    bid_package::close_bid_zip,
+                    bid_package::export_bid_bundle,
                     read_xlsx,
                     read_docx_table,
                     write_xlsx,
+                    company_excel::reveal_exported_xlsx,
+                    contract_sources::choose_contract_source_folder,
                     write_contract_report_docx,
                     write_contract_report_pdf,
                     list_records,
@@ -6064,6 +6584,7 @@ pub fn run() {
                     create_backup,
                     create_registry_archive,
                     create_encrypted_backup,
+                    set_backup_session_password,
                     verify_encrypted_backup,
                     restore_encrypted_backup,
                     list_backups,
@@ -6843,6 +7364,7 @@ mod tests {
             &serde_json::json!({"number":"new", "customerCompanyId": company_id}),
             &company_directory_value(&company_id, "Новое"),
             100,
+            None,
         );
         assert!(result.is_err());
         let payload: String = connection
@@ -6864,6 +7386,88 @@ mod tests {
         assert!(!directory.contains("Новое"));
         drop(connection);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unchanged_extraction_verifies_bytes_before_reusing_results() {
+        let root =
+            TemporaryDirectory(std::env::temp_dir().join(format!("sbk-hash-{}", Uuid::new_v4())));
+        fs::create_dir_all(&root.0).unwrap();
+        let file = root.0.join("file.pdf");
+        fs::write(&file, b"sample").unwrap();
+        let old = serde_json::json!(sha256_file(&file).unwrap());
+        let hashes = [Value::Null, old.clone()];
+        let stop = AtomicBool::new(false);
+        let hit = unchanged_extraction(&file, &hashes, &stop)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit["sha256"], old);
+        assert!(hit["unchanged"] == true && hit.get("extractedText").is_none());
+        fs::write(&file, b"change").unwrap();
+        assert!(
+            unchanged_extraction(&file, &hashes, &stop)
+                .unwrap()
+                .is_none()
+        );
+        stop.store(true, Ordering::Release);
+        assert!(unchanged_extraction(&file, &hashes, &stop).is_err());
+        fs::remove_file(&file).unwrap();
+        assert!(unchanged_extraction(&file, &hashes, &stop).is_err());
+    }
+
+    #[test]
+    fn standalone_requires_a_manifest_entry_and_exact_native_libraries() {
+        let dir =
+            TemporaryDirectory(std::env::temp_dir().join(format!("sbk-engine-{}", Uuid::new_v4())));
+        let engine = dir.0.join(ENGINE_RELATIVE);
+        let sidecar = dir.0.join("original");
+        fs::create_dir_all(engine.parent().unwrap()).unwrap();
+        fs::write(&engine, b"test").unwrap();
+        let mut files = BTreeMap::new();
+        assert_eq!(packaged_program(&sidecar, &dir.0, &files).unwrap(), sidecar);
+        files.insert(
+            ENGINE_RELATIVE.to_string(),
+            RuntimeFileMeta {
+                size_bytes: 4,
+                sha256: sha256_file(&engine).unwrap(),
+            },
+        );
+        assert_eq!(packaged_program(&sidecar, &dir.0, &files).unwrap(), engine);
+        verify_runtime_resources(&dir.0, &files, false).unwrap();
+        fs::write(&engine, b"edit").unwrap();
+        assert!(verify_runtime_resources(&dir.0, &files, true).is_err());
+        fs::write(dir.0.join("engine/extra.dll"), b"extra").unwrap();
+        assert!(packaged_program(&sidecar, &dir.0, &files).is_err());
+        fs::remove_file(&engine).unwrap();
+        assert!(verify_runtime_resources(&dir.0, &files, false).is_err());
+    }
+
+    #[test]
+    fn search_attachment_stays_in_current_module() {
+        let root =
+            TemporaryDirectory(std::env::temp_dir().join(format!("sbk-search-{}", Uuid::new_v4())));
+        let relative = "attachments/staff/item/cert.pdf";
+        let path = root.0.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "test").unwrap();
+        assert_eq!(
+            validated_search_attachment(&root.0, relative).unwrap(),
+            path.canonicalize().unwrap()
+        );
+        for invalid in [
+            "attachments/staff/../staff/item/cert.pdf",
+            "attachments/staff/item/cert.pdf:alt",
+            "attachments/staff/item/./cert.pdf",
+            "../attachments/staff/item/cert.pdf",
+        ] {
+            assert!(validated_search_attachment(&root.0, invalid).is_err());
+        }
+        #[cfg(unix)]
+        {
+            let alias = "attachments/staff/item/alias.pdf";
+            std::os::unix::fs::symlink(&path, root.0.join(alias)).unwrap();
+            assert!(validated_search_attachment(&root.0, alias).is_err());
+        }
     }
 
     #[test]
@@ -6918,6 +7522,7 @@ mod tests {
         write_xlsx(
             path.to_string_lossy().into_owned(),
             SpreadsheetData {
+                date_columns: None,
                 sheet_name: Some("Договоры".to_string()),
                 rows: vec![
                     vec![
@@ -7044,7 +7649,7 @@ mod tests {
         let connection = open_database(&root, "staff").expect("database");
         connection.execute(
             "INSERT INTO records(id, title, payload, archived, created_at, updated_at) VALUES ('person', 'Иванов', ?1, 0, 'now', 'now')",
-            [serde_json::json!({"documents": [{"relativePath": relative}, {"relativePath": education_relative}]}).to_string()],
+            [serde_json::json!({"disclosureAllowed":true,"notes":"private-qa","documents": [{"relativePath": relative,"sha256":sha256_file(&attachment).unwrap()}, {"relativePath": education_relative}]}).to_string()],
         ).expect("insert");
         connection.execute(
             "INSERT INTO records(id, title, payload, archived, created_at, updated_at) VALUES ('other', 'Петров', ?1, 0, 'now', 'now')",
@@ -7071,8 +7676,14 @@ mod tests {
             serde_json::from_str(&text).expect("records json")
         };
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0]["id"], "person");
-        assert!(archive.by_name(relative).is_ok());
+        assert_eq!(records[0]["id"], "1");
+        assert!(!records[0].to_string().contains("private-qa"));
+        assert!(
+            archive
+                .by_name("attachments/staff/001/document-001.pdf")
+                .is_ok()
+        );
+        assert!(archive.by_name(relative).is_err());
         assert!(archive.by_name(education_relative).is_err());
         assert!(archive.by_name(excluded_relative).is_err());
         drop(archive);
@@ -7262,7 +7873,10 @@ mod tests {
         let pinned = "pinned.sbkbackup";
         fs::write(backups.join("old.sbkbackup"), b"old").expect("old");
         std::thread::sleep(Duration::from_millis(5));
-        fs::write(backups.join("new.sbkbackup"), b"new").expect("new");
+        let workspace = Workspace::for_test(root.clone(), true);
+        let valid = create_backup_impl(&workspace, None).expect("new verified copy");
+        fs::rename(valid.path, backups.join("new.sbkbackup")).unwrap();
+        drop(workspace);
         fs::write(backups.join(pinned), b"pinned").expect("pinned");
         write_pinned_backups(&root, &HashSet::from([pinned.to_string()])).expect("pin");
         assert_eq!(rotate_backups_impl(&root, 1, 3650).expect("rotation"), 1);

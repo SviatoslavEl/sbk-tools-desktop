@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { CompanyExcelDialog } from "./CompanyExcelDialog";
+import { companyExportSets, mayReadCompany } from "./companyExport";
+import { SortableHeader } from "../../components/SortableHeader";
+import { compareSortValues, toggleSort, type SortDirection } from "../../lib/tableSort";
+import { matchTerms } from "../search/terms";
 import { ConfirmDialog } from "../../components/Dialog";
 import { VersionHistory } from "../../components/VersionHistory";
 import { useRecords } from "../../hooks/useRecords";
@@ -46,30 +51,52 @@ export function CounterpartiesRegistry({ openRecordId, onRecordOpened, intellige
   }, [intelligenceHandoff, editing, access.editor, directory.loading, directory.error, onIntelligenceHandoffConsumed]);
   const [pending, setPending] = useState<PendingAction>(null);
   const [message, setMessage] = useState("");
+  const [exporting,setExporting]=useState(false);
+  const [page,setPage]=useState(0);
+  const [pageSize,setPageSize]=useViewState("counterparties:size",25);
+  const [sort,setSort]=useViewState<{key:string;direction:SortDirection}>("counterparties:sort",{key:"name",direction:"asc"});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   useEffect(() => {
     if (!openRecordId || directory.loading || contracts.loading) return;
-    const company = directory.companies.find((entry) => entry.id === openRecordId);
+    const company = directory.companies.find((entry) => entry.id === openRecordId && mayReadCompany(entry));
     if (company) { setScope(company.scope); setShowArchived(company.archived); setEditing(company); }
     else setMessage("Компания больше не найдена. Обновите поиск и повторите переход.");
     onRecordOpened?.();
   }, [openRecordId, directory.loading, contracts.loading, directory.companies, onRecordOpened]);
   useEffect(() => { setSelected(new Set()); }, [scope, showArchived, search]);
+  useEffect(()=>setPage(0),[scope,showArchived,search,sort,pageSize]);
+  const all=useMemo(()=>{
+    function value(c:CompanyCard){
+      switch(sort.key) {
+        case "details": return c.inn;
+        case "decisionMakers": return c.decisionMakers[0]?.fullName;
+        case "authorizedSigners": return c.authorizedSigners[0]?.fullName;
+        case "contacts": return c.decisionMakers[0]?.phone||c.contact;
+        case "relations": return c.affiliations.length;
+        default: return c.name;
+      }
+    }
+    return directory.companies.filter(mayReadCompany).sort((a,b)=>compareSortValues(value(a),value(b),sort.direction)||a.id.localeCompare(b.id));
+  },[directory.companies,sort]);
   const filtered = useMemo(() => {
     const needle = search.trim().toLocaleLowerCase("ru-RU");
-    return directory.companies.filter((company) => {
+    return all.filter((company) => {
       if (company.archived !== showArchived) return false;
       if (scope !== "all" && company.scope !== scope) return false;
       const searchable = [
         company.name, company.shortName, company.inn, company.kpp, company.ogrn,
         company.address, company.contact, company.notes,
-        ...companyDocumentFields(company),
+        ...companyDocumentFields(company), ...(company.nameHistory||[]).map(h=>h.name),
         ...company.decisionMakers.flatMap((person) => [person.fullName, person.position, person.department, person.phone, person.email, person.notes]),
         ...company.authorizedSigners.flatMap((person) => [person.fullName, person.position, person.powerOfAttorneyNumber, person.notes, person.document.fileName || ""]),
       ].join(" ").toLocaleLowerCase("ru-RU");
-      return !needle || searchable.includes(needle);
-    }).sort((a, b) => a.name.localeCompare(b.name, "ru"));
-  }, [directory.companies, search, scope, showArchived]);
+      return !needle || searchable.includes(needle) || matchTerms(needle,searchable).kind==="exact";
+    });
+  }, [all, search, scope, showArchived]);
+  const sets=useMemo(()=>companyExportSets(all,filtered,selected,showArchived),[all,filtered,selected,showArchived]);
+  const pageCount=Math.max(1,Math.ceil(filtered.length/pageSize));
+  const currentPage=Math.min(pageCount-1,page);
+  const visible=filtered.slice(currentPage*pageSize,(currentPage+1)*pageSize);
   const selectedCompanies = filtered.filter((company) => selected.has(company.id));
   const canMutate = access.editor && !directory.loading && !contracts.loading && !directory.error && !contracts.error;
 
@@ -92,29 +119,43 @@ export function CounterpartiesRegistry({ openRecordId, onRecordOpened, intellige
       <label className="checkbox-row"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} /> Архив</label>
       <div className="toolbar-actions">
         {!showArchived && <button className="primary" type="button" disabled={!canMutate} onClick={() => setEditing({ ...emptyCompany(), scope: scope === "internal" ? "internal" : "external" })}>Добавить компанию</button>}
+        <button className="secondary" type="button" disabled={!sets.all.length||!!directory.error||!!contracts.error||directory.loading||contracts.loading} onClick={()=>setExporting(true)}>Выгрузить в Excel</button>
         {selectedCompanies.length > 0 && !showArchived && <button className="secondary" type="button" disabled={!canMutate} onClick={() => setPending({ kind: "archive", ids: selectedCompanies.map((company) => company.id) })}>В архив выбранные ({selectedCompanies.length})</button>}
         {selectedCompanies.length > 0 && showArchived && <><button className="secondary" type="button" disabled={!canMutate} onClick={() => setPending({ kind: "restore", ids: selectedCompanies.map((company) => company.id) })}>Восстановить выбранные ({selectedCompanies.length})</button><button className="danger-button" type="button" disabled={!canMutate} onClick={() => setPending({ kind: "delete", ids: selectedCompanies.map((company) => company.id) })}>Удалить выбранные ({selectedCompanies.length})</button></>}
       </div>
     </div>
+    {exporting&&<CompanyExcelDialog sets={sets} companies={all} archived={showArchived} fresh={directory.freshCompanies} onClose={()=>setExporting(false)} />}
     <section className="surface table-surface registry-overview-surface">
-      <div className="registry-display-options" role="status">Найдено: {filtered.length} · выбрано: {selectedCompanies.length}{directory.cacheNotice && <small title={directory.cacheNotice}>{directory.cacheNotice}</small>}{selectedCompanies.length > 0 && <button className="link-button" type="button" onClick={() => setSelected(new Set())}>Снять выбор</button>}{sizing.resetButton}</div>
+      <div className="registry-display-options" role="status">Найдено: {filtered.length} · выбрано: {selectedCompanies.length}{directory.cacheNotice && <small title={directory.cacheNotice}>{directory.cacheNotice}</small>}{selectedCompanies.length > 0 && <button className="link-button" type="button" onClick={() => setSelected(new Set())}>Снять выбор</button>}{sizing.resetButton}
+        <label className="company-pagination">Строк на странице
+          <select aria-label="Строк на странице" value={pageSize} onChange={event=>setPageSize(Number(event.target.value))}>
+            {[2,10,25,50,100].map(size=><option key={size}>{size}</option>)}
+          </select>
+        </label>
+        {pageCount>1&&<>
+          <button type="button" className="secondary small" disabled={!currentPage} onClick={()=>setPage(currentPage-1)}>Назад</button>
+          <span>{currentPage+1} из {pageCount}</span>
+          <button type="button" className="secondary small" disabled={currentPage+1>=pageCount} onClick={()=>setPage(currentPage+1)}>Далее</button>
+        </>}
+      </div>
       <RegistryScrollHint resizable id="companies-scroll-hint" />
       <div {...sizing.scrollProps} className="table-scroll registry-overview-scroll" role="region" aria-label="Список контрагентов" aria-describedby="companies-scroll-hint" tabIndex={0}>
         <table className="registry-counterparties-table registry-compact-table registry-overview-table" {...sizing.tableProps}>
           {sizing.colgroup}
           <thead><tr>
             <th className="selection-cell"><input type="checkbox" aria-label="Выбрать всех найденных контрагентов" checked={filtered.length > 0 && selectedCompanies.length === filtered.length} ref={(input) => { if (input) input.indeterminate = selectedCompanies.length > 0 && selectedCompanies.length < filtered.length; }} onChange={(event) => setSelected(event.target.checked ? new Set(filtered.map((company) => company.id)) : new Set())} /></th>
-            {companyColumns.map(({ key, label }) => <th key={key} scope="col">{label}{sizing.grip(key, label)}</th>)}
+            {companyColumns.map(({ key, label }) => <SortableHeader key={key} column={key} label={label}
+              active={sort.key===key} direction={sort.direction} onSort={column=>setSort(toggleSort(sort,column))} resizeHandle={sizing.grip(key,label)} />)}
             <th className="registry-row-actions" scope="col">Действия</th>
           </tr></thead>
-          <tbody>{filtered.map((company) => <tr key={company.id}>
+          <tbody>{visible.map((company) => <tr key={company.id}>
             <td className="selection-cell"><input type="checkbox" aria-label={`Выбрать контрагента ${company.name}`} checked={selected.has(company.id)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(company.id); else next.delete(company.id); return next; })} /></td>
             <td className="sticky-cell"><button className="link-button" type="button" onClick={() => setEditing(company)}><strong>{company.shortName || company.name}</strong>{company.shortName && <small>{company.name}</small>}</button><span className={`status ${company.scope === "internal" ? "success" : "neutral"}`}>{company.scope === "internal" ? "Внутренняя" : "Внешняя"}</span></td>
             <td>{company.inn ? <>ИНН {company.inn}{company.kpp ? <><br />КПП {company.kpp}</> : null}</> : "—"}</td>
             <td>{company.decisionMakers.length ? company.decisionMakers.map((person) => <div className="decision-maker-summary" key={person.id}><strong>{person.fullName || "Без имени"}{person.isPrimary ? " ★" : ""}</strong><small>{person.position || person.department || "Должность не указана"}</small></div>) : "—"}</td>
             <td>{company.scope === "internal" && company.authorizedSigners.length ? company.authorizedSigners.map((person) => <div className="decision-maker-summary" key={person.id}><strong>{person.fullName}</strong><small>{person.powerOfAttorneyNumber ? `Доверенность ${person.powerOfAttorneyNumber}` : "Номер не указан"}{person.document.fileName ? ` · ${person.document.fileName}` : ""}</small></div>) : "—"}</td>
             <td>{company.decisionMakers.map((person) => <small className="company-relation" key={person.id}>{[person.phone, person.email].filter(Boolean).join(" · ")}</small>)}{!company.decisionMakers.length && (company.contact || "—")}</td>
-            <td>{companyRelationshipLabel(company, directory.companies).map((label) => <small className="company-relation" key={label}>{label}</small>)}</td>
+            <td>{companyRelationshipLabel(company, all).map((label) => <small className="company-relation" key={label}>{label}</small>)}</td>
             <td className="registry-row-actions">
               <div className="row-actions">
                 <button className="secondary small" type="button" aria-label={`${access.editor ? "Редактировать" : "Открыть"} контрагента ${company.name}`} onClick={() => setEditing(company)}>Открыть</button>

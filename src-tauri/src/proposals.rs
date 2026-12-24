@@ -891,7 +891,9 @@ fn render_worker(
     let (mut command, packaged) = crate::scanner_worker_command()?;
     if let Some(runtime) = crate::scanner_runtime_root(&app) {
         if packaged {
-            crate::verify_packaged_runtime(Path::new(command.get_program()), &runtime)?;
+            let program =
+                crate::verify_packaged_runtime(Path::new(command.get_program()), &runtime)?;
+            command = std::process::Command::new(program);
         }
         command.env("SCANDOCUMENT_RESOURCE_ROOT", runtime);
     } else if packaged {

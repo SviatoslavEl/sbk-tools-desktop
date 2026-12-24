@@ -77,10 +77,20 @@ describe("compact registry overview without losing access to details", () => {
     expect(compact).toContain('aria-label="Открыть закупку Закупка QA"');
     expect(compact).toContain('aria-label="Создать КП из закупки Закупка QA"');
     expect(compact).toContain('class="registry-money">100 000 ₽');
-    expect(compact).not.toContain("<th>Площадка</th>");
+    expect(compact).toContain("Столбцы (5)");
+    expect(compact).toContain('aria-label="Ширина столбца «Закупка»"');
+    expect(compact).not.toContain('aria-label="Ширина столбца «Площадка»"');
+    expect(compact).not.toContain("Площадка QA");
+    expect(compact).not.toContain('class="selection-cell"');
+    expect(compact.match(/<col style=/g)).toHaveLength(6);
     state.detailed = true;
     const detailed = renderToStaticMarkup(<ProcurementRegistry />);
-    for (const heading of ["Предмет", "Площадка", "Матрица"]) expect(detailed).toContain(`<th>${heading}</th>`);
+    for (const heading of ["Предмет", "Площадка", "Матрица"]) {
+      expect(detailed).toContain(`<th scope="col">${heading}<span`);
+      expect(detailed).toContain(`aria-label="Ширина столбца «${heading}»"`);
+    }
+    expect(detailed.match(/<col style=/g)).toHaveLength(9);
+    expect(detailed).toContain('role="separator" aria-orientation="vertical" tabindex="0"');
     for (const value of ["Предмет QA", "Площадка QA"]) expect(detailed).toContain(value);
   });
 

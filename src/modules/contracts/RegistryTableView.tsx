@@ -7,11 +7,11 @@ export function normalizeRegistryColumns(value: unknown, columns: RegistryColumn
   return [...new Set([columns[0].key, ...selected])];
 }
 
-export function useRegistryColumns(name: "contracts" | "staff", columns: RegistryColumn[]) {
+export function useRegistryColumns(name: "contracts" | "staff" | "procurement", columns: RegistryColumn[], initial: string[] | null = null) {
   const storageKey = `sbk-registry-columns-${name}-v1`;
   const [selected, setSelected] = useState(() => {
-    try { return normalizeRegistryColumns(JSON.parse(localStorage.getItem(storageKey) || "null"), columns); }
-    catch { return normalizeRegistryColumns(null, columns); }
+    try { return normalizeRegistryColumns(JSON.parse(localStorage.getItem(storageKey) || "null") ?? initial, columns); }
+    catch { return normalizeRegistryColumns(initial, columns); }
   });
   const update = (value: string[]) => {
     const next = normalizeRegistryColumns(value, columns);

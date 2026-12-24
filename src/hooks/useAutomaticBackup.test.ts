@@ -79,3 +79,29 @@ describe("automatic backup effect", () => {
     expect(mocks.rotate).toHaveBeenCalledWith(80, 3650);
   });
 });
+
+it("keeps a protected missed job pending without an unprotected retry or rotation", async () => {
+  Object.assign(stored.policy, { version: 2, protection: "session-password" });
+  mocks.create.mockRejectedValue(new Error("Введите пароль для текущего сеанса"));
+  useAutomaticBackup(workspace, vi.fn()); await flush();
+  expect(mocks.create).toHaveBeenCalledExactlyOnceWith(undefined, "session-password");
+  expect(stored.policy.lastError).toContain("пароль");
+  expect(stored.policy.lastSuccessAt).toBe(0);
+  mocks.tick?.(); await flush();
+  expect(mocks.create).toHaveBeenCalledTimes(1);
+  expect(mocks.rotate).not.toHaveBeenCalled();
+  stored.policy.lastAttemptAt -= 600_001;
+  mocks.create.mockResolvedValue({ path: "/synthetic/copy.sbkbackup.enc" });
+  mocks.tick?.(); await flush();
+  expect(mocks.create).toHaveBeenLastCalledWith(undefined, "session-password");
+  expect(stored.policy.lastSuccessAt).toBeGreaterThan(0);
+  expect(mocks.rotate).toHaveBeenCalledOnce();
+});
+
+it("does not prune if the editor disables automatic jobs during the copy", async () => {
+  const pending = deferred<{ path: string }>(); mocks.create.mockReturnValue(pending.promise);
+  useAutomaticBackup(workspace, vi.fn()); await flush();
+  stored.policy.backupHours = 0;
+  pending.resolve({path: "/synthetic/copy.sbkbackup"}); await flush();
+  expect(mocks.rotate).not.toHaveBeenCalled();
+});

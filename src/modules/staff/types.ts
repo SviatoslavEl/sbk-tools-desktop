@@ -36,6 +36,11 @@ export interface StaffDocument {
   sha256?: string;
   mimeType?: string;
   comment: string;
+  evidenceKind?: "professional" | "course" | "training" | "degree" | "qualification" | "employment" | "project" | "other";
+  verifiedOn?: string;
+  verificationSource?: string;
+  renewalOf?: string;
+  disclosureBlocked?: boolean;
 }
 
 export interface StaffData {
@@ -62,6 +67,10 @@ export interface StaffData {
   email: string;
   experienceYears: number;
   experienceNotes: string;
+  experienceConfirmedZero?:boolean;
+  rateConfirmedZero?:boolean;
+  profileYears?:number;
+  projectYears?:number;
   availableFrom: string;
   availableTo: string;
   hourlyRate: number;

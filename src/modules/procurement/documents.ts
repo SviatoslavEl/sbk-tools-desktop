@@ -5,7 +5,7 @@ import type { ProcurementData } from "./types";
 
 export const html = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character] || character);
 export const safeBase = (value: string) => value.replace(/[^\p{L}\p{N}._ -]+/gu, "_").trim() || "закупка";
-export const money = (value: number, maximumFractionDigits = 0) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits }).format(value) + " ₽";
+export const money = (value: number, maximumFractionDigits = 2) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits }).format(value) + " ₽";
 /** Existing records use zero for an unfilled NMC; do not present it as a price. */
 export const nmcLabel = (value: number, notRequired = false) => Number.isFinite(value) && value > 0 ? money(value) : notRequired && value === 0 ? "Заказчик не установил" : "Не указана";
 
@@ -22,7 +22,7 @@ export function summaryBody(item: ProcurementData) {
 export function anonymousCalculationBody(item: ProcurementData) {
   const rows = item.calculations.map((link, index) => {
     const calculation = link.snapshot as unknown as Partial<CalculatorData>;
-    return `<tr><td>${index + 1}</td><td>${html(calculation.name || `Вариант ${index + 1}`)}</td><td>${html(money(Number(calculation.proposedPrice) || 0))}</td><td>${html(calculation.targetType === "markup" ? "Наценка" : "Маржа")}</td><td>${html(Number(calculation.targetValue) || 0)}%</td><td>${html(calculation.notes || "")}</td></tr>`;
+    return `<tr><td>${index + 1}</td><td>${html(`Вариант ${index + 1}`)}</td><td>${html(money(Number(calculation.proposedPrice) || 0))}</td><td>${html(calculation.targetType === "markup" ? "Наценка" : "Маржа")}</td><td>${html(Number(calculation.targetValue) || 0)}%</td><td>${"—"}</td></tr>`;
   }).join("");
   return `<h2>Обезличенные варианты расчёта</h2><p class="muted">Наименования контрагентов, сотрудников и внутренние реквизиты не включены.</p><table><tr><th>№</th><th>Вариант</th><th>Предлагаемая цена</th><th>Целевой показатель</th><th>Значение</th><th>Комментарий</th></tr>${rows || '<tr><td colspan="6">Расчёты не выбраны.</td></tr>'}</table>`;
 }
@@ -33,7 +33,7 @@ export function workAllocationBody(item: ProcurementData) {
 }
 
 export function experienceReferenceBody(item: ProcurementData) {
-  const rows = item.experience.map((link, index) => {
+  const rows = item.experience.filter(({snapshot:s}) => [s.disclosureAllowed,s.discloseCustomer,s.discloseNumber,s.discloseSubject,s.discloseAmount].every(v => v === true)).map((link, index) => {
     const contract = link.snapshot as unknown as Partial<ContractData>;
     return `<tr><td>${index + 1}</td><td>${html(contract.number)}</td><td>${html(contract.date)}</td><td>${html(contract.customer)}</td><td>${html(contract.subject)}</td><td>${html(money(Number(contract.amount) || 0))}</td><td>${html(contract.stage)}</td></tr>`;
   }).join("");
@@ -41,10 +41,10 @@ export function experienceReferenceBody(item: ProcurementData) {
 }
 
 export function teamListBody(item: ProcurementData) {
-  const rows = item.team.map((link, index) => {
+  const rows = item.team.filter(({snapshot:s}) => s.disclosureAllowed === true && !(Array.isArray(s.documents) && s.documents.some(d=>d?.disclosureBlocked))).map((link, index) => {
     const person = link.snapshot as unknown as Partial<StaffData>;
-    const documents = person.documents?.filter((document) => document.name || document.type).map((document) => `${document.type || document.name}${document.expiresDate ? ` до ${document.expiresDate}` : document.unlimited ? " бессрочно" : ""}`).join("; ") || "—";
-    return `<tr><td>${index + 1}</td><td>${html(person.fullName)}</td><td>${html(person.role)}</td><td>${html(person.qualification)}</td><td>${html(person.experienceYears || 0)}</td><td>${html(person.basis)}</td><td>${html(documents)}</td></tr>`;
+    const documents = person.documents?.filter((document) => !document.disclosureBlocked && (document.name || document.type)).map((document) => `${document.type || document.name}${document.expiresDate ? ` до ${document.expiresDate}` : document.unlimited ? " бессрочно" : ""}`).join("; ") || "—";
+    return `<tr><td>${index + 1}</td><td>${html(person.fullName)}</td><td>${html(person.role)}</td><td>${html(person.qualification)}</td><td>${html(person.experienceYears || "требует проверки")}</td><td>${html(person.basis)}</td><td>${html(documents)}</td></tr>`;
   }).join("");
   return `<h2>Состав команды</h2><p class="muted">Включены только сотрудники, явно выбранные пользователем.</p><table><tr><th>№</th><th>ФИО</th><th>Роль</th><th>Квалификация</th><th>Стаж, лет</th><th>Основание</th><th>Подтверждающие документы</th></tr>${rows || '<tr><td colspan="7">Сотрудники не выбраны.</td></tr>'}</table>`;
 }

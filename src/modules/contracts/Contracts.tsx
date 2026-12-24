@@ -1,3 +1,7 @@
+import { EvidenceBadge, EvidenceFields, DocumentEvidenceFields, ExperienceFilters, initialFilters, matchEvidenceFilters } from "./ExperienceControls";
+import { SourceReconciliation } from "./SourceReconciliation";
+import { canDiscloseContract, canDiscloseDocument, contractEvidence, groupExperience, type ExperienceUnit, experienceAmount, reachesThreshold } from "./evidence";
+import { matchTerms } from "../search/terms";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openDocumentPath as openPath } from "../../lib/networkDiagnostics";
@@ -9,7 +13,7 @@ import { useRecords } from "../../hooks/useRecords";
 import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { useViewState } from "../../hooks/useViewState";
 import { parseCsv, toCsv } from "../../lib/csv";
-import { chooseOpenPath, chooseSavePath, exportText } from "../../lib/files";
+import { chooseOpenPath, chooseSavePath } from "../../lib/files";
 import { compareSortValues, toggleSort, type SortDirection } from "../../lib/tableSort";
 import { actsStatusTone, contractStageTone, paymentStatusTone } from "../../lib/statusTone";
 import { VersionHistory } from "../../components/VersionHistory";
@@ -19,6 +23,8 @@ import {
   createRegistryArchive,
   discardStagedAttachments,
   getWorkspaceInfo,
+  readContractWorkspace,
+  writeTextFile,
   readDocxTable,
   readTextFile,
   readXlsx,
@@ -68,7 +74,7 @@ import "./registry.css";
 import type { IntelligenceHandoff } from "../intelligence/workbenchTypes";
 
 const money = (value: number) =>
-  new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(value) +
+  new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(value) +
   " ₽";
 const date = (value: string) =>
   value ? new Date(`${value}T00:00:00`).toLocaleDateString("ru-RU") : "—";
@@ -86,42 +92,7 @@ const registryColumns: (RegistryColumn & { key: ContractSortKey; width: number; 
   { key: "importantDate", label: "Важная дата", compact: false, width: 128 },
   { key: "responsible", label: "Ответственный", compact: false, width: 150 },
 ];
-const contractHeaders = [
-  "Юрлицо-исполнитель",
-  "Номер",
-  "Дата",
-  "Заказчик",
-  "Предмет",
-  "Отрасль",
-  "Вид услуги",
-  "Стандарты",
-  "Состав работ",
-  "Роль в договоре",
-  "Сумма",
-  "Стоимость нашей части",
-  "Начало",
-  "Окончание",
-  "Стадия",
-  "Оплата",
-  "Акты",
-  "Оплачено",
-  "Плановая дата оплаты",
-  "Фактическая дата оплаты",
-  "Важная дата",
-  "Ответственный",
-  "Контакт",
-  "Контактное лицо",
-  "Должность контакта",
-  "Телефон контакта",
-  "Email контакта",
-  "Отзыв",
-  "Раскрытие разрешено",
-  "Раскрывать заказчика",
-  "Раскрывать номер",
-  "Раскрывать предмет",
-  "Раскрывать стоимость",
-  "Примечания",
-];
+const contractHeaders = ["Юрлицо-исполнитель","Номер","Дата","Заказчик","Предмет","Сумма","Валюта","Начало","Окончание"];
 const importFields = [
   [
     "performingLegalEntity",
@@ -393,7 +364,12 @@ export function mergeContractImportUpdate(
   copy("paymentPlanned", "paymentPlannedDate"); copy("paymentActual", "paymentActualDate"); copy("important", "nextImportantDate");
   copy("responsible", "responsible"); copy("contact", "contact"); copy("contactName", "contactName"); copy("contactPosition", "contactPosition"); copy("contactPhone", "contactPhone"); copy("contactEmail", "contactEmail"); copy("review", "reviewAvailable"); copy("disclosure", "disclosureAllowed");
   copy("discloseCustomer", "discloseCustomer"); copy("discloseNumber", "discloseNumber"); copy("discloseSubject", "discloseSubject"); copy("discloseAmount", "discloseAmount");
-  if (mapping.notes >= 0 || mapping.period >= 0) next.notes = imported.notes;
+  // Imported rows cannot grant a previously denied permission.
+  for(const key of ["disclosureAllowed","discloseCustomer","discloseNumber","discloseSubject","discloseAmount"] as const) {
+    if(previous[key]===false) next[key]=false;
+  }
+  if (mapping.amount >= 0 && imported.amount!==previous.amount) next.checkedAmount=false;
+  if ((mapping.notes >= 0 || mapping.period >= 0) && imported.notes.trim()) next.notes = imported.notes;
   return next;
 }
 
@@ -482,28 +458,24 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
   const [bulkArchiveIds, setBulkArchiveIds] = useState<string[]>([]);
   const [sort, setSort] = useViewState<{ key: ContractSortKey; direction: SortDirection } | null>("contracts.sort", null);
 
+  const [evidenceFilter,setEvidenceFilter]=useViewState("contracts.evidence",initialFilters);
+  const [unit,setUnit]=useState<ExperienceUnit>("contract");
+  const [totalThreshold,setTotalThreshold]=useState("");
+  const [strictTotal,setStrictTotal]=useState(false);
+  const candidates=useMemo(()=>store.records.filter(({payload:item})=>
+    (!legalEntityFilter || item.performingLegalEntity===legalEntityFilter) &&
+    (!stageFilter || item.stage===stageFilter) && (!paymentFilter || item.paymentStatus===paymentFilter) &&
+    matchEvidenceFilters(item,evidenceFilter)
+  ).map(record=>{
+    const c=record.payload;
+    const match=matchTerms(search,[c.number,c.customer,c.subject,c.performingLegalEntity,c.workScope,c.industry,c.serviceType,c.contractRole,...(c.standards||[]),contractContactSummary(c),c.date,c.responsible,c.frameId,c.assignmentId,c.projectId,c.milestoneId,...(c.documents??[]).flatMap(d=>[d.type,d.name,d.fileName])].join(" "));
+    return {record,match};
+  }),[store.records,search,legalEntityFilter,stageFilter,paymentFilter,evidenceFilter]);
+  const adjacent=candidates.filter(entry=>entry.match.kind==="adjacent");
   const filtered = useMemo(
     () =>
-      store.records.filter((record) => {
-        const item = record.payload;
-        const matchesText = [
-          item.performingLegalEntity,
-          item.number,
-          item.customer,
-          item.subject,
-          item.responsible,
-          contractContactSummary(item),
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(search.toLowerCase());
-        return (
-          matchesText &&
-          (!legalEntityFilter ||
-            item.performingLegalEntity === legalEntityFilter) &&
-          (!stageFilter || item.stage === stageFilter) &&
-          (!paymentFilter || item.paymentStatus === paymentFilter)
-        );
+      candidates.filter(entry=>entry.match.kind==="exact").map(entry=>{
+        return entry.record;
       }).sort((left, right) => {
         if (!sort) return 0;
         const value = (record: StoredRecord<ContractData>) => {
@@ -524,7 +496,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
         };
         return compareSortValues(value(left), value(right), sort.direction);
       }),
-    [store.records, search, legalEntityFilter, stageFilter, paymentFilter, sort],
+    [candidates,sort],
   );
   useEffect(() => {
     const available = new Set(store.records.map((record) => record.id));
@@ -554,17 +526,39 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
         .filter(Boolean),
     ),
   ].sort();
+  const [perUnit,setPerUnit]=useState(false);
   const matches = useMemo(
-    () =>
-      store.records
+    () => {
+      if(!selectionOpen)return [];
+      const criteria=perUnit?{...selectionCriteria,minAmount:0,maxAmount:0,strict:false}:selectionCriteria;
+      const candidates=store.records
         .map((record) => ({
           record,
-          match: matchContract(record.payload, selectionCriteria),
+          match: matchContract(record.payload, criteria),
         }))
         .filter((entry) => entry.match.score > 0)
-        .sort((a, b) => b.match.score - a.match.score),
-    [store.records, selectionCriteria],
+        .sort((a, b) => b.match.score - a.match.score);
+      if(!perUnit)return candidates;
+      const grouped=groupExperience(candidates.map(({record})=>record),unit,criteria.amountBasis);
+      const accepted=new Set(grouped.groups.filter(g=>reachesThreshold(g.total,selectionCriteria.minAmount,selectionCriteria.strict)&&
+        (!selectionCriteria.maxAmount||g.total<=selectionCriteria.maxAmount)).flatMap(g=>g.ids));
+      return candidates.filter(({record})=>accepted.has(record.id));
+    },
+    [store.records,selectionOpen,selectionCriteria,unit,perUnit],
   );
+  const rules={requireReview:selectionCriteria.reviewOnly,requirePayment:selectionCriteria.requirePayment,
+    requireAssignment:selectionCriteria.requireAssignment,performingLegalEntityId:selectionCriteria.legalEntityId};
+  const criteriaLabels={legalEntity:"Исполнитель",legalEntityId:"ID компании",industry:"Отрасль",serviceType:"Услуга",contractRole:"Роль",stage:"Стадия",endDateFrom:"С",endDateTo:"По",minAmount:"От",maxAmount:"До",completedOnly:"Выполненные",reviewOnly:"Отзыв",disclosureOnly:"Раскрытие",requirePayment:"Оплата",requireAssignment:"ТЗ",strict:"Строго больше"};
+  const activeCriteria=(Object.keys(criteriaLabels) as Array<keyof typeof criteriaLabels>).filter(key=>selectionCriteria[key]);
+  const conflict=(selectionCriteria.minAmount&&selectionCriteria.maxAmount&&selectionCriteria.minAmount>selectionCriteria.maxAmount)||
+    (selectionCriteria.endDateFrom&&selectionCriteria.endDateTo&&selectionCriteria.endDateFrom>selectionCriteria.endDateTo)||
+    (selectionCriteria.completedOnly&&selectionCriteria.stage&&!["Выполнен","Закрыт"].includes(selectionCriteria.stage));
+  const assessments=useMemo(()=>matches.map(({record})=>({record,check:contractEvidence(record.payload,rules)})),
+    [matches,selectionCriteria]);
+  const ready=assessments.filter(({check})=>check.ready);
+  const picked=matches.filter(({record})=>selectedContracts.has(record.id)).map(({record})=>record);
+  const counted=groupExperience(picked,unit,selectionCriteria.amountBasis);
+  const proven=groupExperience(ready.filter(({record})=>selectedContracts.has(record.id)).map(({record})=>record),unit,selectionCriteria.amountBasis);
   useEffect(() => {
     const visibleIds = new Set(matches.map(({ record }) => record.id));
     setSelectedContracts(
@@ -603,124 +597,42 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
     const selected = new Set(recordIds);
     return store.records.filter((record) => selected.has(record.id));
   };
-  const exportSelection = async (recordIds: string[]) => {
-    const records = selectedExportRecords(recordIds);
-    if (!records.length) return window.alert("Отметьте договоры для экспорта.");
-    const rows = records.map(({ payload }) => {
-      const item = normalizeContractData(payload);
-      return [
-        item.performingLegalEntity || "",
-        item.number,
-        item.date,
-        item.customer,
-        item.subject,
-        item.industry,
-        item.serviceType,
-        (item.standards || []).join(", "),
-        item.workScope,
-        item.contractRole,
-        item.amount,
-        item.ourShareAmount,
-        item.startDate,
-        item.endDate,
-        item.stage,
-        item.paymentStatus,
-        item.actsStatus,
-        item.paidAmount,
-        item.paymentPlannedDate,
-        item.paymentActualDate,
-        item.nextImportantDate,
-        item.responsible,
-        item.contact,
-        item.contactName || "",
-        item.contactPosition || "",
-        item.contactPhone || "",
-        item.contactEmail || "",
-        item.reviewAvailable ? "Да" : "Нет",
-        item.disclosureAllowed ? "Да" : "Нет",
-        item.discloseCustomer ? "Да" : "Нет",
-        item.discloseNumber ? "Да" : "Нет",
-        item.discloseSubject ? "Да" : "Нет",
-        item.discloseAmount ? "Да" : "Нет",
-        item.notes,
-      ];
+  async function freshExportRecords(recordIds: string[], allowPartial: boolean) {
+    const current = await readContractWorkspace<ContractData, unknown>();
+    const byId = new Map(current.records.filter(row=>!row.archived).map(row=>[row.id,row]));
+    const targets = selectedExportRecords(recordIds);
+    if (!targets.length || targets.length!==recordIds.length) throw Error("Договоры изменились. Обновите список.");
+    return targets.map(shown=>{
+      const row = byId.get(shown.id);
+      if(!row || row.updatedAt!==shown.updatedAt) throw Error("Договор изменён или архивирован. Обновите список и повторите выбор.");
+      const c=row.payload;
+      const any=[c.discloseCustomer,c.discloseSubject,c.discloseAmount,c.discloseNumber].includes(true);
+      if(!c.disclosureAllowed||!any||(!allowPartial&&!canDiscloseContract(c))) throw Error("Есть договор без разрешения на раскрытие. Снимите отметку или запросите согласие.");
+      return row;
     });
-    await exportText(
-      "Экспорт договоров",
-      "опыт-по-договорам.csv",
-      ["csv"],
-      toCsv(contractHeaders, rows),
-    );
+  }
+  const exportListing = async (recordIds: string[],format:"csv"|"xlsx") => {
+    if(!recordIds.length) return window.alert("Отметьте договоры для экспорта.");
+    const path = await chooseSavePath("Экспорт договоров", "опыт-по-договорам."+format,[format]);
+    if(!path) return;
+    const records=await freshExportRecords(recordIds,true);
+    const rows = records.map(({payload:c})=>[
+      c.performingLegalEntity,c.discloseNumber?c.number:"",c.date,c.discloseCustomer?c.customer:"",
+      c.discloseSubject?c.subject:"",c.discloseAmount?String(c.adjustedAmount??c.amount):"",
+      c.discloseAmount?c.currency??"":"", c.startDate,c.endDate
+    ]);
+    if(format==="csv") await writeTextFile(path,toCsv(contractHeaders,rows));
+    else await writeXlsx(path,{sheetName:"Договоры",rows:[contractHeaders,...rows]});
   };
-  const exportXlsx = async (recordIds: string[]) => {
-    const records = selectedExportRecords(recordIds);
-    if (!records.length) return window.alert("Отметьте договоры для экспорта.");
-    const path = await chooseSavePath(
-      "Экспорт договоров в Excel",
-      "опыт-по-договорам.xlsx",
-      ["xlsx"],
-    );
-    if (!path) return;
-    const rows = records.map(({ payload }) => {
-      const item = normalizeContractData(payload);
-      return [
-        item.performingLegalEntity || "",
-        item.number,
-        item.date,
-        item.customer,
-        item.subject,
-        item.industry || "",
-        item.serviceType || "",
-        (item.standards || []).join(", "),
-        item.workScope || "",
-        item.contractRole || "",
-        String(item.amount),
-        String(item.ourShareAmount || 0),
-        item.startDate,
-        item.endDate,
-        item.stage,
-        item.paymentStatus,
-        item.actsStatus,
-        String(item.paidAmount),
-        item.paymentPlannedDate,
-        item.paymentActualDate,
-        item.nextImportantDate,
-        item.responsible,
-        item.contact,
-        item.contactName || "",
-        item.contactPosition || "",
-        item.contactPhone || "",
-        item.contactEmail || "",
-        item.reviewAvailable ? "Да" : "Нет",
-        item.disclosureAllowed ? "Да" : "Нет",
-        item.discloseCustomer ? "Да" : "Нет",
-        item.discloseNumber ? "Да" : "Нет",
-        item.discloseSubject ? "Да" : "Нет",
-        item.discloseAmount ? "Да" : "Нет",
-        item.notes,
-      ];
-    });
-    await writeXlsx(path, {
-      sheetName: "Договоры",
-      rows: [contractHeaders, ...rows],
-    });
-  };
+  const exportSelection = (recordIds: string[]) => exportListing(recordIds,"csv");
+  const exportXlsx = (recordIds: string[]) => exportListing(recordIds,"xlsx");
   const exportArchive = async (
     recordIds = filtered.map((record) => record.id),
     attachmentPaths?: string[],
   ) => {
     if (!recordIds.length) return window.alert("Нет договоров для экспорта.");
-    const selected = new Set(recordIds);
-    const restricted = store.records.filter(
-      (record) => selected.has(record.id) && !record.payload.disclosureAllowed,
-    ).length;
-    if (
-      restricted &&
-      !window.confirm(
-        `В архив попадут документы без разрешения на раскрытие. Таких договоров — ${restricted}. Продолжить экспорт?`,
-      )
-    )
-      return;
+    if(selectedExportRecords(recordIds).some(row=>!canDiscloseContract(row.payload)||!row.payload.discloseFiles))
+      return window.alert("Выгрузка без разрешения на раскрытие реквизитов и файлов запрещена. Запросите согласие.");
     const path = await chooseSavePath(
       attachmentPaths ? "Подбор договоров и выбранные файлы" : "Договоры и все документы",
       attachmentPaths ? "подбор-договоров-с-файлами.zip" : "договоры-с-документами.zip",
@@ -728,6 +640,12 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
     );
     if (!path) return;
     try {
+      const current = await freshExportRecords(recordIds,false);
+      for(const row of current){
+        const c=row.payload;
+        const chosen=(c.documents||[]).filter(doc=>!!doc.relativePath&&(!attachmentPaths||attachmentPaths.includes(doc.relativePath)));
+        if(!c.discloseFiles||chosen.some(doc=>!canDiscloseDocument(c,doc))) throw Error("Не все файлы проверены и разрешены. Откройте карточку договора или укажите разрешённые документы в подборе.");
+      }
       const result = await createRegistryArchive(
         "contract-experience",
         path,
@@ -750,64 +668,20 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
     catch (reason) { window.alert(`Не удалось создать архив: ${String(reason)}`); }
     finally { selectionZipPending.current = false; setSelectionZipExporting(false); }
   };
-  const reportData = (): ContractReportData => {
-    const selected = matches.filter(({ record }) =>
-      selectedContracts.has(record.id),
-    );
-    return {
-      title: selectionCriteria.procurementTitle.trim()
-        ? `Подбор опыта для закупки «${selectionCriteria.procurementTitle.trim()}»`
-        : "Подбор договоров",
-      criteria: [
-        selectionCriteria.legalEntity
-          ? `юрлицо: ${selectionCriteria.legalEntity}`
-          : "",
-        selectionCriteria.keywords
-          ? `ключевые слова: ${selectionCriteria.keywords}`
-          : "",
-        selectionCriteria.industry
-          ? `отрасль: ${selectionCriteria.industry}`
-          : "",
-        selectionCriteria.serviceType
-          ? `вид услуги: ${selectionCriteria.serviceType}`
-          : "",
-        selectionCriteria.contractRole
-          ? `роль: ${selectionCriteria.contractRole}`
-          : "",
-        selectionCriteria.stage ? `стадия: ${selectionCriteria.stage}` : "",
-        selectionCriteria.amountBasis === "ourShare"
-          ? "стоимость нашей части"
-          : "полная стоимость",
-        selectionCriteria.minAmount
-          ? `стоимость от ${money(selectionCriteria.minAmount)}`
-          : "",
-        selectionCriteria.maxAmount
-          ? `стоимость до ${money(selectionCriteria.maxAmount)}`
-          : "",
-        selectionCriteria.endDateFrom
-          ? `окончание с ${date(selectionCriteria.endDateFrom)}`
-          : "",
-        selectionCriteria.endDateTo
-          ? `окончание по ${date(selectionCriteria.endDateTo)}`
-          : "",
-        selectionCriteria.reviewOnly ? "есть отзыв" : "",
-        selectionCriteria.completedOnly ? "только выполненные" : "",
-      ]
-        .filter(Boolean)
-        .join("; "),
-      rows: selected.map(({ record }) => contractReportRow(record.payload)),
-    };
-  };
-  const exportReport = async (format: "xlsx" | "docx" | "pdf") => {
-    const data = reportData();
-    if (!data.rows.length)
-      return window.alert("Отметьте хотя бы один договор.");
+  const exportReport = async (format:"xlsx"|"docx"|"pdf") => {
+    const ids=matches.filter(({record})=>selectedContracts.has(record.id)).map(({record})=>record.id);
+    if(!ids.length) return window.alert("Отметьте хотя бы один договор.");
     const path = await chooseSavePath(
       `Выгрузить подборку в ${format.toUpperCase()}`,
       `подбор-договоров.${format}`,
       [format],
     );
     if (!path) return;
+    const records=await freshExportRecords(ids,false);
+    const data:ContractReportData={
+      title:"Подбор договоров", criteria:"",
+      rows:records.map(({payload})=>contractReportRow({...payload,amount:payload.adjustedAmount??payload.amount}))
+    };
     if (format === "xlsx")
       await writeXlsx(path, {
         sheetName: "Подбор договоров",
@@ -1166,6 +1040,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
           >
             Подбор под закупку
           </button>
+          {!readOnly && <SourceReconciliation companies={companyDirectory.companies} records={store.records} save={companyDirectory.persistContractThenDirectory} reload={store.reload} />}
           {!readOnly && selectedRegistryContracts.size > 1 && <button className="secondary danger" type="button" onClick={() => setBulkArchiveIds([...selectedRegistryContracts])}>В архив выбранные ({selectedRegistryContracts.size})</button>}
           {!readOnly && (
             <button
@@ -1178,6 +1053,8 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
           )}
         </div>
       </div>
+      <ExperienceFilters value={evidenceFilter} change={setEvidenceFilter} options={{industry:industries,serviceType:serviceTypes,contractRole:contractRoles}} onReset={()=>{setEvidenceFilter(initialFilters);setSearch("");setPaymentFilter("");setStageFilter("");setLegalEntityFilter("");}}/>
+      {adjacent.length>0&&<details className="experience-options"><summary>Смежные совпадения · {adjacent.length}</summary>{adjacent.map(({record,match})=><p key={record.id}>{record.payload.number} · {record.payload.subject} · {match.reason}</p>)}</details>}
       {store.error && (
         <div className="notice error">
           <strong>Не удалось открыть реестр.</strong>
@@ -1226,7 +1103,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                           <strong>{item.number}</strong>
                           <small>{date(item.date)}</small>
                         </button>
-                      )}
+                      )}<EvidenceBadge item={item}/>
                     </td>
                     {tableColumns.visible("performer") && <td>
                       {item.performingLegalEntity ? <RegistryCellText text={item.performingLegalEntity} /> : <span className="field-error">Не указано</span>}
@@ -1402,6 +1279,25 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                   placeholder="информационная безопасность, аудит, ГОСТ…"
                 />
               </label>
+            </div>
+            <details className="experience-options"><summary>Условия закупки и правила подсчёта</summary>
+            <div className="form-grid selection-filters">
+              <label className="checkbox-row"><input type="checkbox" checked={!!selectionCriteria.requirePayment} onChange={e=>setSelectionCriteria({...selectionCriteria,requirePayment:e.target.checked})}/>Нужны подтверждения оплаты</label>
+              <label className="checkbox-row"><input type="checkbox" checked={!!selectionCriteria.requireAssignment} onChange={e=>setSelectionCriteria({...selectionCriteria,requireAssignment:e.target.checked})}/>Нужно ТЗ</label>
+              <label>Уточнение исполнителя по ИНН
+                <select value={selectionCriteria.legalEntityId||""} onChange={e=>setSelectionCriteria({...selectionCriteria,legalEntityId:e.target.value})}>
+                <option value="">Не уточнять</option>
+                {companyDirectory.companies.filter(c=>c.scope==="internal"&&!c.archived&&!c.accessDenied).map(c=><option key={c.id} value={c.id}>{c.name} · {c.inn||c.id}</option>)}
+                </select>
+              </label>
+              <label>Счётная единица<select value={unit} onChange={event=>setUnit(event.target.value as ExperienceUnit)}>
+                <option value="contract">Договор</option><option value="assignment">Задание</option>
+                <option value="project">Проект</option><option value="milestone">Этап</option>
+              </select></label>
+              <label className="checkbox-row"><input type="checkbox" checked={perUnit} onChange={e=>setPerUnit(e.target.checked)}/>Стоимость от / до по счётной единице после группировки</label>
+              <label>Порог по совокупности<GroupedNumberInput min="0" step="0.01" value={totalThreshold} onValueChange={setTotalThreshold}/></label>
+              <label className="checkbox-row"><input type="checkbox" checked={strictTotal} onChange={e=>setStrictTotal(e.target.checked)}/>Строго больше общей суммы</label>
+              <label className="checkbox-row"><input type="checkbox" checked={!!selectionCriteria.strict} onChange={e=>setSelectionCriteria({...selectionCriteria,strict:e.target.checked})}/>Строго больше нижней границы</label>
               <label>
                 Юрлицо-исполнитель
                 <select
@@ -1502,6 +1398,9 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                 >
                   <option value="full">Полная сумма договора</option>
                   <option value="ourShare">Стоимость нашей части</option>
+                  <option value="eligible">Подходящие работы</option>
+                  <option value="accepted">Подтверждённая приёмка</option>
+                  <option value="paid">Подтверждённая оплата</option>
                 </select>
               </label>
               <label>
@@ -1582,30 +1481,35 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                 />{" "}
                 Только с отзывом
               </label>
+              <label className="checkbox-row"><input type="checkbox" checked={selectionCriteria.disclosureOnly} onChange={e=>setSelectionCriteria({...selectionCriteria,disclosureOnly:e.target.checked})}/>Только с разрешением на раскрытие</label>
             </div>
+            </details>
             <div className="import-summary">
-              <strong>
-                Найдено: {matches.length}; выбрано: {selectedContracts.size}
-              </strong>
-              <button
-                className="secondary small"
-                type="button"
-                disabled={!matches.length}
-                onClick={() =>
-                  setSelectedContracts(
-                    new Set(matches.map(({ record }) => record.id)),
-                  )
-                }
-              >
-                Выбрать все найденные
-              </button>
+              {activeCriteria.map(key=><button type="button" className="secondary small" key={key} onClick={()=>{
+                const v=selectionCriteria[key];setSelectionCriteria({...selectionCriteria,[key]:typeof v==="boolean"?false:typeof v==="number"?0:""});
+              }}>{criteriaLabels[key]}{typeof selectionCriteria[key]!=="boolean"?" · "+selectionCriteria[key]:""} ×</button>)}
+              <button type="button" className="secondary small" onClick={()=>{setSelectionCriteria({procurementTitle:"",legalEntity:"",keywords:"",minAmount:0,completedOnly:false,disclosureOnly:false,amountBasis:"full"});setPerUnit(false);setTotalThreshold("");setStrictTotal(false);setUnit("contract")}}>Сбросить условия</button>
+              {!!conflict&&<span role="alert" className="field-error">Противоречие в границах периода, стоимости или стадии.</span>}
+              <strong>Найдено {matches.length} · готово {ready.length} · выбрано {selectedContracts.size} · единиц {counted.count}</strong>
+              <button className="secondary small" type="button" disabled={!ready.length}
+                onClick={()=>setSelectedContracts(new Set(ready.map(({record})=>record.id)))}>Выбрать все готовые</button>
+              <span>Потенциал {counted.total?.toLocaleString("ru-RU")??"—"} ₽ · подтверждено {proven.total?.toLocaleString("ru-RU")??"—"} ₽</span>
+              {totalThreshold&&<span>{proven.total!=null&&reachesThreshold(proven.total,Number(totalThreshold),strictTotal)?"Общий порог выполнен":"Общий порог не подтверждён"}</span>}
+              {counted.excluded.length>0&&<small>Исключено из итога {counted.excluded.length} · проверьте суммы, налоговую базу, задания и курс.</small>}
             </div>
+            <div className="contract-results">
+            {assessments.length>ready.length&&<details className="experience-options">
+              <summary>Недостающие подтверждения · {assessments.length-ready.length}</summary>
+              {assessments.filter(({check})=>!check.ready).map(({record,check})=><p key={record.id}>
+                <button type="button" className="link-button" onClick={()=>{setSelectionOpen(false);setEditing(record)}}>{record.payload.number} · {record.payload.assignmentId||record.payload.subject}</button>
+                {" · "+check.reasons.join(" ")}</p>)}
+            </details>}
             <div className="table-scroll">
               <table>
                 <thead>
                   <tr>
                     <th />
-                    <th>Балл</th>
+                    <th>Релевантность поиска</th>
                     <th>Юрлицо</th>
                     <th>Договор</th>
                     <th>Заказчик</th>
@@ -1636,16 +1540,19 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
                         <strong>{match.score}</strong>
                       </td>
                       <td>{record.payload.performingLegalEntity}</td>
-                      <td>{record.payload.number}</td>
+                      <td>{record.payload.number} {record.payload.assignmentId&&" · "+record.payload.assignmentId}
+                        <small>{date(record.payload.startDate)} — {date(record.payload.endDate)}</small>
+                        <small>{experienceAmount(record.payload,selectionCriteria.amountBasis)==null?"Проверьте сумму":((experienceAmount(record.payload,selectionCriteria.amountBasis)??0)/100).toLocaleString("ru-RU")+" ₽"}</small>
+                      </td>
                       <td>{record.payload.customer}</td>
                       <td>{record.payload.subject}</td>
                       <td>
-                        <span className={`status ${record.payload.disclosureAllowed ? "success" : "warning"}`}>
-                          {record.payload.disclosureAllowed ? "Можно раскрывать" : "Запрещено раскрывать"}
+                        <span className={`status ${canDiscloseContract(record.payload) ? "success" : "warning"}`}>
+                          {canDiscloseContract(record.payload) ? "Можно раскрывать" : "Запрещено раскрывать"}
                         </span>
                       </td>
                       <td>
-                        <small>{match.reasons.join(" · ")}</small>
+                        <EvidenceBadge item={record.payload} rules={rules}/><small>{match.reasons.join(" · ")}</small>
                       </td>
                     </tr>
                   ))}
@@ -1659,6 +1566,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
               </div>
             )}
             <ContractSelectionDocuments groups={selectionDocumentGroups} selected={selectedContractDocuments} onChange={setSelectedContractDocuments} disabled={selectionZipExporting} />
+            </div>
             </fieldset>
           </div>
           <footer className="dialog-actions">
@@ -1682,7 +1590,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
               className="secondary"
               type="button"
               disabled={selectionZipExporting || !selectedContracts.size}
-              onClick={() => void exportReport("xlsx")}
+              onClick={() => void exportReport("xlsx").catch(reason=>window.alert(String(reason)))}
             >
               Excel
             </button>
@@ -1690,7 +1598,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
               className="secondary"
               type="button"
               disabled={selectionZipExporting || !selectedContracts.size}
-              onClick={() => void exportReport("docx")}
+              onClick={() => void exportReport("docx").catch(reason=>window.alert(String(reason)))}
             >
               Word
             </button>
@@ -1698,7 +1606,7 @@ export function ContractsRegistry({ openRecordId, onRecordOpened, intelligenceHa
               className="primary"
               type="button"
               disabled={selectionZipExporting || !selectedContracts.size}
-              onClick={() => void exportReport("pdf")}
+              onClick={() => void exportReport("pdf").catch(reason=>window.alert(String(reason)))}
             >
               PDF
             </button>
@@ -2032,7 +1940,9 @@ export function ContractEditor({
   const update = <K extends keyof ContractData>(
     key: K,
     value: ContractData[K],
-  ) => setItem((current) => ({ ...current, [key]: value }));
+  ) => setItem((current) => ({ ...current, [key]: value,
+    ...(["amount","adjustedAmount","currency","taxBase","fxRate"].includes(key)&&value!==current[key]?{checkedAmount:false}:{})
+  }));
   const { requestClose: confirmClose, confirmation: discardConfirmation } = useUnsavedChanges(!saving && JSON.stringify(item) !== savedSnapshot, async () => {
     if (saveInFlight.current) return;
     await discardStagedAttachments("contract-experience", recordId).catch(
@@ -2076,10 +1986,11 @@ export function ContractEditor({
   const checks = contractChecks(item);
   const companySelectionErrors = contractCompanySelectionErrors(item, companies);
   const balance = contractBalance(item);
+  const [expanded,setExpanded]=useState(false);
   return (<>
     <DrawerBackdrop onClose={requestClose}>
     <aside
-      className="detail-drawer"
+      className={expanded?"detail-drawer contract-expanded":"detail-drawer"}
       role="dialog"
       aria-modal="true"
       aria-label="Карточка договора"
@@ -2098,6 +2009,7 @@ export function ContractEditor({
               : "Статусы хранятся независимо"}
           </p>
         </div>
+        <button type="button" className="secondary small" aria-pressed={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?"Свернуть":"Развернуть"}</button>
         <button
           className="icon-button"
           type="button"
@@ -2365,6 +2277,7 @@ export function ContractEditor({
             />
           </label>
         </div>
+        <EvidenceFields item={item} update={update}/>
         <div id="contract-section-documents" />
         {!importMode && (
           <ContractDocumentsEditor
@@ -2401,15 +2314,16 @@ export function ContractEditor({
         </label>
         <div className={`notice ${item.disclosureAllowed ? "success" : "warning"}`}>
           <strong>{item.disclosureAllowed ? "Раскрытие разрешено" : "Конфиденциальный договор"}</strong>
-          <span>Статус носит справочный характер: договор всегда участвует в подборе с полными реквизитами, а запрет явно указывается на экране и в выгрузке.</span>
+          <span>Внутренний подбор сохраняет реквизиты. Запрет блокирует передачу заказчику.</span>
         </div>
         <fieldset className="disclosure-options">
           <legend>Какие реквизиты разрешено раскрывать</legend>
-          <p className="help-text">Настройки справочные: внутри программы договор и все реквизиты остаются доступными для поиска и подбора.</p>
+          <p className="help-text">Выберите, какие сведения можно передавать заказчику. Для каждого файла нужно отдельное подтверждение.</p>
           <label className="checkbox-row"><input type="checkbox" checked={item.discloseCustomer} onChange={(event) => update("discloseCustomer", event.target.checked)} /> Заказчика</label>
           <label className="checkbox-row"><input type="checkbox" checked={item.discloseNumber} onChange={(event) => update("discloseNumber", event.target.checked)} /> Номер договора</label>
           <label className="checkbox-row"><input type="checkbox" checked={item.discloseSubject} onChange={(event) => update("discloseSubject", event.target.checked)} /> Предмет договора</label>
           <label className="checkbox-row"><input type="checkbox" checked={item.discloseAmount} onChange={(event) => update("discloseAmount", event.target.checked)} /> Стоимость</label>
+          <label className="checkbox-row"><input type="checkbox" checked={!!item.discloseFiles} onChange={event=>update("discloseFiles",event.target.checked)}/> Проверенные файлы</label>
         </fieldset>
         <label>
           Примечания
@@ -2499,7 +2413,10 @@ export function ContractDocumentsEditor({
 }) {
   const update = (id: string, patch: Partial<ContractDocument>) =>
     onChange(
-      documents.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+      documents.map((item) => (item.id === id ? { ...item, ...patch,
+        ...(Object.keys(patch).some(k=>["type","signedBy","signature","coveredAmount","assignmentId","milestoneId","actDate"].includes(k))?
+          {verifiedAt:undefined,checkedHash:undefined,releaseApproved:false}:{})
+      } : item)),
     );
   const addFile = async (document: ContractDocument) => {
     const path = await chooseOpenPath("Выберите документ договора", [
@@ -2518,6 +2435,7 @@ export function ContractDocumentsEditor({
       recordId,
     );
     update(document.id, {
+      verifiedAt:undefined,checkedHash:undefined,releaseApproved:false,signedBy:undefined,signature:undefined,coveredAmount:undefined,
       relativePath: attachment.relativePath,
       fileName: attachment.fileName,
       sizeBytes: attachment.sizeBytes,
@@ -2572,7 +2490,7 @@ export function ContractDocumentsEditor({
               }
             >
               <option>Договор</option>
-              <option>Акт</option>
+              <option>Акт</option><option>УПД</option><option>Платёж</option><option>ТЗ</option><option>Спецификация</option><option>Приложение</option><option>Допсоглашение</option>
               <option>Отзыв</option>
               <option>Сертификат</option>
               <option>Иное</option>
@@ -2614,6 +2532,7 @@ export function ContractDocumentsEditor({
               />
             </label>
           </div>
+          <div className="form-grid"><DocumentEvidenceFields item={document} update={patch=>update(document.id,patch)}/></div>
           <div className="document-file">
             {document.fileName ? (
               <span title={document.sha256}>

@@ -52,7 +52,7 @@ describe("procurement domain", () => {
   it("suggests only relevant records that may be disclosed while leaving final choice to UI", () => {
     const item = { ...emptyProcurement(), subject: "Проектирование энергетических объектов", submissionDeadline: "2026-09-01" };
     const contracts = [
-      { id: "allowed", payload: { ...emptyContract(), subject: "Проектирование энергетических объектов", disclosureAllowed: true } },
+      { id: "allowed", payload: { ...emptyContract(), subject: "Проектирование энергетических объектов", disclosureAllowed: true, discloseCustomer: true, discloseNumber: true, discloseAmount: true, discloseSubject: true } },
       { id: "private", payload: { ...emptyContract(), subject: "Проектирование энергетических объектов", disclosureAllowed: false } },
     ];
     const staff = [
@@ -79,8 +79,8 @@ describe("procurement domain", () => {
 
   it("lets a complete commercial request without a set price through readiness only after explicit selection", () => {
     const base = emptyProcurement();
-    const item = { ...base, name: "Запрос цены", customer: "Заказчик", subject: "Работы", submissionDeadline: "2026-12-01",
-      requirements: [{ ...emptyRequirement(), text: "Согласие", status: "Подтверждено" as const }],
+    const item = { ...base, name: "Запрос цены", applicantId:"qa", customer: "Заказчик", subject: "Работы", submissionDeadline: "2026-12-01",
+      requirements: [{ ...emptyRequirement(), text: "Согласие", source:"п. 1",evidence:"Бланк", status: "Подтверждено" as const }],
       checklist: [{ ...emptyChecklist(), text: "Дополнительный документ", mandatory: false }],
       goNoGoCriteria: base.goNoGoCriteria.map((row) => ({ ...row, status: "Соответствует" as const })),
       goNoGoDecision: { ...base.goNoGoDecision, confirmed: "Участвовать" as const, author: "Автор", decidedAt: "2026-11-22", inputRevision: base.revision },

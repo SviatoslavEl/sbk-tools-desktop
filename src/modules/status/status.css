@@ -16,3 +16,18 @@
 .activity-list small { display: block; color: #53665e; }
 .status-error-count { background: #aa2638; color: white; border-radius: 20px; font-size: 11px; min-width: 18px; padding: 1px 5px; text-align: center; margin-left: auto; }
 .sidebar-collapsed .status-error-count { position: absolute; right: 2px; top: 1px; }
+.quality-report { overflow-wrap: anywhere; }
+.quality-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.quality-actions > * { min-width: 0; max-width: 100%; }
+.quality-actions button { white-space: normal; height: auto; overflow-wrap: anywhere; }
+.quality-actions h2 { margin: 0 auto 0 0; font-size: 17px; }
+.quality-filters, .quality-findings dl { display: grid; gap: 12px; margin: 14px 0; grid-template-columns: repeat(auto-fit,minmax(min(158px,100%),1fr)); }
+.quality-report label { display: grid; min-width: 0; gap: 5px; }
+.quality-report :is(select,input,textarea) { min-width: 0; width: 100%; max-width: 100%; }
+.quality-findings { padding: 0; list-style: none; }
+.quality-findings li { padding: 16px 0; border-top: 1px solid #dfe6e2; }
+.quality-findings dl { grid-template-columns: repeat(auto-fit,minmax(min(208px,100%),1fr)); }
+.quality-findings dt { font-size: 12px; color: var(--text-muted); }
+.quality-findings dd { margin: 5px 0 0; line-height: 1.45; }
+.quality-editor { margin-block: 12px; border: 1px solid #b9d1c6; padding: 14px; border-radius: 12px; display: grid; gap: 10px; }
+.quality-editor p { margin: 0; }

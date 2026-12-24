@@ -1,10 +1,13 @@
+import { assessment } from "./assessment";
 import type { CashFlowEvent, ContractRisk, GoNoGoCriterion, ProcurementData, ProcurementDocumentVersion, ProcurementRequirement, ResourceAllocation } from "./types";
 import type { ContractData } from "../contracts/types";
 import type { StaffData } from "../staff/types";
 import { calendarDaysUntil, submissionPending } from "./deadlines";
 import { toNet } from "../calculator/engine";
 import { vatRates, type VatRate } from "../calculator/types";
-import { documentIsValid } from "../staff/selection";
+import { documentIsValid, isProfessionalCertificate, isCredentialLabel } from "../staff/selection";
+import { canDiscloseContract } from "../contracts/evidence";
+import { matchTerms } from "../search/terms";
 
 export type RebidPreset = "comfort" | "working-minimum" | "any-price";
 export interface RebidStep { number: number; price: number; reduction: number; profit: number; margin: number; loss: boolean; }
@@ -64,7 +67,7 @@ export function calculateGoNoGo(criteria: GoNoGoCriterion[]) {
   const issue = criterionWeightIssue(criteria);
   if (issue) return { score: 0, decision: "Решение не принято" as const, blockingFailure: false, blockingPending: true, issue };
   const assessed = criteria.filter((criterion) => criterion.status !== "Не оценено");
-  const totalWeight = criteria.reduce((sum, criterion) => sum + criterion.weight, 0);
+  const totalWeight = assessed.reduce((sum, criterion) => sum + criterion.weight, 0);
   const earnedWeight = criteria.reduce((sum, criterion) => {
     const factor = criterion.status === "Соответствует" ? 1 : criterion.status === "При условии" ? 0.5 : 0;
     return sum + criterion.weight * factor;
@@ -73,7 +76,7 @@ export function calculateGoNoGo(criteria: GoNoGoCriterion[]) {
   const blockingPending = criteria.some((criterion) => criterion.blocking && ["При условии", "Не оценено"].includes(criterion.status));
   const score = totalWeight > 0 ? earnedWeight / totalWeight * 100 : 0;
   const decision = assessed.length === 0 ? "Решение не принято"
-    : blockingFailure || score < 40 ? "Не участвовать"
+    : blockingFailure || (assessed.length === criteria.length && score < 40) ? "Не участвовать"
       : blockingPending || assessed.length < criteria.length || score < 75 ? "Участвовать при выполнении условий"
         : "Участвовать";
   return { score, decision: decision as ProcurementData["goNoGoDecision"]["calculated"], blockingFailure, blockingPending, issue };
@@ -83,7 +86,7 @@ export function confirmGoNoGo(item: ProcurementData, decision: ProcurementData["
   const assessment = calculateGoNoGo(item.goNoGoCriteria);
   if (assessment.issue) throw new Error(assessment.issue);
   if (!author.trim()) throw new Error("Укажите автора решения.");
-  return { ...item, goNoGoDecision: { calculated: assessment.decision, confirmed: decision, author: author.trim(), decidedAt: now.toISOString(), comment: comment.trim(), inputRevision: item.revision, requiresReview: false } };
+  return { ...item, decisionHistory: [...(item.decisionHistory ?? []), ...(item.goNoGoDecision.decidedAt ? [item.goNoGoDecision] : [])], goNoGoDecision: { calculated: assessment.decision, confirmed: decision, author: author.trim(), decidedAt: now.toISOString(), comment: comment.trim(), inputRevision: item.revision, requiresReview: false } };
 }
 
 export function markSignificantChange(item: ProcurementData): ProcurementData {
@@ -111,7 +114,7 @@ export function cashFlowSummary(events: CashFlowEvent[]) {
   }
   const timeline: Array<CashFlowEvent & { balance: number }> = [];
   for (const [date, entries] of [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    balance += entries.reduce((sum, event) => sum + event.amount, 0);
+    balance = (Math.round(balance * 100) + entries.reduce((sum, event) => sum + Math.round(event.amount * 100), 0)) / 100;
     if (balance < minimumBalance) { minimumBalance = balance; minimumDate = date; }
     // No order within a day is supplied by the user: show the end-of-day balance.
     timeline.push(...entries.map((event) => ({ ...event, balance })));
@@ -130,12 +133,39 @@ export function scenarioIssue(scenario: ProcurementData["participationScenarios"
 export function scenarioFinancials(scenario: ProcurementData["participationScenarios"][number]) {
   const issue = scenarioIssue(scenario, false);
   if (issue) throw new Error(issue);
-  const priceNet = scenario.customerPriceGross / (1 + scenario.vatRate / 100);
-  const outputVat = scenario.customerPriceGross - priceNet;
-  const partnerCost = priceNet * scenario.partnerShare / 100;
-  const fullCosts = scenario.directCosts + scenario.overheadCosts + scenario.financingCosts + partnerCost;
-  const profit = priceNet - fullCosts;
-  return { priceNet, outputVat, partnerCost, fullCosts, profit, margin: priceNet ? profit / priceNet * 100 : 0, markup: fullCosts ? profit / fullCosts * 100 : 0, profitability: fullCosts ? profit / fullCosts * 100 : 0, headroom: scenario.customerPriceGross - scenario.minimumPrice };
+  const { hours = 0, rate = 0, travel = 0, securityCost = 0, agentFee = 0, targetMargin = 0 } = scenario;
+  if (hours > 0 && !rate) throw new Error("Уточните часовую ставку.");
+  if (!percentValid(targetMargin) || !Number.isFinite(hours) || hours < 0 || !Number.isFinite(rate) || rate < 0) throw new Error("Проверьте ставку, часы и целевую маржу.");
+  const cents = (n: number) => {
+    const x = Math.round(n * 100);
+    if (!Number.isSafeInteger(x) || n < 0) throw new Error("Проверьте суммы сценария.");
+    return x;
+  };
+  const gross = cents(scenario.customerPriceGross);
+  const vat = Math.round(scenario.vatRate * 100);
+  const share = Math.round(scenario.partnerShare * 100);
+  const ratio = (value: number, numerator: number, denominator: number, up = false) => {
+    const result = Number((BigInt(value) * BigInt(numerator) + BigInt(up ? denominator - 1 : Math.floor(denominator / 2))) / BigInt(denominator));
+    if (!Number.isSafeInteger(result)) throw new Error("Сумма выходит за допустимые пределы.");
+    return result;
+  };
+  const net = ratio(gross, 10000, 10000 + vat);
+  const fixed = [scenario.directCosts, scenario.overheadCosts, scenario.financingCosts, travel, agentFee, securityCost, hours * rate].map(cents).reduce((a,b) => a + b, 0);
+  if (!fixed && !scenario.zeroConfirmed) throw new Error("Себестоимость не подтверждена. Введите затраты или подтвердите нулевые.");
+  if(share===10000 && fixed>0)throw new Error("При доле партнёра 100% и ненулевых затратах безубыточная цена недостижима.");
+  const partner = ratio(net, share, 10000);
+  const total = fixed + partner;
+  if (!Number.isSafeInteger(total)) throw new Error("Превышена точность суммы затрат.");
+  const priceFor = (margin: number) => {
+    const base = 10000 - share - Math.round(margin * 100);
+    return base > 0 ? ratio(ratio(fixed, 10000, base, true), 10000 + vat, 10000, true) / 100 : null;
+  };
+  const minimum = Math.max(scenario.minimumPrice, priceFor(0) ?? 0);
+  return { priceNet: net / 100, outputVat: (gross-net)/100, partnerCost: partner/100, fullCosts: total/100,
+    profit: (net-total)/100, margin: net ? (net-total)/net*100 : 0, markup: total ? (net-total)/total*100 : null,
+    profitability: total ? (net-total)/total*100 : null, headroom: (gross-cents(minimum))/100,
+    breakEven: priceFor(0), target: priceFor(targetMargin), minimum };
+
 }
 
 export function resourceConflicts(entries: ResourceAllocation[]) {
@@ -193,11 +223,17 @@ export function applicationCompleteness(item: ProcurementData) {
   if (!["Участвовать", "Участвовать при выполнении условий"].includes(decision.confirmed) || !decision.author.trim() || !decision.decidedAt) blockers.push("Решение об участии не подтверждено.");
   else if (decision.requiresReview || decision.inputRevision < item.revision) blockers.push("Решение об участии требует пересмотра.");
   if (decision.confirmed === "Участвовать при выполнении условий") blockers.push("Проверьте и закройте условия участия, затем подтвердите решение.");
-  const assessment = calculateGoNoGo(item.goNoGoCriteria);
-  if (assessment.decision !== "Участвовать") blockers.push(assessment.issue || "Оценка критериев участия не завершена или содержит ограничения.");
+  const internal = calculateGoNoGo(item.goNoGoCriteria);
+  const verified=assessment(item);
+  if (!item.applicantId) blockers.push("Не выбрано юрлицо участника.");
+  for(const entry of verified.pending) blockers.push("Не проверены источник и подтверждение допуска · "+entry.row.text);
+  if (verified.blockers.length) blockers.push("Установлены препятствия к допуску.");
+  if (verified.preliminary) blockers.push("Не все исходные документы и правила проверены.");
+  if (internal.decision !== "Участвовать") blockers.push(internal.issue || "Оценка критериев участия не завершена или содержит ограничения.");
   for (const scenario of item.participationScenarios) {
     const issue = scenarioIssue(scenario);
     if (issue) blockers.push(issue);
+    else if (scenario.selected) { try {scenarioFinancials(scenario)} catch(e){ blockers.push(String(e)) } }
   }
   if (item.resourcePlan.some((entry) => !percentValid(entry.loadPercent))) blockers.push("Укажите загрузку сотрудников от 0 до 100%.");
   blockers.push(...resourceConflicts(item.resourcePlan).map((entry) => entry.reason));
@@ -240,10 +276,14 @@ const relevance = (need: Set<string>, values: string[]) => {
 };
 
 export function suggestedExperience(item: ProcurementData, records: Array<{ id: string; payload: ContractData }>): string[] {
-  const need = significantWords([item.subject, ...item.requirements.map((row) => row.text)].join(" "));
+  const queries=[item.subject,...item.requirements.filter(row=>row.evidenceKind==="Опыт").map(row=>row.text)].filter(Boolean);
   return records
-    .filter((record) => record.payload.disclosureAllowed)
-    .map((record) => ({ id: record.id, score: relevance(need, [record.payload.subject, record.payload.industry, record.payload.serviceType, record.payload.workScope, ...(record.payload.standards || [])]) }))
+    .filter((record) => canDiscloseContract(record.payload))
+    .map(({id,payload}) => {
+      const field=[payload.subject,payload.industry,payload.serviceType,payload.workScope,...(payload.standards||[])].join(" ");
+      const scores=queries.map(query=>matchTerms(query,field,{procurement:true}));
+      return {id,score:scores.reduce((total,row)=>total+(row.kind==="exact"?row.matched.length:0),0)};
+    })
     .filter((entry) => entry.score > 0)
     .sort((left, right) => right.score - left.score || left.id.localeCompare(right.id))
     .map((entry) => entry.id);
@@ -252,17 +292,22 @@ export function suggestedExperience(item: ProcurementData, records: Array<{ id: 
 export function suggestedTeam(item: ProcurementData, records: Array<{ id: string; payload: StaffData }>, today = new Date().toLocaleDateString("sv-SE")): string[] {
   const need = significantWords([item.subject, ...item.requirements.map((row) => row.text)].join(" "));
   const certificationNeed = new Set([...need].filter((word) => !/^(сертифик|сертификац|действу|налич|требу)/u.test(word)));
-  const validOn = item.submissionDeadline > today ? item.submissionDeadline : today;
+  const credentialWords=[...certificationNeed].filter(isCredentialLabel);
+  const deadline=item.submissionDeadline?.slice(0,10);
+  const validOn = deadline > today ? deadline : today;
   return records
-    .filter((record) => record.payload.disclosureAllowed)
-    .filter((record) => !item.submissionDeadline || !record.payload.availableFrom || record.payload.availableFrom <= item.submissionDeadline)
-    .filter((record) => !item.submissionDeadline || !record.payload.availableTo || record.payload.availableTo >= item.submissionDeadline)
+    .filter((record) => record.payload.disclosureAllowed===true && !record.payload.documents?.some(d=>d.disclosureBlocked))
+    .filter((record) => !item.submissionDeadline || !record.payload.availableFrom || record.payload.availableFrom <= deadline)
+    .filter((record) => !item.submissionDeadline || !record.payload.availableTo || record.payload.availableTo >= deadline)
     .map(({ id, payload }) => {
       const profile = [payload.role, payload.grade, payload.qualification, payload.experienceNotes, ...(payload.skills || [])];
-      const certificates = (payload.documents ?? []).filter((document) => document.category === "certificate"
+      const certificates = (payload.documents ?? []).filter((document) => isProfessionalCertificate(document) && !document.disclosureBlocked
         && (!document.issuedDate || document.issuedDate <= today) && documentIsValid(document, validOn));
       const certificateFields = certificates.flatMap(({ type, name, seriesNumber }) => [type, name, seriesNumber]);
-      return { id, score: relevance(need, profile) + relevance(certificationNeed, certificateFields) };
+      if (credentialWords.length) return {id,score:relevance(new Set(credentialWords),certificates.map(c=>c.name+" "+c.type))};
+      const profileMatch=matchTerms(item.subject,profile.join(" "),{procurement:true});
+      const profileScore=profileMatch.kind==="exact"?profileMatch.matched.length:Math.min(1,profileMatch.matched.filter(w=>w.length>=6).length);
+      return { id, score: profileScore + relevance(certificationNeed, certificateFields) };
     })
     .filter((entry) => entry.score > 0)
     .sort((left, right) => right.score - left.score || left.id.localeCompare(right.id))

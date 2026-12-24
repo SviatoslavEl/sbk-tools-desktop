@@ -20,6 +20,27 @@ spec.loader.exec_module(proposal_smoke)
 
 
 class WorkerPackageDataTests(unittest.TestCase):
+    def test_engine_layout_preserves_native_imports_and_manifest_coverage(self) -> None:
+        for windows, executable in ((True, "sbk-scanner-worker.exe"), (False, "sbk-scanner-worker.bin")):
+            with self.subTest(windows=windows), tempfile.TemporaryDirectory() as temporary:
+                dist = Path(temporary) / "worker_cli.dist"
+                resources = Path(temporary) / "resources"
+                (dist / "pdf").mkdir(parents=True)
+                (dist / "pdf" / "data.bin").write_bytes(b"data")
+                with self.assertRaises(FileNotFoundError):
+                    worker_build.stage_document_engine(dist, resources, windows)
+                (dist / executable).write_bytes(b"app")
+                (dist / "stale.pyc").write_bytes(b"bad")
+                with self.assertRaises(ValueError):
+                    worker_build.stage_document_engine(dist, resources, windows)
+                (dist / "stale.pyc").unlink()
+                engine = worker_build.stage_document_engine(dist, resources, windows)
+                self.assertEqual(engine, resources / "engine" / ("sbk-document-engine.exe" if windows else "sbk-document-engine"))
+                self.assertEqual(engine.read_bytes(), b"app")
+                self.assertEqual((engine.parent / "pdf" / "data.bin").read_bytes(), b"data")
+                self.assertFalse((engine.parent / executable).exists())
+                self.assertTrue((dist / executable).is_file())
+
     def test_both_release_jobs_build_from_the_current_checkout_before_smoke(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertNotIn("reuse_verified_windows_worker.ps1", workflow)

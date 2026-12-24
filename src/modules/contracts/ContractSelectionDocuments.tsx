@@ -36,7 +36,7 @@ export function ContractSelectionDocuments({ groups, selected, onChange, disable
             else next.delete(document.key);
             onChange(next);
           }} />
-          <span><strong>{document.name}</strong><small>{document.type} · {document.relativePath ? document.fileName : "Без файла — недоступно для архива"}</small></span>
+          <span><strong>{document.name}</strong><small>{document.type} · {document.relativePath ? document.fileName : document.restricted?"Сначала проверьте файл и разрешение в карточке":"Без файла — недоступно для архива"}</small></span>
         </label>)}
       </fieldset>;
     })}

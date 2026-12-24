@@ -1,3 +1,4 @@
+import {eligibleLicense} from "./evidence";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { openDocumentPath as openPath, networkAccessIsPaused, networkPausedMessage } from "../../lib/networkDiagnostics";
@@ -116,6 +117,9 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
         updatedAt: now,
       }] }).companies;
       if (!normalized) throw new Error("Укажите полное название компании.");
+      if(currentPrevious && (["name","inn","ogrn"] as const).some(key=>currentPrevious[key]!==normalized[key])){
+        normalized.nameHistory=[...(currentPrevious.nameHistory??[]),{name:currentPrevious.name,inn:currentPrevious.inn,ogrn:currentPrevious.ogrn,to:now.slice(0,10)}];
+      }
       const errors = validateCompany({ ...normalized, inn: company.inn || "" }, fresh.directory.companies);
       if (errors.length) throw new Error(errors.join(" "));
       if (
@@ -162,18 +166,21 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
   );
 
   const persistContractThenDirectory = useCallback(
-    async (item: ContractData, id?: string) => {
+    async (item: ContractData, id?: string, expectedUpdatedAt?:string) => {
       const fresh = await prepareMutation();
+      if(expectedUpdatedAt!==undefined && (fresh.records.find(r=>r.id===id)?.updatedAt??"")!==expectedUpdatedAt)throw new Error("Карточка изменилась. Обновите список и повторите сверку.");
       const selectionErrors = contractCompanySelectionErrors(item, fresh.directory.companies);
       if (selectionErrors.length) throw new Error(selectionErrors.join(" "));
       const merged = mergeCompaniesFromContracts(fresh.directory, [item]);
       const linked = linkContractToDirectory(item, merged.directory.companies);
-      if (fresh.updates.length) await updateContractsAndCompanyDirectoryAtomic(fresh.updates, fresh.directory);
+      const otherUpdates=fresh.updates.filter(update=>update.id!==id);
+      if (otherUpdates.length) await updateContractsAndCompanyDirectoryAtomic(otherUpdates, fresh.directory);
       const saved = await saveContractWithCompanyDirectoryAtomic(
         `${linked.number} — ${linked.customer}`,
         linked,
         merged.directory,
         id,
+        ...(expectedUpdatedAt===undefined?[]:[expectedUpdatedAt]),
       );
       return saved;
     },
@@ -251,6 +258,7 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
 
   return {
     companies: directory.companies,
+    freshCompanies: async () => (await prepareMutation()).directory.companies,
     loading: snapshot.loading,
     refreshing: snapshot.refreshing,
     stale: snapshot.stale,
@@ -748,7 +756,9 @@ export function CompanyEditor({
             />
           </label>
         </div>
-        <CompanyDocumentsEditor documents={item.documents ?? []} onChange={(documents) => update("documents", documents)}
+        {!!item.nameHistory?.length&&<details className="experience-panel"><summary>История реквизитов</summary>{item.nameHistory.map((h,i)=><p key={i}>{h.name} · ИНН {h.inn||"—"} · ОГРН {h.ogrn||"—"} · до {h.to}</p>)}</details>}
+        {(item.documents??[]).some(d=>d.type==="Лицензия")&&<LicenseCheck item={item}/>}
+        <CompanyDocumentsEditor ownerId={item.id} documents={item.documents ?? []} onChange={(documents) => update("documents", documents)}
           upload={upload} readOnly={readOnly} revealKey={revealInvalidBlocks} />
         {item.scope === "internal" && <>
           <div className="inline-heading">
@@ -1006,4 +1016,18 @@ export function CompanyEditor({
     {discardConfirmation}
   </>
   );
+}
+
+function LicenseCheck({item}:{item:CompanyCard}){
+  const [scope,setScope]=useState(""),[date,setDate]=useState(""),[points,setPoints]=useState("");
+  const ok=eligibleLicense(item,item.id,scope,points.split(",").map(x=>x.trim()).filter(Boolean),date);
+  return <details className="experience-panel">
+    <summary>Проверить лицензию для закупки</summary>
+    <div className="form-grid">
+      <label>Область действия<input value={scope} onChange={e=>setScope(e.target.value)}/></label>
+      <label>Нужные пункты через запятую<input value={points} onChange={e=>setPoints(e.target.value)}/></label>
+      <label>Контрольная дата<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+    </div>
+    <p role="status">{!date||!scope.trim()?"Укажите область действия и контрольную дату.":ok?"Подходит по проверенному файлу этой компании.":"Нет совпадения. Проверьте владельца, область, пункты, срок и сверку файла."}</p>
+  </details>;
 }

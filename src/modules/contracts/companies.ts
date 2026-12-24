@@ -45,6 +45,11 @@ export interface AuthorizedSigner {
 
 export const companyDocumentTypes = ["Учредительный документ", "Сертификат", "Лицензия", "Доверенность", "Прочее"] as const;
 export interface CompanyDocument extends AttachmentInfo {
+  ownerId?: string;
+  licenseScope?: string;
+  clauses?: string[];
+  checkedHash?: string;
+  indefinite?: boolean;
   id: string;
   type: typeof companyDocumentTypes[number];
   name: string;
@@ -72,6 +77,10 @@ export function companyAttachmentsChanged(before: CompanyCard, current: CompanyC
 }
 
 export interface CompanyCard {
+  accessDenied?: boolean;
+  exportForbidden?: boolean;
+  restrictedFields?: string[];
+  nameHistory?: Array<{ name: string; from?: string; to?: string; inn?: string; ogrn?: string }>;
   id: string;
   name: string;
   shortName: string;
@@ -202,17 +211,14 @@ export function normalizeCompanyDirectory(value: CompanyDirectoryData | null | u
       };
     });
   const companies: CompanyCard[] = [];
-  const byName = new Map<string, CompanyCard>();
   const byInn = new Map<string, CompanyCard>();
   const remappedIds = new Map<string, string>();
   for (const company of source) {
     const inn = normalizeInn(company.inn);
-    const nameMatch = byName.get(normalizeCompanyName(company.name));
-    const existing = (inn ? byInn.get(inn) : undefined)
-      || (nameMatch && (!inn || !normalizeInn(nameMatch.inn) || normalizeInn(nameMatch.inn) === inn) ? nameMatch : undefined);
+    // Do not collapse persistent identities or infer consent from a matching name.
+    const existing = value.schemaVersion === 1 && inn ? byInn.get(inn) : undefined;
     if (!existing) {
       companies.push(company);
-      byName.set(normalizeCompanyName(company.name), company);
       if (inn) byInn.set(inn, company);
       continue;
     }

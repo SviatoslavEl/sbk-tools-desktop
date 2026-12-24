@@ -75,6 +75,7 @@ ProductData/
 
 ## Документация
 
+- [Локальная проверка доработок закупок, реестров и резервирования](docs/acceptance-2026-12.md)
 - [Архитектура](docs/ARCHITECTURE.md)
 - [UI/UX и продуктовая спецификация](docs/PRODUCT_SPEC.md)
 - [Безопасная миграция](docs/MIGRATION.md)

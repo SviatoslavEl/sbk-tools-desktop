@@ -1,3 +1,6 @@
+import { bindSources } from "./attachments";
+import { compileTerms, prepareTerms, type Prepared } from "./terms";
+import { isProfessionalCertificate } from "../staff/selection";
 import { listRecords, readDraft, type ModuleId, type StoredRecord } from "../../lib/storage";
 import { buildCompanyDirectoryMigration, emptyCompanyDirectory, normalizeCompanyName, type CompanyDirectoryData } from "../contracts/companies";
 import type { ContractData } from "../contracts/types";
@@ -12,7 +15,21 @@ export interface SearchEntry {
   contractNumber?: string;
   inn?: string;
 }
-export interface SearchHit extends SearchEntry { snippet: string; score: number; }
+export interface SearchHit extends SearchEntry {
+  snippet: string; score: number; kind?: "exact"|"adjacent"; matchReason?:string; documentText?:string;
+}
+type IndexedFields={ all:Prepared; parts:Prepared[] };
+const prepared = new WeakMap<SearchEntry,IndexedFields>();
+function prepare(entry:SearchEntry) {
+  let index=prepared.get(entry);
+  if (!index) {
+    // Normalize each field separately, avoiding a phrase made from unrelated fields.
+    const parts=[entry.title,...entry.fields].map(prepareTerms);
+    index={all:{tokens:parts.flatMap(p=>p.tokens), clean:parts.map(p=>p.clean).join(" "),service:parts.find(p=>p.service)?.service},parts};
+    prepared.set(entry,index);
+  }
+  return index;
+}
 export const searchLabels: Record<SearchTool, string> = { procurement: "Закупки", calculator: "Расчёты", contracts: "Договоры", staff: "Кадры", counterparties: "Контрагенты", proposals: "Коммерческие предложения" };
 const modules: Array<[ModuleId, SearchTool]> = [["procurement", "procurement"], ["calculator", "calculator"], ["contract-experience", "contracts"], ["staff", "staff"], ["commercial-proposals", "proposals"]];
 const excluded = /^(id|.*Id|.*Ids|sha256|.*Path|.*Password|password|.*Verifier|verifier|salt|token|.*Token|signature|dataUrl|base64|mimeType|schemaVersion|snapshot|sourceSnapshot)$/i;
@@ -33,7 +50,7 @@ function contractRestricted(contract?: Partial<ContractData>) {
 
 function indexCertificates(staff?: Partial<StaffData>): IndexedCertificate[] {
   if (!Array.isArray(staff?.documents)) return [];
-  return staff.documents.filter((doc) => doc?.category === "certificate").map((doc) => ({
+  return staff.documents.filter((doc) => doc && isProfessionalCertificate(doc)).map((doc) => ({
     text: [...new Set([doc.name, doc.type, doc.seriesNumber, doc.issuer].filter(Boolean))].join(" · "),
     issued: doc.issuedDate || "", expires: doc.expiresDate || "", unlimited: doc.unlimited === true,
   })).filter((cert) => cert.text.trim());
@@ -45,14 +62,14 @@ export function recordEntry(record: StoredRecord, tool: SearchTool): SearchEntry
   // The text shown locally may contain fields that are not cleared for
   // disclosure. Keep search available while disabling insertion in AI drafts.
   const privacy = record.payload as Partial<ContractData> | undefined;
-  const restricted = tool === "staff" ? privacy?.disclosureAllowed !== true : tool === "contracts" && contractRestricted(privacy);
-  return {
+  const restricted = tool === "staff" ? privacy?.disclosureAllowed !== true || (record.payload as Partial<StaffData>)?.documents?.some(d=>d?.disclosureBlocked===true)===true : tool === "contracts" && contractRestricted(privacy);
+  return bindSources({
     restricted, id: record.id, tool, title: record.title || "Без названия", archived: record.archived,
     updatedAt: record.updatedAt, fields: [...fragments, ...searchableFields(record.payload)],
     certificates: tool === "staff" ? indexCertificates(record.payload as Partial<StaffData>) : undefined,
     contractNumber: tool === "contracts" ? privacy?.number : undefined,
     inn: tool === "counterparties" ? (record.payload as { inn?: string })?.inn : undefined,
-  };
+  },record.payload);
 }
 
 const contractKey = (text: string) => normalizeSearch(String(text).replace(/^\s*[№#]/u, "")).replace(/\s+/gu, "").replace(/[‐‑–—]/gu, "-");
@@ -85,6 +102,7 @@ export function searchEntries(entries: SearchEntry[], query: string, tool: Searc
   if (!terms.length && !certificate) return [];
   const inn = normalizedQuery.replace(/\s+/gu, "");
   const number = contractKey(query);
+  const match=compileTerms(query);
   return entries.flatMap((entry): SearchHit[] => {
     if ((!includeArchived && entry.archived) || (tool !== "all" && entry.tool !== tool)) return [];
     if (fieldFilter !== "all") {
@@ -98,22 +116,37 @@ export function searchEntries(entries: SearchEntry[], query: string, tool: Searc
       }
       return snippet ? [{ ...entry, snippet, score: 100 }] : [];
     }
+    const indexed=prepare(entry);
+    const result=match(indexed.all);
+    if(result.kind==="none")return [];
     const title = normalizeSearch(entry.title);
-    const normalizedFields = entry.fields.map(normalizeSearch);
-    if (!terms.every((term) => title.includes(term) || normalizedFields.some((field) => field.includes(term)))) return [];
-    const match = normalizedFields.findIndex((field) => terms.some((term) => field.includes(term)));
-    const field = match < 0 ? entry.title : entry.fields[match];
-    const position = Math.max(0, terms.reduce((best, term) => { const index = normalizeSearch(field).indexOf(term); return index < 0 ? best : Math.min(best, index); }, field.length));
+    const fields=[entry.title,...entry.fields];
+    let best=-1, fieldIndex=0;
+    for(let i=0;i<indexed.parts.length;i++){
+      const part=match(indexed.parts[i]);
+      const rank=part.kind===result.kind ? 100 : part.matched.length;
+      if(rank>best) { fieldIndex=i;best=rank; }
+      if(rank===100)break;
+    }
+    const field=fields[fieldIndex];
+    const literal=normalizeSearch(field);
+    const pos=terms.map(t=>literal.indexOf(t)).filter(p=>p>=0);
+    if(!pos.length && field.length>200) {
+      for(let p=0;p<field.length;p+=120)if(match(prepareTerms(field.slice(p,p+220))).kind===result.kind){pos.push(p+65); break;}
+    }
+    const position=pos.length?Math.min(...pos):0;
     const start = Math.max(0, position - 65);
     const source = start > 0 && field.startsWith("[") ? field.slice(0, field.indexOf("]") + 1) + " " : "";
     const snippet = `${source}${start ? "…" : ""}${field.slice(start, start + 230)}${field.length > start + 230 ? "…" : ""}`;
     const score = (title === normalizedQuery ? 100 : 0) + terms.filter((term) => title.includes(term)).length * 10;
-    return [{ ...entry, snippet, score }];
-  }).sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt) || a.title.localeCompare(b.title, "ru"));
+    const fromDocument=field.startsWith("[")&&field.includes("] ");
+    return [{...entry,snippet,score,kind:result.kind,matchReason:result.reason,
+      documentText:fromDocument?field:undefined,restricted:entry.restricted||fromDocument}];
+  }).sort((a, b) => Number(a.kind==="adjacent")-Number(b.kind==="adjacent") || b.score - a.score || b.updatedAt.localeCompare(a.updatedAt) || a.title.localeCompare(b.title, "ru"));
 }
 /** Only the visible excerpt can be copied to the draft. Never pass the complete index entry or hidden metadata. */
 export function chatExcerpt(hit: SearchHit): string | undefined {
-  if (hit.restricted || ((hit.tool === "staff" || hit.tool === "contracts") && hit.restricted !== false)) return;
+  if (hit.kind==="adjacent" || hit.restricted || ((hit.tool === "staff" || hit.tool === "contracts") && hit.restricted !== false)) return;
   return [searchLabels[hit.tool] + " · " + hit.title, hit.snippet === hit.title ? "" : hit.snippet].filter(Boolean).join("\n");
 }
 
@@ -143,12 +176,12 @@ export async function loadSearchIndex(scope: SearchTool | "all" = "all"): Promis
         if (key) restrictedCompanies.add(key);
       }
     }
-    entries.push(...directory.companies.map((company) => ({
+    entries.push(...directory.companies.filter(company=>!company.accessDenied).map((company) => bindSources({
       id: company.id, tool: "counterparties" as const, title: company.name, inn: company.inn,
       archived: company.archived, fields: searchableFields(company), updatedAt: company.updatedAt,
-      restricted: company.source === "contracts" && (contractResult.status === "rejected"
+      restricted: !!company.exportForbidden || !!company.restrictedFields?.length || company.source === "contracts" && (contractResult.status === "rejected"
         || restrictedCompanies.has(company.id) || restrictedCompanies.has(normalizeCompanyName(company.name))),
-    })));
+    },company)));
   } catch (error) { errors.push(`Контрагенты: ${String(error)}`); }
   return { entries, errors };
 }

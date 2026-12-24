@@ -18,6 +18,7 @@ import {
   restoreEncryptedBackup,
   rotateBackups,
   setBackupPinned,
+  setBackupSessionPassword,
   setWorkspaceLocation,
   setWorkspaceAccessPassword,
   switchWorkspaceMode,
@@ -110,9 +111,16 @@ export function Settings({
   const [retentionDays, setRetentionDays] = useState(180);
   const [encryptBackup, setEncryptBackup] = useState(false);
   const [backupPassword, setBackupPassword] = useState("");
+  const [protectedSchedule, setProtectedSchedule] = useState(false);
+  const [schedulePassword, setSchedulePassword] = useState("");
+  const [scheduleRepeat, setScheduleRepeat] = useState("");
+  const [mirror, setMirror] = useState("");
   useEffect(() => {
     setRestorePath("");
     setBackupPassword("");
+    setSchedulePassword("");
+    setScheduleRepeat("");
+    setMirror("");
   }, [workspace.root, workspaceAccess.editor]);
   const [workspacePassword, setWorkspacePassword] = useState("");
   const [newWorkspacePassword, setNewWorkspacePassword] = useState("");
@@ -156,6 +164,7 @@ export function Settings({
       const next = await readSharedBackupPolicy(workspace.root);
       if (generation !== policyLoad.current) return;
       setBackupPolicy(next);
+      setProtectedSchedule(next.policy.protection === "session-password");
       setAccessTimers((current) => ({ ...current, backupHours: next.policy.backupHours }));
       setRetention(next.policy.retentionCount);
       setRetentionDays(next.policy.retentionDays);
@@ -186,9 +195,20 @@ export function Settings({
   };
   const saveBackupPolicy = () => runMaintenance(async () => {
     if (!workspaceAccess.editor || policyLoading || policyError || !backupPolicy) return;
+    const wasProtected = backupPolicy.policy.protection === "session-password";
+    if (protectedSchedule) {
+      if (Array.from(schedulePassword).length < 10 || schedulePassword !== scheduleRepeat)
+        throw new Error("Дважды введите один пароль длиной от 10 символов. Настройки не изменены.");
+      await setBackupSessionPassword(schedulePassword, mirror);
+      setSchedulePassword("");
+      setScheduleRepeat("");
+    } else if (wasProtected && !window.confirm("Новые автоматические и страховочные копии всех редакторов будут создаваться без шифрования. Отключить защиту?")) return;
     const next = await saveSharedBackupPolicy(workspace.root, {
       backupHours: accessTimers.backupHours, retentionCount: retention, retentionDays,
+      ...(protectedSchedule ? { protection: "session-password" as const, ...(!wasProtected ? { lastSuccessAt: 0, lastBackupPath: "" } : {}), lastAttemptAt: 0, lastError: "" }
+        : wasProtected ? { protection: undefined, lastAttemptAt: 0, lastError: "" } : {}),
     });
+    if (wasProtected && !protectedSchedule) await setBackupSessionPassword("");
     setBackupPolicy(next);
     setMessage("Общая политика резервирования сохранена. Она действует для этой рабочей папки на всех компьютерах.");
   });
@@ -314,9 +334,10 @@ export function Settings({
       const result = path.toLowerCase().endsWith(".enc")
         ? await verifyEncryptedBackup(path, backupPassword)
         : await verifyBackup(path);
-      setVerificationMessage(
-        `Копия проверена: ${result.files} файлов, ${(result.unpackedBytes / 1024 / 1024).toFixed(1)} МБ. Повреждений не обнаружено.`,
-      );
+      const summary = `${result.modules ? result.modules.length + " разделов, " : ""}${result.files} файлов, ${(result.unpackedBytes / 1024 / 1024).toFixed(1)} МБ.`;
+      setVerificationMessage(result.missingLinks
+        ? `Ошибка комплектности. ${summary} Отсутствующих или изменённых вложений — ${result.missingLinks}. Сверьте исходные документы.`
+        : `Копия проверена: ${summary} Повреждений не обнаружено.`);
       setVerification({ path, at: new Date().toLocaleString("ru-RU") });
     } catch (reason) {
       setVerificationMessage(`Ошибка проверки: ${String(reason)}`);
@@ -610,10 +631,28 @@ export function Settings({
             <label>Хранить незакреплённых копий<GroupedNumberInput disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || maintenanceBusy} min="1" max="100" value={retention} onValueChange={(numberText) => setRetention(Number(numberText))} /></label>
             <label>Не дольше, дней<GroupedNumberInput disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || maintenanceBusy} min="1" max="3650" value={retentionDays} onValueChange={(numberText) => setRetentionDays(Number(numberText))} /></label>
           </div>
+          <p className="help-text">Основное хранилище — папка backups в рабочей папке. Обновление снимка базы не создаёт копию. Пропущенное задание ждёт доступного редактора. После ошибки повтор через 10 минут.</p>
+          <label className="checkbox-row">
+            <input type="checkbox" checked={protectedSchedule} disabled={!workspaceAccess.editor || policyLoading || !!policyError || maintenanceBusy}
+              onChange={(e) => { setProtectedSchedule(e.target.checked); setSchedulePassword(""); setScheduleRepeat(""); setMirror(""); }} />
+            Защитить расписание и страховочные копии паролем
+          </label>
+          {protectedSchedule && <fieldset className="settings-form" disabled={!workspaceAccess.editor || policyLoading || !!policyError || maintenanceBusy}>
+            <legend>Защита на время работы редактора</legend>
+            <p className="help-text">Пароль действует до выхода из режима редактора. При следующем входе задайте его снова и сохраните политику. Без него задание останется в очереди. Сохраните пароль отдельно для восстановления. Лимит зашифрованной копии — 512 МБ.</p>
+            <label>Пароль этого сеанса<input type="password" autoComplete="new-password" value={schedulePassword} minLength={10} placeholder="Не менее 10 символов" onChange={(e) => setSchedulePassword(e.target.value)} /></label>
+            <label>Повторите пароль<input type="password" autoComplete="new-password" value={scheduleRepeat} minLength={10} onChange={(e) => setScheduleRepeat(e.target.value)} /></label>
+            <button className="secondary" type="button" onClick={() => void runMaintenance(async () => {
+              const selected = await chooseDirectory("Дополнительная папка защищённых автокопий вне рабочей папки");
+              if (selected) setMirror(selected);
+            })}>Дополнительная папка автокопий</button>
+            {mirror && <div className="help-text" style={{overflowWrap:"anywhere"}}>{mirror} <button type="button" className="secondary small" onClick={() => setMirror("")}>Убрать</button></div>}
+            <p className="help-text">Дополнительное место выбирается на этот сеанс. Там сохраняются только защищённые автокопии. СБК не удаляет их при очистке основной папки.</p>
+          </fieldset>}
           <button type="button" className="secondary" disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || !backupPolicy || maintenanceBusy} onClick={() => void saveBackupPolicy()}>Сохранить общую политику</button>
           {Boolean(backupPolicy?.policy.lastSuccessAt) && <p className="help-text">Последняя автоматическая копия создана: {new Date(backupPolicy!.policy.lastSuccessAt).toLocaleString("ru-RU")}. Целостность этим статусом не подтверждается — используйте «Проверить».</p>}
           {backupPolicy?.policy.lastError && <div className="notice warning" role="status">Последняя попытка автоматического копирования: {backupPolicy.policy.lastError}</div>}
-          <p className="help-text">Создаются, пока программа открыта в режиме редактора. Это полная копия данных, а не архив отдельных записей. Автоматические копии не шифруются; настройка ниже относится к новой ручной копии.</p>
+          <p className="help-text">Копии создаются при открытой программе в режиме редактора. При защищённом расписании обычная ручная копия тоже шифруется. Для отдельного пароля включите настройку ниже.</p>
           <label className="checkbox-row">
             <input
               type="checkbox"
@@ -809,7 +848,7 @@ export function Settings({
       {workspaceAccess.editor && restorePath && (
         <ConfirmDialog
           title="Заменить данные?"
-          message={`После проверки файла «${restorePath.split(/[\\/]/).pop()}» программа заменит данные и вложения разделов из архива. Перед заменой в папке backups будет создана страховочная копия всех текущих данных без шифрования. Проверьте, кому доступна эта папка.`}
+          message={`После проверки файла «${restorePath.split(/[\\/]/).pop()}» программа заменит данные и вложения разделов из архива. Перед заменой в папке backups будет создана страховочная копия всех текущих данных ${backupPolicy?.policy.protection ? "с паролем этого сеанса" : "без шифрования"}. Проверьте, кому доступна эта папка.`}
           confirmLabel="Восстановить данные"
           onClose={() => setRestorePath("")}
           onConfirm={restore}

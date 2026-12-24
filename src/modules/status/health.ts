@@ -1,10 +1,14 @@
 import { invoke } from "../../lib/networkDiagnostics";
-import type { WorkspaceInfo } from "../../lib/storage";
+import type { WorkspaceInfo, BackupVerification } from "../../lib/storage";
+export interface BackupReceipt {
+  fileName: string; sizeBytes: number; modifiedAt: string; checkedAt: string;
+  check: BackupVerification;
+}
 export interface WorkspaceHealth {
   checkedAt: string; appVersion: string; schemaVersion: number; root: string;
   available: boolean; writable: boolean; writableBasis: string; readLatencyMs: number;
   editor: { busy: boolean; ownedByThisInstance: boolean; owner?: WorkspaceInfo["editorOwner"] | null; message?: string | null };
-  backup: { latest?: { fileName: string; path: string; sizeBytes: number; modifiedAt: string; pinned: boolean | null } | null; verification: {status: string; message: string} };
+  backup: { sessionReady?: boolean; mirrorEnabled?: boolean; latest?: { fileName: string; path: string; sizeBytes: number; modifiedAt: string; pinned: boolean | null } | null; verification: {status: string; message: string; receipt?: BackupReceipt | null; lastFull?: BackupReceipt | null} };
   issues: Array<{ code: string; severity: "warning" | "error"; message: string }>;
 }
 export async function getWorkspaceHealth(workspace: WorkspaceInfo): Promise<WorkspaceHealth> {

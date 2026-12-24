@@ -1,4 +1,4 @@
-//! Publish a completed sibling file without replacing an existing destination.
+//! Publish a completed sibling file or directory without replacing a destination.
 //! Callers own cleanup of their private staging path, including after failure.
 
 use std::path::Path;
@@ -62,7 +62,43 @@ pub(crate) fn publish_no_replace(source: &Path, destination: &Path) -> std::io::
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+pub(crate) fn publish_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::ffi::{CString, c_char, c_int, c_uint};
+    use std::os::unix::ffi::OsStrExt;
+    const AT_FDCWD: c_int = -100;
+    const RENAME_NOREPLACE: c_uint = 1;
+    unsafe extern "C" {
+        fn renameat2(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+            flags: c_uint,
+        ) -> c_int;
+    }
+    let from = CString::new(source.as_os_str().as_bytes())?;
+    let to = CString::new(destination.as_os_str().as_bytes())?;
+    // Hard links cannot publish a directory. Fail closed if the filesystem
+    // lacks exclusive rename, even when the destination appears to be empty.
+    // SAFETY: both C strings remain valid until the syscall returns.
+    let result = unsafe {
+        renameat2(
+            AT_FDCWD,
+            from.as_ptr(),
+            AT_FDCWD,
+            to.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) fn publish_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::hard_link(source, destination)
 }
@@ -90,6 +126,25 @@ mod tests {
         assert!(publish_no_replace(&source, &destination).is_err());
         assert_eq!(fs::read(&source).unwrap(), b"new archive");
         assert_eq!(fs::read(&destination).unwrap(), b"original archive");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn publication_of_directory_rejects_even_an_empty_existing_destination() {
+        let root = fixture();
+        let source = root.join("stage");
+        let destination = root.join("Комплект");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("item.pdf"), b"content").unwrap();
+        fs::create_dir(&destination).unwrap();
+        assert!(publish_no_replace(&source, &destination).is_err());
+        assert!(fs::read_dir(&destination).unwrap().next().is_none());
+        assert_eq!(fs::read(source.join("item.pdf")).unwrap(), b"content");
+        fs::remove_dir(&destination).unwrap();
+        publish_no_replace(&source, &destination).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(destination.join("item.pdf")).unwrap(), b"content");
         fs::remove_dir_all(root).unwrap();
     }
 

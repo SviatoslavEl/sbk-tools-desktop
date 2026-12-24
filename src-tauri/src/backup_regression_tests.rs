@@ -608,7 +608,7 @@ fn health_only_reads_and_does_not_change_editor_lease_files_or_data() {
     assert!(health.editor.owned_by_this_instance);
     assert!(workspace.is_editor());
     assert_eq!(health.backup.latest.unwrap().file_name, backup.file_name);
-    assert_eq!(health.backup.verification.status, "not-recorded");
+    assert_eq!(health.backup.verification.status, "partial");
     assert_eq!(
         health.writable_basis,
         "last-known-os-access-not-a-write-probe"
@@ -710,5 +710,374 @@ fn registry_export_preserves_existing_destination_and_removes_only_its_partial()
             .ends_with(".part")
     }));
     drop(workspace);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_migration_is_atomic_when_a_late_ddl_step_fails() {
+    let (root, workspace) = fixture("late-schema-failure");
+    let path = root.join("procurement/data.sqlite3");
+    let old = Connection::open(&path).unwrap();
+    // An incompatible pre-existing table makes index creation in v3 fail.
+    old.execute_batch(
+        "CREATE TABLE document_versions(legacy TEXT);
+                       INSERT INTO document_versions VALUES ('preserved');
+                       PRAGMA user_version=1;",
+    )
+    .unwrap();
+    drop(old);
+    assert!(open_database(&root, "procurement").is_err());
+    let current = open_database_read_only(&root, "procurement").unwrap();
+    let version = current
+        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+        .unwrap();
+    assert_eq!(
+        version, 1,
+        "an earlier migration was committed despite a later failure"
+    );
+    assert_eq!(
+        current
+            .query_row("SELECT legacy FROM document_versions", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "preserved"
+    );
+    assert_eq!(
+        current
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='drafts'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    drop(current);
+    drop(workspace);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_snapshot_includes_uncheckpointed_wal_without_changing_live_journal() {
+    let (root, workspace) = fixture("active-wal");
+    let live = open_database(&root, "staff").unwrap();
+    live.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        INSERT INTO records VALUES('id-wal','sample','{}',0,'t','t');",
+    )
+    .unwrap();
+    let backup = create_backup_impl(&workspace, Some("staff".into())).unwrap();
+    assert_eq!(
+        live.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    let mut zip = zip::ZipArchive::new(File::open(&backup.path).unwrap()).unwrap();
+    std::io::copy(
+        &mut zip.by_name("staff/data.sqlite3").unwrap(),
+        &mut File::create(root.join("test.sqlite3")).unwrap(),
+    )
+    .unwrap();
+    let copy = Connection::open(root.join("test.sqlite3")).unwrap();
+    assert_eq!(
+        copy.query_row("SELECT id FROM records", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "id-wal"
+    );
+    drop(copy);
+    drop(live);
+    drop(zip);
+    drop(workspace);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_retains_last_restorable_full_copy_when_newer_copy_is_broken() {
+    let (root, workspace) = fixture("corrupt-newest");
+    let backup = create_backup_impl(&workspace, None).unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    fs::write(root.join("backups/later.sbkbackup"), b"incomplete").unwrap();
+    rotate_backups_impl(&root, 1, 1).unwrap();
+    assert!(Path::new(&backup.path).exists());
+    drop(workspace);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_full_backup_reports_verified_scope_and_rejects_replaced_archive() {
+    let (root, workspace) = fixture("health-report");
+    let backup = create_backup_impl(&workspace, None).unwrap();
+    assert_eq!(
+        workspace_health_impl(&workspace).backup.verification.status,
+        "verified"
+    );
+    fs::write(backup.path, b"invalid").unwrap();
+    assert_ne!(
+        workspace_health_impl(&workspace).backup.verification.status,
+        "verified"
+    );
+    drop(workspace);
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn linked_example(root: &Path) -> (PathBuf, String) {
+    let relative = "attachments/staff/qa/scan.txt";
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"012345").unwrap();
+    let sha = sha256_file(&path).unwrap();
+    for (i, module) in MODULES.iter().enumerate() {
+        let db = open_database(root, module).unwrap();
+        let data = serde_json::json!({"amountKopecks":10001+i,"staffId":"qa","certificates":[{
+            "attachment":{"relativePath":relative,"sizeBytes":6,"sha256":sha}
+        }]})
+        .to_string();
+        db.execute("INSERT INTO records(id,title,payload,created_at,updated_at) VALUES ('qa',?1,?2,'then','then')",params![module,data]).unwrap();
+        db.execute("INSERT INTO history(record_id,action,snapshot,created_at) VALUES ('qa','created',?1,'then')",[&data]).unwrap();
+    }
+    (path, sha)
+}
+
+#[test]
+fn checkpoint_upgrades_once_and_restores_into_an_empty_workspace() {
+    let (root, source) = fixture("migration-linked");
+    let (path, sha) = linked_example(&root);
+    open_database(&root, "staff")
+        .unwrap()
+        .execute_batch("DROP TABLE drafts; PRAGMA user_version=1;")
+        .unwrap();
+    for _ in 0..2 {
+        let db = open_database(&root, "staff").unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            database::SCHEMA_VERSION
+        );
+    }
+    let points: Vec<_> = fs::read_dir(root.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|s| s == "sqlite3"))
+        .collect();
+    assert_eq!(points.len(), 1);
+    assert!(
+        points[0]
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with(&sha256_file(&points[0]).unwrap())
+    );
+    let before =
+        Connection::open_with_flags(&points[0], rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(
+        before
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    drop(before);
+    let backup = backup_checks::scheduled(&source, "plain").unwrap();
+    let check = verify_archive(source.runtime_root(), Path::new(&backup.path)).unwrap();
+    assert_eq!(
+        (
+            check.modules.len(),
+            check.records.len(),
+            check.attachments,
+            check.missing_links
+        ),
+        (MODULES.len(), MODULES.len(), 1, 0)
+    );
+    let (target, destination) = fixture("restore-linked");
+    restore_backup_impl(&destination, Path::new(&backup.path)).unwrap();
+    let mut total = 0;
+    for module in MODULES {
+        let db = open_database_read_only(&target, module).unwrap();
+        let (id,amount,staff,history):(String,i64,String,String)=db.query_row(
+            "SELECT id,json_extract(payload,'$.amountKopecks'),json_extract(payload,'$.staffId'),
+             (SELECT snapshot FROM history WHERE record_id=records.id) FROM records",[],
+            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        assert_eq!(check.records[module], 1);
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM records", [], |r| r.get::<_, u64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(id, "qa");
+        assert_eq!(staff, "qa");
+        let value: Value = serde_json::from_str(&history).unwrap();
+        assert_eq!(value["amountKopecks"], amount);
+        assert_eq!(value["certificates"][0]["attachment"]["sha256"], sha);
+        total += amount;
+    }
+    assert_eq!(total, 80036);
+    assert_eq!(
+        sha256_file(&target.join(path.strip_prefix(&root).unwrap())).unwrap(),
+        sha
+    );
+    drop(source);
+    drop(destination);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(target).unwrap();
+}
+
+#[test]
+fn checkpoint_two_clients_no_viewer_writes_and_single_operation() {
+    let (root, editor) = fixture("two-clients");
+    let viewer = Workspace::for_test(root.clone(), true);
+    assert!(editor.is_editor());
+    assert!(!viewer.is_editor());
+    let info = backup_checks::scheduled(&editor, "plain").unwrap();
+    let path = Path::new(&info.path);
+    let guard = backup_checks::storage_guard(&root).unwrap();
+    assert!(backup_checks::storage_guard(&root).is_err());
+    assert!(backup_checks::scheduled(&editor, "plain").is_err());
+    drop(guard);
+    let before = snapshot(&root);
+    assert!(backup_checks::scheduled(&viewer, "plain").is_err());
+    let check = verify_archive(viewer.runtime_root(), path).unwrap();
+    backup_checks::record(&viewer, path, &check).unwrap();
+    assert_eq!(
+        workspace_health_impl(&viewer).backup.verification.status,
+        "verified"
+    );
+    assert_eq!(before, snapshot(&root));
+    editor.release_editor_on_exit().unwrap();
+    viewer.acquire_editor_with_password("").unwrap();
+    assert!(!editor.is_editor());
+    assert!(viewer.is_editor());
+    backup_checks::scheduled(&viewer, "plain").unwrap();
+    assert!(
+        rotate_backups_checked(&root, 1, 1, editor.runtime_root(), || editor
+            .require_editor())
+        .is_err()
+    );
+    assert_eq!(
+        rotate_backups_checked(&root, 1, 1, viewer.runtime_root(), || viewer
+            .require_editor())
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        rotate_backups_checked(&root, 1, 1, viewer.runtime_root(), || viewer
+            .require_editor())
+        .unwrap(),
+        0
+    );
+    drop(viewer);
+    drop(editor);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_protected_schedule_never_falls_back_to_plaintext() {
+    let (root, ws) = fixture("protected");
+    let policy = r#"{"version":2,"protection":"session-password","backupHours":24}"#;
+    open_database(&root, "settings")
+        .unwrap()
+        .execute(
+            "INSERT INTO drafts(key,payload,updated_at) VALUES('backup-policy-v1',?1,'t')",
+            [policy],
+        )
+        .unwrap();
+    assert!(backup_checks::scheduled(&ws, "session-password").is_err());
+    assert!(backup_checks::checkpoint(&ws).is_err());
+    assert!(fs::read_dir(root.join("backups")).unwrap().next().is_none());
+    let mirror = root.with_extension("mirror");
+    fs::create_dir(&mirror).unwrap();
+    let key = "synthetic QA password";
+    backup_checks::session(
+        &ws,
+        Zeroizing::new(key.into()),
+        Some(mirror.to_string_lossy().to_string()),
+    )
+    .unwrap();
+    assert!(backup_checks::scheduled(&ws, "plain").is_err());
+    let info = backup_checks::scheduled(&ws, "session-password").unwrap();
+    assert!(info.file_name.ends_with(".sbkbackup.enc"));
+    assert_eq!(
+        sha256_file(Path::new(&info.path)).unwrap(),
+        sha256_file(&mirror.join(&info.file_name)).unwrap()
+    );
+    let restored = ws.runtime_root().join("proof.sbkbackup");
+    decrypt_backup(Path::new(&info.path), &restored, key).unwrap();
+    assert_eq!(
+        verify_archive(ws.runtime_root(), &restored)
+            .unwrap()
+            .modules
+            .len(),
+        MODULES.len()
+    );
+    assert_eq!(
+        open_database_read_only(&root, "settings")
+            .unwrap()
+            .query_row(
+                "SELECT payload FROM drafts WHERE key='backup-policy-v1'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        policy
+    );
+    fs::remove_dir_all(mirror).unwrap();
+    assert!(
+        backup_checks::scheduled(&ws, "session-password")
+            .err()
+            .unwrap()
+            .contains("дополнительную")
+    );
+    assert!(fs::read_dir(root.join("backups")).unwrap().all(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".sbkbackup.enc")
+    }));
+    ws.release_editor_on_exit().unwrap();
+    assert!(ws.backup_secret.lock().unwrap().is_none());
+    drop(ws);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn checkpoint_damaged_attachment_stops_import_and_restore() {
+    let (root, ws) = fixture("corrupt-attachment");
+    let (path, _) = linked_example(&root);
+    fs::write(path, b"999999").unwrap();
+    let info = create_backup_impl(&ws, None).unwrap();
+    let status = workspace_health_impl(&ws).backup.verification;
+    assert_eq!(status.status, "incomplete");
+    assert_eq!(status.receipt.unwrap().check.missing_links, 1);
+    assert!(status.last_full.is_none());
+    assert!(backup_checks::checkpoint(&ws).is_err());
+    assert!(backup_checks::scheduled(&ws, "plain").is_err());
+    let (empty, destination) = fixture("corrupt-destination");
+    let before = snapshot(&empty);
+    assert!(restore_backup_impl(&destination, Path::new(&info.path)).is_err());
+    assert_eq!(before, snapshot(&empty));
+    drop(destination);
+    drop(ws);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(empty).unwrap();
+}
+
+#[test]
+fn checkpoint_no_space_or_disconnected_storage_preserves_originals() {
+    let (root, ws) = fixture("capacity");
+    linked_example(&root);
+    let info = create_backup_impl(&ws, None).unwrap();
+    let before = snapshot(&root);
+    let path = Path::new(&info.path);
+    assert!(
+        restore_with_capacity(&ws, path, |_| Ok(0))
+            .unwrap_err()
+            .contains("места")
+    );
+    assert_eq!(before, snapshot(&root));
+    assert!(
+        restore_with_capacity(&ws, path, |_| Err(std::io::ErrorKind::NotConnected.into())).is_err()
+    );
+    assert_eq!(before, snapshot(&root));
+    drop(ws);
     fs::remove_dir_all(root).unwrap();
 }

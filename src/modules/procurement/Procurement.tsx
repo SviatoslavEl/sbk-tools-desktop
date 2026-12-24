@@ -1,3 +1,9 @@
+import { BidPackage } from "./BidPackage";
+import { Correspondence, InvitationPanel } from "./InvitationPanel";
+import { Applicant, DecisionSummary } from "./AssessmentPanel";
+import { freshLinks } from "./assessment";
+import { listRecords, writeTextFile } from "../../lib/storage";
+import { matchTerms } from "../search/terms";
 import { MAX_AMOUNT, amountIssue } from "../calculator/amount";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -52,6 +58,9 @@ import { Stage2Workspace } from "./Stage2Workspace";
 import { procurementDeadline } from "./deadlines";
 import { procurementWorkflow, stage2Section, workflowStage, type ProcurementSection } from "./workflow";
 import "./procurement.css";
+import { RegistryTableView, useRegistryColumns } from "../contracts/RegistryTableView";
+import { useRegistryColumnWidths } from "../contracts/RegistryColumnWidths";
+import "./procurement-registry.css";
 import { snapshotDifferences, snapshotFieldLabels, snapshotValue } from "./snapshotComparison";
 import type { ProposalData } from "../proposals/types";
 import { ProcurementProposalSource } from "../proposals/ProcurementProposalSource";
@@ -85,16 +94,31 @@ function snapshot(
   };
 }
 
+const procurementColumns = [
+  { key: "name", label: "Закупка", compact: true, width: 194 },
+  { key: "customer", label: "Заказчик", compact: true, width: 158 },
+  { key: "subject", label: "Предмет", compact: false, width: 216 },
+  { key: "nmc", label: "НМЦ", compact: true, width: 128 },
+  { key: "platform", label: "Площадка", compact: false, width: 142 },
+  { key: "deadline", label: "Подача", compact: true, width: 180 },
+  { key: "status", label: "Статус", compact: true, width: 110 },
+  { key: "matrix", label: "Матрица", compact: false, width: 102 },
+];
+
 export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProposal, intelligenceHandoff, onIntelligenceHandoffConsumed }: { openRecordId?: string; onRecordOpened?: () => void; onCreateProposal?: (proposal: ProposalData) => void; intelligenceHandoff?: Extract<IntelligenceHandoff, { destination: "procurement" }>; onIntelligenceHandoffConsumed?: () => void } = {}) {
   const workspaceAccess = useWorkspaceAccess();
   const readOnly = !workspaceAccess.editor;
   const store = useRecords<ProcurementData>("procurement");
   const [search, setSearch] = useViewState("procurement:search", "");
   const [status, setStatus] = useViewState("procurement:status", "");
-  const [tableDetails, setTableDetails] = useViewState("procurement:table-details", false);
+  const [legacyDetails] = useViewState("procurement:table-details", false);
+  const columns = useRegistryColumns("procurement", procurementColumns,
+    legacyDetails ? procurementColumns.map(column => column.key) : null);
+  const sizing = useRegistryColumnWidths("procurement", procurementColumns, columns.selected);
   const [editing, setEditing] = useState<
     StoredRecord<ProcurementData> | "new" | null
   >(null);
+  const [inbound,setInbound]=useState<ProcurementData>();
   const [intelligenceSeed, setIntelligenceSeed] = useState<{ id: string; data: ProcurementData } | null>(null);
   const consumedIntelligence = useRef("");
   useEffect(() => {
@@ -115,45 +139,29 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
     else setActionError("Закупка недоступна: возможно, её уже перенесли в архив. Обновите список.");
     onRecordOpened?.();
   }, [openRecordId, onRecordOpened, store.loading, store.error, store.records]);
-  const filtered = store.records.filter(
-    (record) =>
-      [
-        record.payload.name,
-        record.payload.customer,
-        record.payload.subject,
-        record.payload.platform,
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(search.toLowerCase()) &&
-      (!status || record.payload.status === status),
-  );
-  const urgent = store.records.filter((record) => {
-    const { days, pending } = procurementDeadline(record.payload);
-    return pending && days != null && days <= 7;
-  }).length;
+  const query = search.trim();
+  const searched = useMemo(() => {
+    if (!query) return store.records;
+    return store.records.filter(({ payload: item }) => {
+      const text = [item.name, item.customer, item.subject, item.platform].join(" ");
+      return text.toLocaleLowerCase("ru-RU").includes(query.toLocaleLowerCase("ru-RU")) ||
+        matchTerms(query, text).kind === "exact";
+    });
+  }, [store.records, query]);
+  const filtered = status ? searched.filter(({payload}) => payload.status === status) : searched;
+  const emptyReason = !searched.length ? "Измените поисковый запрос или снимите ограничение по тексту."
+    : query ? "Совпадения по тексту есть, но у них другой статус." : "В реестре нет закупок с этим статусом.";
+  const deadlines = store.records.map(record => procurementDeadline(record.payload));
+  const stats = [
+    ["Закупок",store.records.length],
+    ["Просрочено",deadlines.filter(d=>d.pending && d.days!=null && d.days<0).length],
+    ["Ближайшие 7 дней",deadlines.filter(d=>d.pending && d.days!=null && d.days>=0 && d.days<=7).length],
+    ["Подано",store.records.filter(r=>r.payload.status==="Подана").length],
+    ["Побед",store.records.filter(r=>r.payload.status==="Победа").length],
+  ];
   return (
     <div className="module-stack registry-module">
-      <div className="stats-row">
-        <div className="stat">
-          <span>Закупок</span>
-          <strong>{store.records.length}</strong>
-        </div>
-        <div className="stat">
-          <span>Просрочено / срок ≤ 7 дней</span>
-          <strong>{urgent}</strong>
-        </div>
-        <div className="stat">
-          <span>Подано / победы</span>
-          <strong>
-            {
-              store.records.filter((record) =>
-                ["Подана", "Победа"].includes(record.payload.status),
-              ).length
-            }
-          </strong>
-        </div>
-      </div>
+      <div className="stats-row bid-stats">{stats.map(([label,count])=><div key={label} className="stat"><span>{label}</span><strong>{count}</strong></div>)}</div>
       {readOnly && (
         <div className="notice warning">
           <strong>Режим просмотра</strong>
@@ -167,7 +175,7 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Название, заказчик, предмет"
+            placeholder="Название, заказчик, предмет, площадка"
           />
         </label>
         <label>
@@ -184,6 +192,7 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
         </label>
         {!readOnly && (
           <div className="toolbar-actions">
+            <InvitationPanel records={store.records} open={(value,row)=>{setInbound(value);setEditing(row||"new")}}/>
             <button
               className="primary"
               type="button"
@@ -194,21 +203,25 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
           </div>
         )}
       </div>
-      <div className="surface table-surface registry-overview-surface">
-        <div className="registry-procurement-view"><strong role="status">Найдено: {filtered.length}</strong><button type="button" className="secondary small" aria-pressed={tableDetails} onClick={() => setTableDetails((current) => !current)}>{tableDetails ? "Кратко" : "Подробно"}</button><small>{tableDetails ? "Все сведения" : "Обзор · предмет, площадка и матрица — в подробном виде"}</small></div>
-        <RegistryScrollHint id="procurement-scroll-hint" />
-        <div className="table-scroll registry-overview-scroll" role="region" aria-label="Список закупок" aria-describedby="procurement-scroll-hint" tabIndex={0}>
-          <table className="registry-overview-table procurement-overview-table">
+      <div className="surface table-surface registry-overview-surface procurement-registry">
+        <RegistryTableView count={filtered.length} cacheNotice={store.cacheNotice}
+          columns={procurementColumns} selected={columns.selected}
+          onChange={columns.update} resetWidths={sizing.resetButton} />
+        {(query || status) && <div className="procurement-active-filters" data-workspace-viewer-allowed>
+          {query && <button className="secondary small" type="button" aria-label="Снять ограничение по тексту"
+            onClick={() => setSearch("")}>Поиск · {query} ×</button>}
+          {status && <button className="secondary small" type="button" aria-label="Снять ограничение по статусу"
+            onClick={() => setStatus("")}>Статус · {status} ×</button>}
+          <button type="button" className="link-button" onClick={() => {setSearch(""); setStatus("");}}>Сбросить все</button>
+        </div>}
+        <RegistryScrollHint id="procurement-scroll-hint" resizable />
+        <div {...sizing.scrollProps} className="table-scroll registry-overview-scroll" role="region" aria-label="Список закупок" aria-describedby="procurement-scroll-hint" tabIndex={0}>
+          <table {...sizing.tableProps} className="registry-overview-table procurement-overview-table">
+            {sizing.colgroup}
             <thead>
               <tr>
-                <th>Закупка</th>
-                <th>Заказчик</th>
-                {tableDetails && <th>Предмет</th>}
-                <th>НМЦ</th>
-                {tableDetails && <th>Площадка</th>}
-                <th>Подача</th>
-                <th>Статус</th>
-                {tableDetails && <th>Матрица</th>}
+                {procurementColumns.filter(c => columns.visible(c.key)).map(({key, label}) =>
+                  <th scope="col" key={key}>{label}{sizing.grip(key, label)}</th>)}
                 <th className="registry-row-actions" scope="col">Действия</th>
               </tr>
             </thead>
@@ -229,23 +242,23 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
                           <small>{record.updatedAt.slice(0, 10)}</small>
                         </button>
                     </td>
-                    <td><RegistryCellText text={item.customer} /></td>
-                    {tableDetails && <td className="wide-cell"><RegistryCellText text={item.subject} /></td>}
-                    <td><span className="registry-money">{nmcLabel(item.nmc, item.nmcNotRequired === true)}</span></td>
-                    {tableDetails && <td><RegistryCellText text={item.platform || "—"} /></td>}
-                    <td>
+                    {columns.visible("customer") && <td><RegistryCellText text={item.customer} /></td>}
+                    {columns.visible("subject") && <td className="wide-cell"><RegistryCellText text={item.subject} /></td>}
+                    {columns.visible("nmc") && <td><span className="registry-money">{nmcLabel(item.nmc, item.nmcNotRequired === true)}</span></td>}
+                    {columns.visible("platform") && <td><RegistryCellText text={item.platform || "—"} /></td>}
+                    {columns.visible("deadline") && <td>
                       <span
                         className={`status ${deadline.tone}`}
                       >
-                        {item.submissionDeadline || "—"}
+                        {item.submissionDeadline || "—"} {item.submissionTime} {item.timeZone}
                         {deadline.label ? ` · ${deadline.label}` : ""}
                       </span>
-                    </td>
-                    <td>{item.status}</td>
-                    {tableDetails && <td>
+                    </td>}
+                    {columns.visible("status") && <td>{item.status}</td>}
+                    {columns.visible("matrix") && <td>
                       {compliance.confirmed} из {compliance.total}
                     </td>}
-                    <td className="registry-row-actions">
+                    <td className="registry-row-actions"><div className="row-actions">
                       <button className="secondary small" type="button" aria-label={`Открыть закупку ${item.name}`} onClick={() => setEditing(record)}>Открыть</button>
                       {onCreateProposal && <button className="secondary small" type="button" aria-label={`Создать КП из закупки ${item.name}`} onClick={() => setProposalSource(record)}>КП</button>}
                       {!readOnly && (
@@ -258,7 +271,7 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
                           ×
                         </button>
                       )}
-                    </td>
+                    </div></td>
                   </tr>
                 );
               })}
@@ -272,12 +285,9 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
             <h2>
               {store.records.length
                 ? "Ничего не найдено"
-                : "Создайте первую закупку"}
+                : readOnly ? "В реестре пока нет закупок" : "Создайте первую закупку"}
             </h2>
-            <p>
-              Требования, расчёты, команда, документы и переторжка будут собраны
-              в одной карточке.
-            </p>
+            <p>{store.records.length ? emptyReason : "Требования, расчёты, команда, документы и переторжка будут собраны в одной карточке."}</p>
             {!store.records.length && !readOnly && (
               <button
                 className="primary"
@@ -295,13 +305,14 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
         <ProcurementEditor
           key={editing === "new" ? intelligenceSeed?.id || "new" : editing.id}
           record={editing === "new" ? undefined : editing}
+          incoming={inbound}
           initialValue={editing === "new" ? intelligenceSeed?.data : undefined}
           readOnly={readOnly}
-          onClose={() => { setEditing(null); setIntelligenceSeed(null); }}
+          onClose={() => { setInbound(undefined); setEditing(null); setIntelligenceSeed(null); }}
           onSave={async (item, id) => {
-            const saved = await store.save(item.name, item, id);
+            const saved = await store.save(item.name, item, id, editing === "new" ? undefined : editing.updatedAt);
             setIntelligenceSeed(null);
-            setEditing(saved);
+            setInbound(undefined);setEditing(saved);
             return saved.payload;
           }}
         />
@@ -324,12 +335,14 @@ export function ProcurementRegistry({ openRecordId, onRecordOpened, onCreateProp
 }
 
 export function ProcurementEditor({
+  incoming,
   record,
   initialValue,
   onSave,
   onClose,
   readOnly = false,
 }: {
+  incoming?: ProcurementData;
   record?: StoredRecord<ProcurementData>;
   initialValue?: ProcurementData;
   onSave: (item: ProcurementData, id?: string) => Promise<ProcurementData | void>;
@@ -340,15 +353,17 @@ export function ProcurementEditor({
   const contracts = useRecords<ContractData>("contract-experience");
   const staff = useRecords<StaffData>("staff");
   const [item, setItem] = useState<ProcurementData>(
-    record
+    incoming ? normalizeProcurement({...incoming}) : record
       ? normalizeProcurement(
           structuredClone(record.payload) as ProcurementData &
             Record<string, unknown>,
         )
       : initialValue ? normalizeProcurement(structuredClone(initialValue) as ProcurementData & Record<string, unknown>) : emptyProcurement(),
   );
-  const [savedSnapshot, setSavedSnapshot] = useState(() => initialValue && !record ? "" : JSON.stringify(item));
+  const [savedSnapshot, setSavedSnapshot] = useState(() => incoming || (initialValue && !record) ? "" : JSON.stringify(item));
   const dirty = JSON.stringify(item) !== savedSnapshot;
+  const [expanded, setExpanded] = useState(false);
+  const [selectionQuery,setSelectionQuery] = useState("");
   const [tab, setTab] = useState<ProcurementSection>("main");
   const activeStage = workflowStage(tab);
   const expertSection = stage2Section(tab);
@@ -488,6 +503,19 @@ export function ProcurementEditor({
       key,
       item[key].filter((entry) => entry.id !== id) as ProcurementData[K],
     );
+  const reference = async (team:boolean) => {
+    const title=team?"Состав команды":"Справка об опыте";
+    try {
+      const path=await chooseSavePath(title,team?"команда.html":"опыт.html",["html"]);
+      if(!path) return;
+      const links=team?item.team:item.experience;
+      const current=await listRecords(team?"staff":"contract-experience");
+      const allowed=freshLinks(links,current).filter(l=>team || ["discloseCustomer","discloseSubject","discloseAmount","discloseNumber"].every(k=>l.snapshot[k]===true));
+      if(!links.length || links.length!==allowed.length) throw new Error("Снимок устарел, не выбран или раскрытие не разрешено. Проверьте раздел «Опыт и команда».");
+      const body=team?teamListBody(item):experienceReferenceBody(item);
+      await writeTextFile(path,documentHtml(item,title,body));
+    } catch (reason) {setError(String(reason))}
+  };
   const exportSummary = async () => {
     await exportText(
       "Сводка закупки",
@@ -553,7 +581,7 @@ export function ProcurementEditor({
   return (<>
     <DrawerBackdrop onClose={requestClose}>
     <aside
-      className="detail-drawer procurement-drawer"
+      className={"detail-drawer procurement-drawer" + (expanded?" bid-expanded":"")}
       role="dialog"
       aria-modal="true"
     >
@@ -562,6 +590,7 @@ export function ProcurementEditor({
           <h2>{record ? item.name : "Новая закупка"}</h2>
           <p>{readOnly ? "Просмотр закупки" : "Подготовка заявки"} · ревизия {item.revision}{dirty ? " · есть несохранённые изменения" : ""}{record ? ` · последнее сохранение ${new Date(record.updatedAt).toLocaleString("ru-RU")}` : " · ещё не сохранена"}</p>
         </div>
+        <button type="button" className="secondary small" aria-pressed={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?"Свернуть":"Развернуть"}</button>
         <button className="icon-button" type="button" aria-label="Закрыть карточку закупки" title="Закрыть" onClick={requestClose}>
           ×
         </button>
@@ -580,6 +609,13 @@ export function ProcurementEditor({
         ))}
       </nav>
       <div className="drawer-body">
+        <DecisionSummary item={item} navigate={setTab}/>
+        {([...item.team,...item.experience,...item.calculations]).some(l=>{
+          const store=l.sourceModule==="staff"?staff:l.sourceModule==="calculator"?calculations:contracts;
+          if(store.loading)return false;
+          const row=store.records.find(r=>r.id===l.sourceId);
+          return !row || !!snapshotDifferences(l.snapshot,row.payload)?.length;
+        })&&<div className="notice warning">Реестр изменился или недоступен. Выводы по снимкам требуют проверки. <button type="button" className="secondary small" onClick={()=>setTab("links")}>Сверить опыт и команду</button><button type="button" className="secondary small" onClick={()=>setTab("calculations")}>Сверить расчёты</button></div>}
         {activeStage.sections.length > 1 && <label className="procurement-section-select">Раздел этапа «{activeStage.label}»<select value={tab} onChange={(event) => setTab(event.target.value as ProcurementSection)}>{activeStage.sections.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
         {readOnly && <p className="notice">Режим просмотра: карточка и выгрузка доступны, изменения запрещены.</p>}
         {error && <div className="notice error" role="alert">{error}</div>}
@@ -603,6 +639,13 @@ export function ProcurementEditor({
         {tab === "main" && (
           <>
             <h3>Карточка</h3>
+            <Correspondence item={item} change={setItem}/>
+            <div className="form-grid">
+              <Applicant item={item} change={p=>setItem(markSignificantChange(p))}/>
+              <label>Номер процедуры<input value={item.procedureId||""} onChange={e=>update("procedureId",e.target.value)}/></label>
+              <label>Лот<input value={item.lot||""} onChange={e=>update("lot",e.target.value)}/></label>
+              <label className="wide">Ссылка на процедуру<input value={item.sourceUrl||""} onChange={e=>update("sourceUrl",e.target.value)}/></label>
+            </div>
             <div className="form-grid">
               <label className={`wide${fieldErrors.name ? " procurement-field-invalid" : ""}`}>
                 Название *
@@ -703,6 +746,8 @@ export function ProcurementEditor({
                   }
                 />
               </label>
+              <label>Время подачи<input type="time" value={item.submissionTime??""} onChange={e=>update("submissionTime",e.target.value)}/></label>
+              <label>Часовой пояс<input placeholder="Уточните по извещению" value={item.timeZone??""} onChange={e=>update("timeZone",e.target.value)}/></label>
               <label>
                 Подача до
                 <input
@@ -887,12 +932,19 @@ export function ProcurementEditor({
         )}
         {(tab === "links" || tab === "calculations") && (
           <LinkSelection
+            query={selectionQuery} setQuery={setSelectionQuery}
             groups={tab === "calculations" ? ["calculations"] : ["experience", "team"]}
             item={item}
             calculations={calculations.records}
             contracts={contracts.records}
             staff={staff.records}
             addLink={addLink}
+            refresh={(key,old,current)=>{
+              if(readOnly||saving||item.status==="Подана"||item.status==="Победа"||item.status==="Проигрыш")return;
+              const replacement={...snapshot(old.sourceModule,current),id:old.id};
+              const requirements=item.requirements.map(r=>r.rule?.proofIds?.includes(old.id)?{...r,status:"Требует уточнения" as const}:r);
+              setItem(markSignificantChange({...item,previousSnapshots:[...(item.previousSnapshots||[]),old],requirements,[key]:item[key].map(l=>l.id===old.id?replacement:l)}));
+            }}
             remove={remove}
           />
         )}
@@ -1264,6 +1316,7 @@ export function ProcurementEditor({
             ))}
           </>
         )}
+        {(tab === "exports" || tab==="s2:application") && <BidPackage item={item} id={record?.id} stamp={record?.updatedAt} dirty={dirty} readOnly={readOnly||saving} onChange={setItem} navigate={setTab}/>}
         {tab === "exports" && (
           <>
             <h3>Документы заявки</h3>
@@ -1309,11 +1362,7 @@ export function ProcurementEditor({
                 className="secondary"
                 type="button"
                 onClick={() =>
-                  void exportHtmlDocument(
-                    "Справка об опыте",
-                    "справка-об-опыте",
-                    experienceReferenceBody(item),
-                  )
+                  void reference(false)
                 }
               >
                 Справка об опыте
@@ -1322,11 +1371,7 @@ export function ProcurementEditor({
                 className="secondary"
                 type="button"
                 onClick={() =>
-                  void exportHtmlDocument(
-                    "Состав команды",
-                    "состав-команды",
-                    teamListBody(item),
-                  )
+                  void reference(true)
                 }
               >
                 Состав команды
@@ -1392,6 +1437,7 @@ export function ProcurementEditor({
             item={item}
             procurementId={record?.id}
             onNavigate={setTab}
+            onSelect={q=>{setSelectionQuery(q);setTab("links")}}
             onChange={(next) => { if (!readOnlyRef.current && !saveInFlight.current) { setItem(next); setSavedMessage(""); } }}
           />
         </div>
@@ -1423,19 +1469,22 @@ export function ProcurementEditor({
 }
 
 function LinkSelection({
+  query,setQuery,
   groups,
   item,
   calculations,
   contracts,
   staff,
-  addLink,
+  addLink,refresh,
   remove,
 }: {
+  query:string;setQuery:(q:string)=>void;
   groups: Array<"calculations" | "experience" | "team">;
   item: ProcurementData;
   calculations: StoredRecord<CalculatorData>[];
   contracts: StoredRecord<ContractData>[];
   staff: StoredRecord<StaffData>[];
+  refresh:(key:"calculations"|"experience"|"team",old:SnapshotLink,current:StoredRecord<unknown>)=>void;
   addLink: (
     key: "calculations" | "experience" | "team",
     link: SnapshotLink,
@@ -1445,8 +1494,9 @@ function LinkSelection({
     id: string,
   ) => void;
 }) {
-  const experienceSuggestions = new Set(suggestedExperience(item, contracts));
-  const teamSuggestions = new Set(suggestedTeam(item, staff));
+  const context=query?{...item,subject:query,requirements:item.requirements.filter(row=>row.text===query)}:item;
+  const experienceSuggestions = new Set(suggestedExperience(context, contracts));
+  const teamSuggestions = new Set(suggestedTeam(context, staff));
   const group = (
     title: string,
     key: "calculations" | "experience" | "team",
@@ -1457,7 +1507,8 @@ function LinkSelection({
     const available = records
       .filter(
         (candidate) =>
-          !item[key].some((link) => link.sourceId === candidate.id),
+          !item[key].some((link) => link.sourceId === candidate.id) &&
+          (key==="calculations" || !query.trim() || suggestions.has(candidate.id) || matchTerms(query,candidate.title).kind==="exact"),
       )
       .sort(
         (left, right) =>
@@ -1487,7 +1538,7 @@ function LinkSelection({
                   Снимок {new Date(link.capturedAt).toLocaleString("ru-RU")}
                 </small>
                 <small>{differences == null ? "Исходная запись недоступна; сохранённый снимок остаётся в заявке." : differences.length ? `Реестр изменился: ${differences.length} полей. Снимок заявки не изменён.` : "Данные снимка совпадают с текущим реестром."}</small>
-                {differences && differences.length > 0 && <details className="procurement-snapshot-comparison"><summary>Сравнить со сведениями реестра</summary><p className="help-text">Реестр сохранён {current ? new Date(current.updatedAt).toLocaleString("ru-RU") : "—"}. Сравнение ничего не заменяет. Для новой версии снимка явно удалите его из карточки и добавьте заново, затем сохраните закупку.</p>{differences.map((difference) => <section key={difference.key}><strong>{snapshotFieldLabels[difference.key] || difference.key}</strong><p className="help-text">В снимке заявки</p><pre>{snapshotValue(difference.snapshot)}</pre><p className="help-text">Сейчас в реестре</p><pre>{snapshotValue(difference.current)}</pre></section>)}</details>}
+                {differences && differences.length > 0 && <details className="procurement-snapshot-comparison"><summary>Сравнить со сведениями реестра</summary><p className="help-text">Реестр сохранён {current ? new Date(current.updatedAt).toLocaleString("ru-RU") : "—"}. Сравнение ничего не заменяет. Обновление сохраняет предыдущий снимок в истории и требует повторной проверки оснований.</p>{differences.map((difference) => <section key={difference.key}><strong>{snapshotFieldLabels[difference.key] || difference.key}</strong><p className="help-text">В снимке заявки</p><pre>{snapshotValue(difference.snapshot)}</pre><p className="help-text">Сейчас в реестре</p><pre>{snapshotValue(difference.current)}</pre></section>)}{current&&!["Подана","Победа","Проигрыш"].includes(item.status)&&<button type="button" className="secondary small" onClick={()=>refresh(key,link,current)}>Обновить после сравнения</button>}</details>}
               </span>
               <button
                 className="link-button danger"
@@ -1531,6 +1582,7 @@ function LinkSelection({
   };
   return (
     <>
+      {groups.includes("experience") && <label>Условие подбора<input value={query} onChange={e=>setQuery(e.target.value)}/></label>}
       {groups.includes("calculations") && group(
         "Расчёты",
         "calculations",

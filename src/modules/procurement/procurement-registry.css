@@ -1,0 +1,37 @@
+/* Procurement rows have no selector. Anchor the first and last tracks directly. */
+.procurement-registry .procurement-active-filters {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  padding:0 12px 6px;
+}
+.procurement-active-filters > .small {max-width:100%; overflow-wrap:anywhere; white-space:normal;}
+.procurement-registry .registry-display-options {font-size:12px;}
+.procurement-registry .registry-display-options details[open] {flex-basis:100%;}
+.procurement-registry .registry-display-options .column-options {max-height:18vh;overflow:auto;}
+.procurement-registry .procurement-overview-table[data-pin-identifier] {table-layout:fixed;}
+.procurement-registry .procurement-overview-table[data-pin-identifier] > :is(thead,tbody) > tr > :is(td,th) {
+  min-width:0;
+  width:auto;
+  max-width:none;
+  padding:6px 8px;
+  overflow-wrap:anywhere;
+}
+.procurement-registry .procurement-overview-table[data-pin-identifier] > thead > tr > th:has(.registry-column-grip) {
+  padding-inline-end:16px;
+  position:sticky;
+  top:0;
+}
+.procurement-registry .procurement-overview-table[data-pin-identifier="false"] > :is(thead,tbody) > tr > :first-child {left:auto;}
+.procurement-registry .procurement-overview-table[data-pin-actions="false"] > :is(thead,tbody) > tr > .registry-row-actions {right:auto;}
+.procurement-registry .procurement-overview-table[data-pin-actions="true"] > :is(thead,tbody) > tr > .registry-row-actions {right:0;}
+.procurement-registry .procurement-overview-table .row-actions {display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;}
+.procurement-registry .procurement-overview-table .row-actions .small {min-height:28px; padding:4px 6px; white-space:nowrap;}
+.procurement-registry .procurement-overview-table :is(.status,.link-button,.registry-identifier-text,.registry-money,.registry-cell-text,.registry-cell-disclosure) {
+  min-width:0;
+  max-width:100%;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.procurement-registry .registry-column-grip:focus-visible {outline:2px solid var(--primary); outline-offset:-2px;}

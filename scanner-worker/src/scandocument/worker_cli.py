@@ -531,6 +531,8 @@ def main() -> int:
         if args.command == "extract":
             validate_protocol(config)
             cache = {"known_sha256": config["knownSha256"]} if config.get("knownSha256") else {}
+            if config.get("searchOcr") is True:
+                cache["search_ocr"] = True
             emit(extract_document(Path(config["inputPath"]), include_hidden_sheets=config.get("includeHiddenSheets", False),
                                   selected_sheets=config.get("selectedSheets"), **cache))
             return 0

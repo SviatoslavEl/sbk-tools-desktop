@@ -14,3 +14,14 @@ button.search-result:hover, button.search-result:focus-visible { border-color: #
   .global-search-results .search-result-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .global-search-results .search-result-row small { max-width: 100%; }
 }
+.global-search { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; }
+.global-search-results { max-height: min(45vh, 550px); overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.global-search-results .search-result-row h3, .search-source { grid-column: 1 / -1; margin: 0; }
+.global-search-results .search-result-row h3 { font-size: 14px; padding-block-start: 4px; }
+.global-search-results .search-result-row > .search-result:last-child,
+.global-search-results .search-result-row > .search-result:has(+ .search-source:last-child) { grid-column: 1 / -1; }
+.search-source summary { cursor: pointer; color: var(--text); font-size: 13px; }
+.search-source p { padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 25vh; overflow: auto; }
+.search-index-help, .search-index-progress { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: 13px; }
+.search-index-help > small { flex: 1 1 300px; font-size: 12px; }
+.search-index-progress { width: 100%; }

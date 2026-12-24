@@ -4,7 +4,17 @@ export const actsStatuses = ["Не указано", "Не требуются", "
 
 export interface ContractDocument {
   id: string;
-  type: "Договор" | "Акт" | "Отзыв" | "Сертификат" | "Иное";
+  type: "Договор" | "Акт" | "Отзыв" | "Сертификат" | "Иное" | "УПД" | "ТЗ" | "Спецификация" | "Допсоглашение" | "Приложение" | "Платёж";
+  verifiedAt?: string;
+  checkedHash?: string;
+  signedBy?: "customer" | "performer" | "both";
+  signature?: "scan" | "edo" | "verified";
+  actDate?: string;
+  assignmentId?: string;
+  milestoneId?: string;
+  source?: string;
+  coveredAmount?: number;
+  releaseApproved?: boolean;
   name: string;
   relativePath?: string;
   fileName?: string;
@@ -15,6 +25,22 @@ export interface ContractDocument {
 }
 
 export interface ContractData {
+  frameId?: string;
+  assignmentId?: string;
+  projectId?: string;
+  milestoneId?: string;
+  frameLimit?: number;
+  adjustedAmount?: number;
+  eligibleAmount?: number;
+  currency?: string;
+  taxBase?: "gross"|"net";
+  fxDate?: string;
+  fxSource?: string;
+  fxRate?: number;
+  discloseFiles?: boolean;
+  useInBids?: string;
+  checkedAmount?: boolean;
+  requiredDocuments?: string[];
   performingLegalEntityId: string;
   performingLegalEntity: string;
   number: string;

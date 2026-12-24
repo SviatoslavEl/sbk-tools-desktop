@@ -10,7 +10,7 @@ export function staffDocumentOptions(records: Array<Pick<StoredRecord<StaffData>
     person: record.payload.fullName,
     document,
     key: staffDocumentSelectionKey(record.id, document),
-    selectable: Boolean(document.relativePath?.trim()),
+    selectable: record.payload.disclosureAllowed === true && !document.disclosureBlocked && Boolean(document.relativePath?.trim()),
   })));
 }
 

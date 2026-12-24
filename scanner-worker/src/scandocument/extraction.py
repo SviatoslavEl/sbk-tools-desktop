@@ -132,7 +132,24 @@ def _pdf_metadata_value(document, key: str) -> str:
     return document.get_metadata_value(key).strip() if 2 <= size <= 512 else ""
 
 
-def _pdf(path: Path) -> tuple[str, list[dict], list[str], dict]:
+def _search_text(document, index: int, workspace: Path) -> str:
+    """One bounded local OCR pass. Never replace existing text or certify OCR accuracy."""
+    from scandocument.ocr import recognize_words
+    from scandocument.pdf_engine import render_page
+    page = document[index]
+    try:
+        width, height = page.get_size()
+        if not (0 < width <= 14_400 and 0 < height <= 14_400):
+            return ""
+        dpi = min(240, int(3500 * 72 / max(width, height)))
+    finally:
+        page.close()
+    with render_page(document, index, dpi)[0] as image:
+        words = recognize_words(image, "rus+eng", workspace)
+    return " ".join(word.text for word in words).strip()
+
+
+def _pdf(path: Path, search_workspace: Path | None = None) -> tuple[str, list[dict], list[str], dict]:
     document = pdfium.PdfDocument(path)
     fragments = _Fragments()
     no_text: list[int] = []
@@ -140,11 +157,14 @@ def _pdf(path: Path) -> tuple[str, list[dict], list[str], dict]:
     scanner_producer = False
     scanner_ocr_attempted = False
     grid_limited = False
+    ocr_pages: list[int] = []
     grid_rows = 0
     grid_characters = 0
     grid_ocr = False
     grid_deadline = time.monotonic() + MAX_PDF_GRID_SECONDS
     try:
+        if search_workspace is not None:
+            document.init_forms()
         page_count = len(document)
         if page_count > MAX_PAGES:
             raise ValueError("PDF содержит слишком много страниц.")
@@ -175,18 +195,32 @@ def _pdf(path: Path) -> tuple[str, list[dict], list[str], dict]:
             finally:
                 text_page.close()
                 page.close()
+            recognized = False
+            if not text and search_workspace is not None and len(no_text) + len(ocr_pages) < 20:
+                try:
+                    text = _search_text(document, index, search_workspace)
+                except Exception:
+                    # Report failed pages below. Never leak a local path in search warnings.
+                    text = ""
+                if text:
+                    ocr_pages.append(index + 1)
+                    recognized = True
             if not text:
                 no_text.append(index + 1)
             if has_images:
                 image_pages.append(index + 1)
-            fragments.append({"id": f"page-{index + 1}", "locator": f"Страница {index + 1}",
+            fragments.append({"id": f"page-{index + 1}", "locator": f"Страница {index + 1}" + (" · OCR" if recognized else ""),
                               "page": index + 1, "text": text, "hasImages": has_images,
-                              "textCoverage": "partial" if not text or has_images else "text-layer"})
+                              "textCoverage": "partial" if not text or has_images or recognized else "text-layer"})
             for fragment in extra_rows:
                 fragments.append(fragment)
     finally:
         document.close()
     warnings: list[str] = []
+    if ocr_pages:
+        warnings.append("Локальное OCR, требуется сверка по оригиналу. Страницы: " + ", ".join(map(str, ocr_pages)) + ".")
+    if search_workspace is not None and len(no_text) + len(ocr_pages) > 20:
+        warnings.append("Распознавание ограничено первыми 20 страницами без текста.")
     if grid_limited:
         warnings.append("Достигнут безопасный предел проверки геометрии таблиц PDF. Текст страниц сохранён без сокращений; непроверенные связи ячеек нужно проверить по документу или разделить файл.")
     if grid_ocr:
@@ -209,7 +243,10 @@ def _pdf(path: Path) -> tuple[str, list[dict], list[str], dict]:
             "Найден текстовый слой; полнота текста внутри изображений и растровых шапок не подтверждена. Проверьте извлечённый текст по страницам и при пропусках выполните OCR для нужных страниц."
             if len(no_text) < page_count else
             "Текст внутри изображений и растровых шапок сейчас недоступен для извлечения; полнота документа не подтверждена."))
-    return "application/pdf", fragments, warnings, _coverage(not no_text and not image_pages, no_text=no_text, images=image_pages)
+    coverage = _coverage(not no_text and not image_pages and not ocr_pages, no_text=no_text, images=image_pages)
+    if ocr_pages:
+        coverage["pagesRecognized"] = ocr_pages
+    return "application/pdf", fragments, warnings, coverage
 
 
 def _word_text(element, references: dict[str, list[str]]) -> str:
@@ -549,7 +586,7 @@ def _legacy_word(snapshot: Path, workspace: Path):
 
 
 def extract_document(path: Path, *, include_hidden_sheets: bool = False, selected_sheets: list[str] | None = None,
-                     known_sha256: str | None = None) -> dict:
+                     known_sha256: str | None = None, search_ocr: bool = False) -> dict:
     if not isinstance(include_hidden_sheets, bool) or (selected_sheets is not None and (
             not isinstance(selected_sheets, list) or len(selected_sheets) > MAX_SHEETS
             or any(not isinstance(identifier, str) or not identifier or len(identifier) > 128 for identifier in selected_sheets)
@@ -562,10 +599,12 @@ def extract_document(path: Path, *, include_hidden_sheets: bool = False, selecte
         size, magic, digest = _snapshot_source(path, snapshot)
         sheets: list[dict] = []
         legacy = magic == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" and path.suffix.lower() == ".doc"
+        raster = ("png" if magic == b"\x89PNG\r\n\x1a\n" else "jpeg" if magic.startswith(b"\xff\xd8\xff") else None)
         # A cache hit is valid only for the default extraction of an identical
         # snapshot. No text is persisted by the worker.
         if known_sha256 == digest and not include_hidden_sheets and selected_sheets is None:
-            normalized = ("application/pdf" if magic.startswith(b"%PDF-") else
+            normalized = ("image/" + raster if raster and search_ocr else
+                          "application/pdf" if magic.startswith(b"%PDF-") else
                           "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if legacy or path.suffix.lower() == ".docx" else
                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if path.suffix.lower() == ".xlsx" else None)
             if normalized:
@@ -574,7 +613,17 @@ def extract_document(path: Path, *, include_hidden_sheets: bool = False, selecte
         if legacy:
             mime_type, fragments, warnings, coverage = _legacy_word(snapshot, workspace)
         elif magic.startswith(b"%PDF-"):
-            mime_type, fragments, warnings, coverage = _pdf(snapshot)
+            mime_type, fragments, warnings, coverage = _pdf(snapshot, workspace if search_ocr else None)
+        elif raster and search_ocr:
+            from scandocument.image_engine import open_raster_document
+            with open_raster_document(snapshot, raster) as document:
+                text = _search_text(document, 0, workspace)
+            mime_type = "image/" + raster
+            fragments = [{"id": "page-1", "locator": "Страница 1 · OCR", "page": 1, "text": text,
+                          "hasImages": True, "textCoverage": "partial"}]
+            warnings = ["Локальное OCR, требуется сверка по оригиналу." if text else "Текст на изображении не распознан."]
+            coverage = _coverage(False, no_text=[] if text else [1], images=[1])
+            coverage["pagesRecognized"] = [1] if text else []
         elif magic.startswith(b"PK\x03\x04") and path.suffix.lower() == ".docx":
             mime_type, fragments, warnings, coverage = _docx(snapshot)
         elif magic.startswith(b"PK\x03\x04") and path.suffix.lower() == ".xlsx":

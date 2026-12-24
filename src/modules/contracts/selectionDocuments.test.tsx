@@ -14,11 +14,11 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("../../hooks/useRecords", () => ({ useRecords: () => ({ records: hooks.records, loading: false, error: "", reload: vi.fn() }) }));
 vi.mock("./CompanyDirectory", () => ({ CompanyNameField: () => null, useCompanyDirectory: () => ({ companies: [], editor: true, loading: false, error: "", migrationRevision: 0 }) }));
-vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), createRegistryArchive: hooks.archive }));
+vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), createRegistryArchive: hooks.archive, readContractWorkspace:async()=>({records:hooks.records}) }));
 vi.mock("../../lib/files", async (original) => ({ ...await original<typeof import("../../lib/files")>(), chooseSavePath: hooks.savePath }));
 
-const document = (id: string, type: ContractDocument["type"] = "Договор", path?: string): ContractDocument => ({ ...emptyContractDocument(), id, type, name: `Название ${id}`, relativePath: path, fileName: path ? `${id}.pdf` : undefined });
-const record = (id: string, documents: ContractDocument[]): StoredRecord<ContractData> => ({ id, title: id, createdAt: "2026-09-18", updatedAt: "2026-09-18", archived: false, payload: { ...emptyContract(), number: id, customer: `Заказчик ${id}`, stage: "Выполнен", disclosureAllowed: true, documents } });
+const document = (id: string, type: ContractDocument["type"] = "Договор", path?: string): ContractDocument => ({ ...emptyContractDocument(), id, type, name: `Название ${id}`,sha256:"b".repeat(64),checkedHash:"b".repeat(64),releaseApproved:true,verifiedAt:"2026-03-22", relativePath: path, fileName: path ? `${id}.pdf` : undefined });
+const record = (id: string, documents: ContractDocument[]): StoredRecord<ContractData> => ({ id, title: id, createdAt: "2026-09-18", updatedAt: "2026-09-18", archived: false, payload: { ...emptyContract(), number: id, customer: `Заказчик ${id}`, stage: "Выполнен", disclosureAllowed: true, discloseCustomer:true,discloseNumber:true,discloseAmount:true,discloseSubject:true,discloseFiles:true, documents } });
 const fixture = () => [record("A", [document("contract", "Договор", "attachments/contract-experience/A/contract.pdf"), document("act", "Акт", "attachments/contract-experience/A/act.pdf"), document("review", "Отзыв"), document("cert", "Сертификат", "attachments/contract-experience/A/cert.pdf")]), record("B", [document("other", "Иное", "attachments/contract-experience/B/other.pdf")])];
 
 type Props = { children?: ReactNode; onClick?: () => void; onChange?: (event: { target: { checked: boolean; value: string } }) => void; "aria-label"?: string; disabled?: boolean; checked?: boolean; groups?: ContractSelectionDocumentGroup[]; selected?: ReadonlySet<string>; value?: unknown };
@@ -109,10 +109,10 @@ describe("contract selection ZIP uses explicit allowlist at the real export boun
     choose(); button("ZIP").onClick!();
     await vi.waitFor(() => expect(hooks.archive).toHaveBeenCalledExactlyOnceWith("contract-experience", "/tmp/chosen.zip", ["A"], ["attachments/contract-experience/A/act.pdf"]));
   });
-  it("retains the disclosure warning and cancellation prevents archive creation", () => {
+  it("blocks a prohibited archive without an override prompt", () => {
     hooks.records[0].payload.disclosureAllowed = false; hooks.confirm.mockReturnValue(false);
     choose(); button("ZIP").onClick!();
-    expect(hooks.confirm).toHaveBeenCalledWith(expect.stringContaining("без разрешения на раскрытие"));
+    expect(hooks.confirm).not.toHaveBeenCalled();
     expect(hooks.savePath).not.toHaveBeenCalled(); expect(hooks.archive).not.toHaveBeenCalled();
   });
   it("does not export selections that have disappeared from the current match set", () => {

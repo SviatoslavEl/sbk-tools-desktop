@@ -1,3 +1,4 @@
+import { calendarDate, documentIsValid, isProfessionalCertificate } from "./selection";
 import { primaryAssignment, type StaffData, type StaffDocument } from "./types";
 
 export type ExpiryCategory = "expired" | "expiring" | "valid" | "unlimited" | "missing";
@@ -5,8 +6,8 @@ export type ExpiryCategory = "expired" | "expiring" | "valid" | "unlimited" | "m
 const dayStart = (value = new Date()) => new Date(value.getFullYear(), value.getMonth(), value.getDate());
 
 export function documentExpiry(document: StaffDocument, warningDays: number, now = new Date()): ExpiryCategory {
-  if (document.unlimited) return "unlimited";
-  if (!document.expiresDate) return "missing";
+  if (document.unlimited) return document.expiresDate ? "missing" : "unlimited";
+  if (!calendarDate(document.expiresDate)) return "missing";
   const today = dayStart(now);
   const expires = new Date(`${document.expiresDate}T23:59:59`);
   if (expires < today) return "expired";
@@ -23,6 +24,7 @@ export function urgentDocument(documents: StaffDocument[], warningDays: number, 
 export function staffRequirements(item: StaffData, warningDays = 60, now = new Date()) {
   const assignment = primaryAssignment(item);
   const requiredCategories: StaffDocument["category"][] = assignment.engagementType === "Штат" ? ["education", "contract"] : ["education", "contract", "certificate"];
+  const today = now.toLocaleDateString("sv-SE");
   const checks = [
     { label: "ФИО", met: Boolean(item.fullName.trim()) },
     { label: "Должность или роль", met: Boolean(assignment.position.trim()) },
@@ -31,7 +33,9 @@ export function staffRequirements(item: StaffData, warningDays = 60, now = new D
     { label: "Основание сотрудничества", met: Boolean(assignment.engagementType && assignment.engagementType !== "Не указано" && (assignment.engagementType !== "Иное" || assignment.engagementOther.trim())) },
     { label: "Дата начала", met: Boolean(assignment.startDate) },
     { label: "Квалификация", met: Boolean(item.qualification.trim()) },
-    ...requiredCategories.map((category) => ({ label: { education: "Диплом", contract: "Документ-основание", certificate: "Действующий сертификат", permit: "Допуск", other: "Документ" }[category], met: item.documents.some((document) => document.category === category && Boolean(document.name || document.type) && !["expired", "missing"].includes(documentExpiry(document, warningDays, now))) })),
+    ...requiredCategories.map((category) => ({ label: { education: "Диплом", contract: "Документ-основание", certificate: "Действующий сертификат", permit: "Допуск", other: "Документ" }[category], met: item.documents.some((document) => document.category === category && Boolean(document.name || document.type) &&
+      (category === "certificate" ? isProfessionalCertificate(document) && documentIsValid(document, today)
+        : !["expired", "missing"].includes(documentExpiry(document, warningDays, now)))) })),
   ];
   const met = checks.filter((check) => check.met).length;
   const missing = checks.filter((check) => !check.met).map((check) => check.label);

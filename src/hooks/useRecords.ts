@@ -36,7 +36,7 @@ export function useUiListSnapshot<T, D = unknown>(module: ModuleId) {
 
 export function useRecords<T>(module: ModuleId) {
   const snapshot = useUiListSnapshot<T>(module);
-  const save = useCallback(async (title: string, payload: T, id?: string) => saveRecord(module, title, payload, id), [module]);
+  const save = useCallback(async (title: string, payload: T, id?: string, expectedUpdatedAt?:string) => saveRecord(module, title, payload, id, expectedUpdatedAt), [module]);
   const archive = useCallback(async (id: string) => { await archiveRecord(module, id, true); }, [module]);
   const archiveMany = useCallback(async (ids: string[]) => { await archiveRecords(module, ids, true); }, [module]);
   return { records: snapshot.data?.records || emptyRecords, loading: snapshot.loading, refreshing: snapshot.refreshing, stale: snapshot.stale,

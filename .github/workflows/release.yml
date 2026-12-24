@@ -597,19 +597,22 @@ jobs:
           $env:SCANDOCUMENT_RESOURCE_ROOT = $runtime
           $env:HTTP_PROXY = 'http://127.0.0.1:9'
           $env:HTTPS_PROXY = 'http://127.0.0.1:9'
-          python scripts/smoke_preview_preparation.py --worker $worker.FullName --runtime $runtime --output-dir scanner-worker/tests/output/preview-preparation-installed
+          python scripts/check_document_engine.py --worker $worker.FullName --runtime $runtime
+          if ($LASTEXITCODE -ne 0) { throw 'Installed document engine extraction mismatch' }
+          $engine = Get-Item -LiteralPath (Join-Path $runtime 'resources/engine/sbk-document-engine.exe') -ErrorAction Stop
+          python scripts/smoke_preview_preparation.py --worker $engine.FullName --runtime $runtime --output-dir scanner-worker/tests/output/preview-preparation-installed
           if ($LASTEXITCODE -ne 0) { throw 'Installed page preparation or changed-source guard failed offline' }
-          & $worker.FullName preview --config scanner-worker/tests/fixtures/preview.json | Out-Host
+          & $engine.FullName preview --config scanner-worker/tests/fixtures/preview.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed PDF processing failed offline' }
-          & $worker.FullName process --config scanner-worker/tests/fixtures/process-docx.json | Out-Host
+          & $engine.FullName process --config scanner-worker/tests/fixtures/process-docx.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed DOCX/LibreOffice processing failed offline' }
-          & $worker.FullName process --config scanner-worker/tests/fixtures/process-ocr.json | Out-Host
+          & $engine.FullName process --config scanner-worker/tests/fixtures/process-ocr.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed OCR processing failed offline' }
-          & $worker.FullName process --config scanner-worker/tests/fixtures/process-facsimile.json | Out-Host
+          & $engine.FullName process --config scanner-worker/tests/fixtures/process-facsimile.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed facsimile processing failed offline' }
-          python scripts/smoke_proposals.py --worker $worker.FullName --runtime $runtime --output-dir scanner-worker/tests/output/proposals-installed
+          python scripts/smoke_proposals.py --worker $engine.FullName --runtime $runtime --output-dir scanner-worker/tests/output/proposals-installed
           if ($LASTEXITCODE -ne 0) { throw 'Installed proposal DOCX/PDF/preview/ZIP or privacy check failed offline' }
-          python scripts/smoke_intelligence_extraction.py --worker $worker.FullName --runtime $runtime --report scanner-worker/tests/output/intelligence-extraction-installed/report.json
+          python scripts/smoke_intelligence_extraction.py --worker $engine.FullName --runtime $runtime --report scanner-worker/tests/output/intelligence-extraction-installed/report.json
           if ($LASTEXITCODE -ne 0) { throw 'Installed intelligence extraction metadata or corruption guard failed offline' }
           python scripts/verify_runtime_manifest.py --root $runtime --worker $worker.FullName
           if ($LASTEXITCODE -ne 0) { throw 'Installed runtime changed during scanner preparation smoke' }
