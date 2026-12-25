@@ -1,0 +1,142 @@
+/* Procurement rows have no selector. Anchor the first and last tracks directly. */
+.procurement-registry .procurement-active-filters {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  padding:0 12px 6px;
+}
+.procurement-active-filters > .small {max-width:100%; overflow-wrap:anywhere; white-space:normal;}
+.procurement-registry .registry-display-options {font-size:12px;}
+.procurement-registry .registry-display-options details[open] {flex-basis:100%;}
+.procurement-registry .registry-display-options .column-options {max-height:18vh;overflow:auto;}
+.procurement-registry .procurement-overview-table[data-pin-identifier] {table-layout:fixed;}
+.procurement-registry .procurement-overview-table[data-pin-identifier] > :is(thead,tbody) > tr > :is(td,th) {
+  min-width:0;
+  width:auto;
+  max-width:none;
+  padding:6px 8px;
+  overflow-wrap:anywhere;
+}
+.procurement-registry .procurement-overview-table[data-pin-identifier] > thead > tr > th:has(.registry-column-grip) {
+  padding-inline-end:16px;
+  position:sticky;
+  top:0;
+}
+.procurement-registry .procurement-overview-table[data-pin-identifier="false"] > :is(thead,tbody) > tr > :first-child {left:auto;}
+.procurement-registry .procurement-overview-table[data-pin-actions="false"] > :is(thead,tbody) > tr > .registry-row-actions {right:auto;}
+.procurement-registry .procurement-overview-table[data-pin-actions="true"] > :is(thead,tbody) > tr > .registry-row-actions {right:0;}
+.procurement-registry .procurement-overview-table .row-actions {display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;}
+.procurement-registry .procurement-overview-table .row-actions .small {min-height:28px; padding:4px 6px; white-space:nowrap;}
+.procurement-registry .procurement-overview-table :is(.status,.link-button,.registry-identifier-text,.registry-money,.registry-cell-text,.registry-cell-disclosure) {
+  min-width:0;
+  max-width:100%;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.procurement-registry .registry-column-grip:focus-visible {outline:2px solid var(--primary); outline-offset:-2px;}
+
+/* The list may share its space with the assistant. Respond to the actual pane. */
+.registry-module.procurement-list { container: bids / inline-size; gap:8px; }
+.bid-stats {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px 0;
+  background:var(--surface);
+  color:var(--text-secondary);
+  padding:7px 0;
+  border:1px solid var(--line);
+  border-radius:10px;
+  font-size:12px;
+}
+.bid-stats > span {
+  flex:auto;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  padding-inline:9px;
+  font-variant-numeric:tabular-nums;
+}
+.bid-stats > span + span { border-left:1px solid var(--line); }
+.bid-stats strong { color:var(--text); font-size:15px; }
+.procurement-list > .registry-toolbar {
+  padding:0;
+  gap:7px;
+  background:transparent;
+  border:0;
+  align-items:center;
+}
+.procurement-list .registry-toolbar > .search-box { flex:1 1 152px; min-width:0; }
+.procurement-list .registry-toolbar > label:not(.search-box) { flex:0 1 134px; min-width:110px; }
+.procurement-list .registry-toolbar .toolbar-actions { width:auto; gap:7px; }
+.procurement-list .registry-toolbar :is(input, select, button) { margin:0; min-height:33px; padding:6px 9px; }
+.procurement-list .procurement-registry .registry-display-options { padding:5px 10px; gap:5px 8px; }
+.procurement-list .registry-display-options .small { min-height:28px; padding:4px 8px; }
+.procurement-list .registry-display-options summary { padding:4px 0; color:var(--text-secondary); }
+.procurement-list .procurement-registry .procurement-overview-table .row-actions { gap:6px; justify-content:center; }
+.procurement-list .procurement-overview-table .row-actions .icon-button { min-height:28px; width:28px; height:28px; }
+.procurement-list .procurement-overview-table .registry-row-actions { text-align:center; }
+.procurement-list .procurement-overview-table .registry-identifier-text { line-height:1.35; }
+.procurement-list .procurement-overview-table .status + small { display:block; margin-top:2px; }
+.procurement-list .procurement-overview-table[data-pin-identifier] tbody tr td { padding:5px 7px; }
+.procurement-list .procurement-registry .procurement-overview-table td .status {
+  padding:2px 4px; white-space:normal; overflow-wrap:anywhere; display:inline-block;
+}
+.procurement-list .procurement-registry .procurement-overview-table td .registry-money { overflow-wrap:anywhere; white-space:normal; }
+.procurement-list > .procurement-registry:has(.empty-state) .table-scroll { flex:none; }
+.procurement-list .procurement-registry:has(.empty-state) .empty-state { min-height:min-content; padding:14px; }
+@container bids (max-width:650px) {
+  .bid-stats > span { flex-direction:column; gap:0; font-size:11px; }
+  .procurement-list .registry-toolbar .toolbar-actions { flex:1 1 100%; }
+  .procurement-list .registry-toolbar .toolbar-actions button { flex:auto; }
+}
+@container bids (max-width:445px) {
+  .bid-stats { justify-content:space-evenly; gap:2px 10px; padding:4px 7px; }
+  .bid-stats > span { flex:none; flex-direction:row; gap:4px; padding:0; }
+  .bid-stats > span + span { border-left:none; }
+  .bid-stats strong { font-size:13px; }
+  .procurement-list .registry-toolbar .toolbar-actions button { flex:1 1 0; }
+}
+
+.registry-content > [data-workspace-access]:has(> .procurement-list),
+.registry-module.procurement-list { height:100%; }
+.procurement-list > .procurement-registry > .registry-overview-scroll { max-height:none; min-height:125px; }
+.procurement-list > .procurement-registry { min-height:170px; overflow:auto; }
+.procurement-list .bid-stack-label, .procurement-list .bid-table-switch { display:none; }
+/* A compact row keeps the deadline and status on screen. Switch to the table
+   for manual widths. Custom and detailed column sets always use the table. */
+@container bids (max-width:735px) {
+  .procurement-list .bid-table-switch { display:block; }
+  .procurement-list .procurement-overview-table[data-stack=true] {
+    display:block; width:100% !important; min-width:0;
+  }
+  .procurement-overview-table[data-stack=true] > :is(colgroup,thead) { display:none; }
+  .procurement-overview-table[data-stack=true] tbody { display:block; }
+  .procurement-overview-table[data-stack=true] tbody tr {
+    display:grid;
+    grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(160px,.9fr);
+    gap:4px 12px;
+    align-items:center;
+    padding:9px 10px;
+    border-block-start:1px solid var(--line);
+  }
+  .procurement-list .procurement-registry .procurement-overview-table[data-stack=true] > tbody > tr > td {
+    position:static; display:block; min-width:0; max-width:none;
+    padding:0; border:0; box-shadow:none; line-height:1.35;
+  }
+  .procurement-overview-table[data-stack=true] .sticky-cell { grid-column:1/3; grid-row:1; }
+  .procurement-overview-table[data-stack=true] .sticky-cell small { display:none; }
+  .procurement-overview-table[data-stack=true] .bid-col-customer { grid-column:1/3; grid-row:2; color:var(--text-secondary); }
+  .procurement-overview-table[data-stack=true] .registry-row-actions { grid-column:3; grid-row:1/3; }
+  .procurement-overview-table[data-stack=true] .bid-col-status { text-align:center; font-weight:600; }
+  .procurement-overview-table[data-stack=true] .bid-stack-label { display:inline; color:var(--text-muted); font-size:11px; margin-right:4px; }
+  .procurement-overview-table[data-stack=true] .registry-cell-text { max-width:none; }
+}
+@container bids (max-width:470px) {
+  .procurement-overview-table[data-stack=true] tbody tr { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:5px; }
+  .procurement-overview-table[data-stack=true] .registry-row-actions { grid-column:1/3; grid-row:5; }
+  .procurement-overview-table[data-stack=true] .bid-col-status { grid-column:1/3; text-align:left; }
+  .procurement-list .procurement-registry .procurement-overview-table[data-stack=true] .row-actions { justify-content:flex-start; }
+}

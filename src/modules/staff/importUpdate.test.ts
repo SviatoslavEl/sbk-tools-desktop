@@ -29,9 +29,12 @@ describe("staff CSV updates are additive and preserve document identity", () => 
   it("only an explicit certificate validity changes validity and never manual comments", () => {
     const previous = fixture();
     const result = update(previous, ["ФИО", "Сертификаты", "Сроки сертификатов"], ["Иванов Иван", "ISO 27001", "до 2035"]);
-    expect(result.documents[0]).toEqual({ ...previous.documents[0], expiresDate: "2035-12-31", unlimited: false });
+    expect(result.documents[0]).toEqual(previous.documents[0]);
+    expect(result.documents[3]).toMatchObject({renewalOf:"original", expiresDate:"2035-12-31", unlimited:false,disclosureBlocked:true});
+    expect(result.documents[3].relativePath).toBeUndefined();
     const unlimited = update(result, ["ФИО", "Сертификаты", "Сроки сертификатов"], ["Иванов Иван", "ISO 27001", "бессрочно"]);
-    expect(unlimited.documents[0]).toEqual({ ...previous.documents[0], expiresDate: "", unlimited: true });
+    expect(unlimited.documents[0]).toEqual(previous.documents[0]);
+    expect(unlimited.documents[4]).toMatchObject({ renewalOf:result.documents[3].id, expiresDate:"", unlimited:true,disclosureBlocked:true });
   });
   it("blank mapped cells do not reset booleans, numbers, assignments or documents", () => {
     const previous = fixture();

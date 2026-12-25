@@ -31,13 +31,13 @@ const companyFields: readonly TemplateField[] = [
 export const STARTER_FORMS: readonly StarterFormDefinition[] = [
   { id: 'starter-company-sbk', company: 'Сайбер Бизнес Консалтинг', title: 'ООО «Сайбер Бизнес Консалтинг»', style: 'standard', fields: companyFields },
   { id: 'starter-company-fbk', company: 'ФБК Консалтинг', title: 'ООО «ФБК Консалтинг»', style: 'standard', fields: companyFields },
-  { id: 'starter-company-teslatel', company: 'Теслател', title: 'ООО «Теслател»', style: 'compact', fields: companyFields },
-  { id: 'starter-company-strive', company: 'Страйв', title: 'ООО «Страйв»', style: 'standard', fields: companyFields },
 ];
 
-// These IDs still identify the fields and layout of drafts and saved proposals.
-// Only company-level forms are offered when creating a new proposal.
+// Keep former company and service layouts readable for saved offers and drafts.
+// Only group companies above are offered as built-in templates for new offers.
 const LEGACY_FORMS: readonly StarterFormDefinition[] = [
+  { id: 'starter-company-teslatel', company: 'Теслател', title: 'ООО «Теслател»', style: 'compact', fields: companyFields },
+  { id: 'starter-company-strive', company: 'Страйв', title: 'ООО «Страйв»', style: 'standard', fields: companyFields },
   {
     id: 'starter-sbk-assessment', company: 'Сайбер Бизнес Консалтинг',
     title: 'Оценка защиты информации', style: 'standard',
@@ -121,8 +121,6 @@ export function suggestedStarterForms(issuer: PartySnapshot) {
   const keys = [issuer.name, issuer.shortName].map(companyKey).map((name) => ({
     'сбк': 'сайбер бизнес консалтинг',
     'фбк': 'фбк консалтинг',
-    'teslatel': 'теслател',
-    'strive': 'страйв',
   }[name] || name));
   return STARTER_FORMS.filter(({ company }) => keys.includes(companyKey(company)));
 }

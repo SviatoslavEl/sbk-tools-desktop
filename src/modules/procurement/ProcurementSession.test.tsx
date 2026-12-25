@@ -91,6 +91,41 @@ beforeEach(() => {
 });
 afterEach(() => { for (const slot of runtime.slots) slot.cleanup?.(); vi.unstubAllGlobals(); });
 
+describe("compact procurement workspace", () => {
+  it("keeps the three required fields first and moves optional advice into a toggle", async () => {
+    props = { initialValue: emptyProcurement(), onSave: saved, onClose: closed };
+    render(); await flush();
+    const fields = nodes().filter(node => node.type === "input" || node.type === "textarea");
+    expect(fields.slice(0, 3).map(node => node.props.id)).toEqual(
+      ["Название *", "Заказчик *", "Предмет *"].map(label => fieldInput(label).props.id),
+    );
+    const review = () => nodes().find(node => node.props.className === "bid-review")!.props as Props & { hidden: boolean };
+    const toggle = () => nodes().find(node => node.props.className?.includes("bid-review-toggle"))!;
+    expect(review().hidden).toBe(true);
+    toggle().props.onClick!(); await flush();
+    expect(review().hidden).toBe(false);
+    expect(text(recommendations())).toContain("НМЦ не указана");
+    button("3 Цена").props.onClick!(); await flush();
+    expect(review().hidden).toBe(true);
+    expect(saved).not.toHaveBeenCalled();
+  });
+
+  it("uses the same stage and section state in the compact selector and full navigation", async () => {
+    render(); await flush();
+    const chooseStage = () => nodes().find(node => node.props["aria-label"] === "Этап подготовки закупки")!;
+    const chooseSection = () => nodes().find(node => node.props["aria-label"]?.startsWith("Раздел этапа"))!;
+    chooseStage().props.onChange!({ target: { value: "price" } }); await flush();
+    expect(chooseSection().props.value).toBe("calculations");
+    chooseSection().props.onChange!({ target: { value: "rebid" } }); await flush();
+    expect(chooseStage().props.value).toBe("price");
+    expect(text()).toContain("Мастер переторжки");
+    button("7 Результат").props.onClick!(); await flush();
+    expect(chooseStage().props.value).toBe("result");
+    expect(chooseSection()).toBeUndefined();
+    expect(saved).not.toHaveBeenCalled();
+  });
+});
+
 describe("procurement save and close lifecycle", () => {
   it("explains the lifetime of rebid steps in the wizard and retains the linked VAT default", async () => {
     props.record!.payload.calculations[0].snapshot.priceVatRate = 22;

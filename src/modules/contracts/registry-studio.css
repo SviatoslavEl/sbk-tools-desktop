@@ -1,0 +1,327 @@
+/* Shared visual language for the four registers. Editors and selection dialogs
+   deliberately stay outside these layout rules. */
+.registry-content > [data-workspace-access]:has(> .registry-module) {height:100%; min-height:0;}
+.registry-content .registry-module[class] {
+  --reg-ink:#1b2445;
+  --reg-muted:#5b6885;
+  --reg-line:#e0e5f3;
+  --reg-accent:#5146de;
+  --reg-shadow:0 2px 6px #18245807,0 6px 18px #18245804;
+  height:100%;
+  gap:9px;
+  color:var(--reg-ink);
+}
+.registry-content .registry-module:not(.procurement-list) {container: records / inline-size;}
+.registry-module .registry-icon {flex:none; vertical-align:middle; pointer-events:none;}
+
+/* Summary tiles. A single line of figures preserves room for the rows. */
+.registry-module > :is(.registry-stats-compact,.bid-stats) {
+  display:flex;
+  align-items:stretch;
+  gap:8px;
+  background:none;
+  padding:0;
+  border:none;
+  margin:0;
+  flex-wrap:nowrap;
+}
+.registry-module > :is(.registry-stats-compact,.bid-stats) > [data-tone] {
+  --tile:#5146de;
+  --tint:#eeedff;
+  flex:1 1 0;
+  min-width:0;
+  gap:10px;
+  display:flex;
+  align-items:center;
+  justify-content:flex-start;
+  padding:8px 13px;
+  border-radius:13px;
+  box-shadow:var(--reg-shadow);
+  background:linear-gradient(112deg,#fff 52%,color-mix(in srgb,var(--tint) 48%,white));
+  border:1px solid var(--reg-line);
+  min-height:47px;
+  font-variant-numeric:tabular-nums;
+}
+.registry-module > :is(.registry-stats-compact,.bid-stats) > [data-tone="primary"] {
+  --tint:#ffffff27; --tile:#fff;
+  background:radial-gradient(105% 160% at 112% 0%,#8c84ff85,transparent 58%),linear-gradient(115deg,#3530af,#5446de 68%,#6157ea);
+  color:white;
+  box-shadow:0 4px 11px #4035bf21;
+  border-color:#564bea;
+}
+.registry-module :is(.registry-stats-compact,.bid-stats) [data-tone="teal"] {--tile:#008469;--tint:#daf7ef;}
+.registry-module :is(.registry-stats-compact,.bid-stats) [data-tone="amber"] {--tile:#ad600c;--tint:#fff1cf;}
+.registry-module :is(.registry-stats-compact,.bid-stats) [data-tone="blue"] {--tile:#275ed4;--tint:#e7efff;}
+.registry-module :is(.registry-stats-compact,.bid-stats) [data-tone="rose"] {--tile:#c72957;--tint:#ffebf1;}
+.registry-module [data-tone] .registry-icon {height:28px;width:28px; padding:5px; background:var(--tint); color:var(--tile); border-radius:8px;}
+.registry-module > :is(.registry-stats-compact,.bid-stats) > [data-tone] > span {
+  font-size:12px; color:var(--reg-muted); font-weight:550; line-height:1.2;
+}
+.registry-module > :is(.registry-stats-compact,.bid-stats) > [data-tone] > strong {
+  margin:0 0 0 auto; color:var(--reg-ink); font-size:20px; font-weight:700; letter-spacing:-.4px;
+}
+.registry-module > :is(.registry-stats-compact,.bid-stats) > [data-tone="primary"] > :is(strong,span) {color:white;}
+.registry-module .registry-stats-compact > .staff-controls {
+  display:flex; flex-wrap:nowrap; align-items:center; gap:3px;
+  background:white; border:1px solid var(--reg-line); padding:4px;
+  box-shadow:var(--reg-shadow); border-radius:12px;
+}
+.registry-module .registry-stats-compact .staff-controls button {height:100%;border:0;min-height:28px;}
+.registry-module .registry-stats-compact .staff-controls button[aria-pressed=true] {
+  background:#efeeff;color:#4136cd;box-shadow:none;
+}
+
+/* Place registry-level actions together, before the table. */
+.registry-module:not(.procurement-list) > .registry-toolbar,
+.registry-module[class] > .surface.table-surface,
+.registry-module.staff-list > .staff-certs {
+  background:#fff; border-radius:14px; border:1px solid var(--reg-line); box-shadow:var(--reg-shadow);
+}
+.registry-module:not(.procurement-list) > .registry-toolbar {padding:10px 12px; gap:9px;}
+.registry-module:not(.procurement-list) > .registry-toolbar > label {
+  flex:1 1 120px; min-width:0; gap:4px;
+}
+.registry-module > .registry-toolbar > label > span,
+.registry-module > .registry-toolbar > .scope-switcher > legend {font-size:11.5px; color:var(--reg-muted); font-weight:550;}
+.registry-module:not(.procurement-list) > .registry-toolbar > label.search-box {flex:2 1 176px;}
+.registry-module > .registry-toolbar .search-box {position:relative;}
+.registry-module > .registry-toolbar .search-box .registry-icon {
+  position:absolute; bottom:9px; left:10px; color:#7a84a4;
+}
+.registry-module[class] > .registry-toolbar .search-box input {padding-left:32px; text-overflow:ellipsis;}
+.registry-module[class] > .registry-toolbar :is(input:not([type=checkbox]),select),
+.registry-module[class] > .experience-filters select,
+.registry-module[class] > .surface .company-pagination select {
+  min-height:33px; height:33px; padding-block:5px;
+  background-color:#fbfcff; border:1px solid #d5ddef;
+  color:var(--reg-ink); border-radius:8px; font-size:12px;
+}
+.registry-module > .registry-toolbar :is(input:not([type=checkbox]),select):focus {
+  background:white; border-color:#766cee;
+}
+.registry-module:is(.contracts-list,.staff-list) > .registry-toolbar .toolbar-actions {
+  flex:1 1 100%; margin:0; align-items:center; gap:6px; justify-content:flex-end;
+}
+.registry-module > .registry-toolbar .toolbar-actions button {
+  min-height:31px; font-size:12px; line-height:1.3; padding:6px 10px;
+}
+.registry-module > .registry-toolbar .toolbar-actions button:has(>svg) {
+  display:inline-flex; gap:5px; justify-content:center; align-items:center;
+}
+.registry-module > .registry-toolbar .toolbar-action-group {
+  margin-right:auto; border:0; padding:0; background:none; gap:5px;
+}
+.registry-module > .registry-toolbar .toolbar-action-group > span {display:none;}
+.registry-module > .registry-toolbar .toolbar-action-group > button {
+  color:var(--reg-muted); border-color:#e1e6f4; background:#f6f8fe;
+}
+.registry-module > .registry-toolbar .toolbar-action-group > button:hover {color:#4235c8; background:#efefff;}
+.registry-module > .registry-toolbar > .registry-extra-filters > summary,
+.registry-module .experience-filters .experience-more > summary {
+  display:flex;align-items:center; gap:6px;
+  color:#5245ca; background:#f1f0ff; border-radius:7px; padding:7px 10px;
+  font-size:11.5px; line-height:1.4; font-weight:550;
+}
+.registry-module .registry-display-options details > summary::after,
+.registry-module .registry-extra-filters > summary::after,
+.registry-module .experience-more > summary::after {
+  content:"";width:5px;height:5px;transform:translateY(-1px) rotate(45deg);
+  border:solid currentColor; border-width:0 1.5px 1.5px 0;
+}
+.registry-module :is(.registry-display-options details,.registry-extra-filters,.experience-more)[open] > summary::after {transform:translateY(2px) rotate(-135deg);}
+.registry-module .registry-extra-filters[open] {flex:1 1 100%;}
+.registry-module .registry-extra-filters[open] .form-grid {grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));}
+.registry-module .experience-filters > .button-row {gap:6px;}
+.registry-module .experience-filters > .button-row > :is(button,select) {min-height:29px;height:29px;padding:4px 9px;}
+.registry-module .experience-filters > .button-row > button:last-child {color:var(--reg-muted); background:none; border-color:transparent;}
+.registry-module .experience-filters > .button-row > button:last-child:hover {background:#fff; border-color:var(--reg-line); color:var(--reg-accent);}
+.registry-module .experience-filters .experience-more > .form-grid {top:calc(100% + 4px);}
+
+/* Grid chrome. Keep sizing and sorting independent and preserve focus rings. */
+.registry-content .registry-module > .surface.table-surface {min-height:146px; overflow:auto;}
+.registry-content .registry-module > .table-surface > .table-scroll {min-height:104px; max-height:none;}
+.registry-module .registry-overview-surface .registry-scroll-hint {
+  position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; padding:0;
+}
+.registry-module > .table-surface > .registry-display-options {
+  padding:8px 12px; align-items:center; min-height:44px;
+  gap:6px; flex:none; font-size:12px; color:var(--reg-muted);
+}
+.registry-module > .table-surface > .registry-display-options > strong {color:var(--reg-ink); font-weight:650;}
+.registry-module .registry-display-options small {font-size:11px; color:var(--reg-muted);margin-right:4px;}
+
+.registry-module > .table-surface .registry-display-options details,
+.registry-module .registry-contracts-table details.experience-status,
+.registry-module .experience-filters details.experience-more,
+.registry-module > .registry-toolbar details.registry-extra-filters {margin-top:0;}
+.registry-module > .table-surface .registry-display-options details > summary {
+  padding:5px 6px; display:inline-flex; gap:7px; color:#505d7b; align-items:center; font-size:12px;
+}
+.registry-module > .table-surface .registry-display-options details[open] {flex-basis:100%;}
+.registry-module > .table-surface .registry-display-options .column-options {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));
+  max-height:15vh; overflow:auto; gap:3px 12px; padding:6px;
+}
+.registry-module > .table-surface .registry-display-options .column-options label {font-size:12px; min-height:26px; margin:0;}
+.registry-module > .table-surface .registry-display-options .registry-preset {
+  font-size:11.5px; min-height:27px; padding:4px 10px; background:#f4f6fb; border-color:transparent; color:var(--reg-muted);
+}
+.registry-module > .table-surface .registry-display-options .registry-preset:is([aria-pressed=true],:hover) {
+  background:#eeedff; color:#4438d2; border-color:#dfdbff;
+}
+.registry-module > .table-surface > .table-scroll > .registry-overview-table {
+  font-variant-numeric:tabular-nums; font-size:12px; line-height:1.43; color:#293555;
+}
+.registry-module > .table-surface > .table-scroll > .registry-overview-table > thead > tr > th {
+  color:#4c5876; background:#f3f5fc; border-top:1px solid #e6eaf7;
+  border-bottom:1px solid #dee4f3; font-weight:620; font-size:11.5px; padding-block:6px;
+}
+.registry-module > .table-surface .sortable-header {min-height:23px; font-size:inherit;}
+.registry-module > .table-surface .registry-column-grip::after {background:#d2d9ec; height:43%; border-radius:3px;}
+.registry-module > .table-surface .registry-column-grip:is(:focus-visible,:hover,:active)::after {background:var(--reg-accent);height:92%;}
+.registry-module > .table-surface .registry-overview-table > tbody > tr > td {border-color:#e8ecf7;}
+.registry-module > .table-surface .registry-overview-table > tbody > tr:hover > td {background-color:#f7f8ff;}
+.registry-module > .table-surface .registry-overview-table > tbody > tr:has(.selection-cell input:checked) > td {background-color:#eeefff;}
+.registry-module > .table-surface input[type=checkbox] {width:15px;height:15px;accent-color:var(--reg-accent);cursor:pointer;}
+.registry-module > .table-surface .sticky-cell .link-button strong {
+  color:#273358; font-weight:650; line-height:1.38;
+}
+.registry-module > .table-surface .sticky-cell .link-button:hover strong {color:var(--reg-accent);}
+.registry-module > .table-surface td small {font-size:11px; color:var(--reg-muted);}
+.registry-module > .table-surface .registry-money {font-weight:650; color:#222d4e;}
+.registry-module > .table-surface td .status,
+.registry-module > .table-surface td .bid-row-status {
+  min-height:21px; padding:3px 7px; border-radius:7px;
+  font-size:11px; line-height:1.38; font-weight:600;
+}
+.registry-module > .table-surface td .status.success,
+.registry-module .bid-row-status:is([data-status="Подана"],[data-status="Победа"]) {background:#daf6ed; color:#00745b;}
+.registry-module > .table-surface td .status.warning {background:#fff2d6;color:#885116;}
+.registry-module > .table-surface td .status.danger,
+.registry-module .bid-row-status[data-status="Проигрыш"] {background:#ffe9ef;color:#b7264c;}
+.registry-module > .table-surface td .status.info {background:#e5f0ff;color:#1b60ad;}
+.registry-module > .table-surface td .status.violet,
+.registry-module .bid-row-status[data-status="Переторжка"] {background:#f1e8ff;color:#6734a3;}
+.registry-module .bid-row-status {display:inline-block;max-width:100%;overflow-wrap:anywhere; background:#eeedfe;color:#493bce;}
+.registry-module .bid-row-status:is([data-status="Черновик"],[data-status="Отменена"]) {background:#edf1f8; color:#51607b;}
+.registry-module > .table-surface .row-actions button.secondary {
+  color:#526080; border-color:#dfe4f2; font-weight:550; box-shadow:none;
+}
+.registry-module > .table-surface .row-actions button.secondary:first-child {color:#493fd1; border-color:#dfdefa; background:#f2f1ff;}
+.registry-module > .table-surface .row-actions button.secondary:hover {color:#3731bc; background:#e9e9ff; border-color:#b9b7f5;}
+.registry-module > .table-surface .row-actions button.icon-button {display:grid;place-items:center; padding:0;}
+.registry-module > .table-surface .row-actions .icon-button.danger {color:#a75369;border-color:#ebe2ef;background:#fff;}
+.registry-module > .table-surface .row-actions .icon-button.danger:hover {color:#ae204b;background:#ffeff4;}
+
+/* Only the compact rows of each directory. */
+.registry-module > .table-surface .registry-contracts-table .sticky-cell > .link-button:first-child {
+  display:flex; align-items:baseline; gap:4px 8px; flex-wrap:wrap;
+}
+.registry-module > .table-surface .registry-contracts-table .sticky-cell > .link-button:first-child strong {color:#4239c2;}
+.registry-module > .table-surface .registry-contracts-table .sticky-cell > .link-button:first-child small {font-size:10.5px; margin:0;}
+.registry-module .registry-contracts-table .sticky-cell > .link-button:last-child {
+  margin-top:1px; display:inline-flex; align-items:center; gap:4px; font-size:11px; color:#4f46d0;
+}
+.registry-module .registry-contracts-table .sticky-cell > .link-button:last-child svg {width:13px; height:13px;}
+.registry-module .registry-contracts-table .experience-status summary {font-size:11px; font-weight:550; padding:2px 0;}
+.registry-module .registry-contracts-table .experience-status summary.warning {color:#925016;}
+.registry-module .registry-contracts-table .experience-status summary::marker {font-size:9px;}
+.registry-module .registry-overview-table .person-initials {
+  width:29px; height:29px; border-radius:50%; font-size:11px;
+  color:#5245ca;background:#ece9ff;display:grid;place-items:center;
+  font-weight:650;
+}
+.registry-module .registry-staff-table .sticky-cell .link-button {
+  display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; column-gap:8px;
+}
+.registry-module .registry-staff-table .sticky-cell small:empty {display:none;}
+.registry-module .registry-staff-table tr:nth-child(3n) .person-initials {color:#087b6f;background:#d9f4f1;}
+.registry-module .registry-staff-table tr:nth-child(3n+1) .person-initials {color:#2e63bc;background:#e4edff;}
+.registry-module .registry-staff-table .department-group-row td {
+  background:#f7f8fe; color:#4941bf; font-size:11.5px; font-weight:600;
+}
+.registry-module .registry-counterparties-table .sticky-cell button.link-button {
+  position:relative; display:block; padding-left:31px; min-height:17px;
+}
+.registry-module .registry-counterparties-table .sticky-cell button.link-button svg {
+  position:absolute; left:0; top:0; height:26px; width:26px; padding:5px; background:#eceffd; border-radius:8px; color:#5047d7;
+}
+.registry-module .registry-counterparties-table .sticky-cell .status {display:flex; width:fit-content; margin:3px 0 0 31px; max-width:calc(100% - 31px); font-size:10px; min-height:18px; padding:2px 5px;}
+.registry-module .registry-counterparties-table .sticky-cell .status.neutral {color:var(--reg-muted); background:#f0f3fb;}
+.registry-module.counterparties-tool > .registry-toolbar .scope-switcher button {min-height:33px; height:33px; font-size:12px;}
+.registry-module.counterparties-tool > .registry-toolbar > .checkbox-row {min-height:33px; gap:6px;}
+.registry-module.counterparties-tool > .registry-toolbar > .checkbox-row input {width:16px; height:16px; accent-color:var(--reg-accent);}
+.registry-module.counterparties-tool > .registry-toolbar .scope-switcher button.active {background:#edecff;color:#4940ce; border-color:#dad9fa;}
+.registry-module.counterparties-tool > .table-surface .company-pagination {font-size:11px;}
+.registry-module.counterparties-tool > .table-surface .company-pagination select {height:28px; min-height:28px;}
+.registry-module.staff-list > .staff-certs {min-height:150px; padding:10px; gap:7px;}
+.registry-module.staff-list .staff-certs .staff-controls {gap:5px;}
+.registry-module.staff-list .staff-certs .staff-controls button {font-size:11.5px; padding:5px 8px; min-height:27px;}
+.registry-module .staff-certs .staff-controls small {line-height:1.28;}
+.registry-module > .surface.table-surface:has(.empty-state) > .table-scroll {min-height:0; flex:none;}
+
+@container records (max-width:920px) {
+  .registry-module > .registry-stats-compact > [data-tone] {padding:7px 10px; gap:6px; min-height:42px;}
+  .registry-module > .registry-stats-compact > [data-tone] span {font-size:11.5px;}
+  .registry-module > .registry-stats-compact > [data-tone] strong {font-size:18px;}
+  .registry-module:not(.procurement-list) > .registry-toolbar {padding:8px; gap:7px;}
+  .registry-module:not(.procurement-list) > .registry-toolbar > label {flex:1 1 98px;}
+  .registry-module:not(.procurement-list) > .registry-toolbar > label.search-box {flex:2 1 155px;}
+  .registry-module.staff-list > .registry-toolbar > label:has(input[type=date]) {flex:0 1 126px;}
+  .registry-module > .registry-toolbar .toolbar-actions button {font-size:11.5px; padding:5px 8px; min-height:30px;}
+  .registry-module > .registry-toolbar .toolbar-actions :is(.toolbar-action-group,button) {gap:4px;}
+  .registry-module > .registry-toolbar .toolbar-actions {gap:5px; margin:0;}
+  .registry-module.counterparties-tool > .registry-toolbar .toolbar-actions {margin-left:auto;justify-content:flex-end; width:auto;}
+  .registry-module .experience-filters > .button-row > :is(button,select) {font-size:11.5px; padding:4px 7px;}
+  .registry-module .registry-staff-table .sticky-cell .person-initials {display:none;}
+  .registry-module .registry-staff-table .sticky-cell button.link-button {display:block;}
+}
+@container records (max-width:790px) {
+  .registry-module > .registry-toolbar .toolbar-action-group {margin-right:0;gap:3px;}
+  .registry-module > .registry-toolbar .toolbar-actions button {padding:5px 6px; font-size:11px;}
+  .registry-module > .registry-toolbar .toolbar-actions > button > .registry-icon {display:none;}
+  .registry-module .registry-stats-compact > .staff-controls button {padding:5px 8px; font-size:11.5px;}
+  .registry-module > .registry-stats-compact > [data-tone] .registry-icon {height:23px;width:23px; padding:4px;}
+  .registry-module.staff-list > .registry-stats-compact > [data-tone] {padding-inline:7px;}
+  .registry-module .registry-extra-filters > summary {padding-inline:6px;}
+  .registry-module .registry-staff-table .sticky-cell .link-button {display:block;}
+}
+@container records (max-width:720px) {
+  .registry-module.contracts-list > .registry-toolbar .toolbar-actions button {padding-inline:3px;letter-spacing:-.12px;}
+  .registry-module.contracts-list > .registry-toolbar .toolbar-actions,
+  .registry-module.contracts-list > .registry-toolbar .toolbar-actions .toolbar-action-group {gap:3px;}
+  .registry-module .registry-contracts-table .experience-status summary {font-size:10.5px;letter-spacing:-.15px;}
+  .registry-module .registry-contracts-table .sticky-cell > .link-button:last-child {font-size:10.5px; gap:3px;}
+  .registry-module > .table-surface > .table-scroll > .registry-overview-table[data-pin-identifier] > tbody > tr > td:not(.selection-cell,.registry-row-actions) {
+    padding:6px; font-size:11.5px;
+  }
+  .registry-module > .table-surface > .table-scroll > .registry-overview-table[data-pin-identifier] > thead > tr > th:has(.registry-column-grip) {
+    padding-inline:6px 12px; font-size:11px;
+  }
+  .registry-module > .table-surface td .status {font-size:10.5px; padding-inline:5px;}
+}
+@container records (max-width:625px) {
+  .registry-module > .registry-stats-compact > [data-tone] .registry-icon {display:none;}
+  .registry-module > .registry-stats-compact {flex-wrap:wrap;}
+  .registry-module .registry-staff-table .sticky-cell .link-button {display:block;}
+  .registry-module > .registry-toolbar .toolbar-action-group {flex-wrap:wrap;}
+  .registry-module > .registry-stats-compact > [data-tone] {flex:1 1 118px;}
+}
+@container bids (min-width:951px) {
+  .registry-module > .bid-stats > [data-tone] {padding-block:5px;min-height:42px;}
+}
+@container bids (max-width:950px) {
+  .registry-module > .bid-stats > [data-tone] {padding:7px 8px; gap:6px; min-height:42px; flex-direction:row;}
+  .registry-module > .bid-stats > [data-tone] > span {font-size:11.5px;}
+  .registry-module > .bid-stats > [data-tone] > strong {font-size:18px;}
+  .registry-module > .bid-stats > [data-tone] .registry-icon {height:23px;width:23px;padding:4px;}
+}
+@container bids (max-width:740px) {
+  .registry-module > .bid-stats > [data-tone] .registry-icon {display:none;}
+  .registry-module > .bid-stats > [data-tone] {min-height:40px; padding:6px 9px;}
+  .registry-module:not(.staff-list) > .registry-toolbar .toolbar-actions button {font-size:11.5px; padding-inline:7px;}
+}
+@container bids (max-width:540px) {
+  .registry-module > .bid-stats {flex-wrap:wrap;}
+  .registry-module > .bid-stats > [data-tone] {flex:1 1 119px;}
+}

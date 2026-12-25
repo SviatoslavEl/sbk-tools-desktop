@@ -9,7 +9,7 @@ export interface TaskGoalOption {
 /** One list serves both individual goals and the “all sections” shortcut. */
 export const TASK_GOAL_OPTIONS = [
   { destination: "procurement", label: "Карточка закупки", description: "Подготовить сведения, требования и сроки закупки." },
-  { destination: "contracts", label: "Опыт по договорам", description: "Заполнить реестр по существующим договорам" },
+  { destination: "contracts", label: "Реестр договоров", description: "Заполнить реестр по существующим договорам" },
   { destination: "staff", label: "Карточки сотрудников", description: "Подготовить сведения о сотрудниках, квалификации и документах." },
   { destination: "counterparties", label: "Компании и контрагенты", description: "Подготовить карточки компаний и сведения об их представителях." },
   { destination: "proposals", label: "Коммерческое предложение", description: "Подготовить проект КП по выбранным материалам." },

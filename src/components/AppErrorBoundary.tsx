@@ -19,7 +19,7 @@ export class AppErrorBoundary extends Component<
     return (
       <main className="startup-screen" role="alert">
         <section className="startup-card">
-          <div className="brand-mark large">СБК</div>
+          <img className="brand-mark large" src="/sbk-tools.svg" alt="" />
           <h1>Не удалось отобразить раздел</h1>
           <p>Данные не удалены. Перезапустите интерфейс и проверьте последнее изменённое поле.</p>
           <details>

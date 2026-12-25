@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applicationCompleteness, buildRebidSteps, calculateGoNoGo, cashFlowSummary, complianceSummary, confirmGoNoGo, detectContractRisks, markSignificantChange, procurementWarnings, replaceDocumentVersion, resourceConflicts, scenarioFinancials, suggestedExperience, suggestedTeam } from "./domain";
 import { emptyContract } from "../contracts/types";
-import { emptyStaff, emptyStaffDocument } from "../staff/types";
+import { emptyStaff, emptyStaffDocument, emptyOrganizationalAssignment } from "../staff/types";
 import { emptyChecklist, emptyProcurement, emptyRequirement, emptyScenario } from "./types";
 
 import { calculate } from "../calculator/engine";
@@ -52,12 +52,13 @@ describe("procurement domain", () => {
   it("suggests only relevant records that may be disclosed while leaving final choice to UI", () => {
     const item = { ...emptyProcurement(), subject: "Проектирование энергетических объектов", submissionDeadline: "2026-09-01" };
     const contracts = [
-      { id: "allowed", payload: { ...emptyContract(), subject: "Проектирование энергетических объектов", disclosureAllowed: true } },
+      { id: "allowed", payload: { ...emptyContract(), subject: "Проектирование энергетических объектов", disclosureAllowed: true, discloseCustomer: true, discloseNumber: true, discloseAmount: true, discloseSubject: true } },
       { id: "private", payload: { ...emptyContract(), subject: "Проектирование энергетических объектов", disclosureAllowed: false } },
     ];
+    const candidate={...emptyStaff(),availableFrom:"2026-01-01",organizationalAssignments:[{...emptyOrganizationalAssignment(),legalEntity:"Пример",status:"Работает" as const,startDate:"2020-01-01"}]};
     const staff = [
-      { id: "engineer", payload: { ...emptyStaff(), skills: ["проектирование", "энергетика"], disclosureAllowed: true, availableTo: "2026-12-31" } },
-      { id: "busy", payload: { ...emptyStaff(), skills: ["проектирование"], disclosureAllowed: true, availableTo: "2026-08-01" } },
+      { id: "engineer", payload: { ...candidate, skills: ["проектирование", "энергетика"], disclosureAllowed: true, availableTo: "2026-12-31" } },
+      { id: "busy", payload: { ...candidate, skills: ["проектирование"], disclosureAllowed: true, availableTo: "2026-08-01" } },
     ];
     expect(suggestedExperience(item, contracts)).toEqual(["allowed"]);
     expect(suggestedTeam(item, staff)).toEqual(["engineer"]);
@@ -66,8 +67,10 @@ describe("procurement domain", () => {
   it("finds CISA in valid staff documents, excluding unrelated, expired and private credentials", () => {
     const item = { ...emptyProcurement(), subject: "Проверка", submissionDeadline: "2026-12-01",
       requirements: [{ ...emptyRequirement(), text: "Действующий сертификат CISA" }] };
-    const certificate = { ...emptyStaffDocument("certificate"), name: "Сертификат CISA", issuedDate: "2026-01-01", expiresDate: "2026-12-01" };
-    const person = { ...emptyStaff(), disclosureAllowed: true };
+    const certificate = { ...emptyStaffDocument("certificate"), name: "Сертификат CISA", issuedDate: "2026-01-01", expiresDate: "2026-12-01",
+      issuer:"ISACA", relativePath:"attachments/staff/qa/a.pdf",sha256:"a".repeat(64),verifiedOn:"2026-11-01",verificationSource:"Учебная карточка" };
+    const person = { ...emptyStaff(), disclosureAllowed: true, availableFrom:"2026-01-01",availableTo:"2026-12-31",
+      organizationalAssignments:[{...emptyOrganizationalAssignment(),legalEntity:"Пример",status:"Работает" as const,startDate:"2020-01-01"}] };
     expect(suggestedTeam(item, [
       { id: "valid", payload: { ...person, documents: [certificate] } },
       { id: "unrelated", payload: { ...person, documents: [{ ...certificate, name: "Сертификат CISSP" }] } },
@@ -79,8 +82,8 @@ describe("procurement domain", () => {
 
   it("lets a complete commercial request without a set price through readiness only after explicit selection", () => {
     const base = emptyProcurement();
-    const item = { ...base, name: "Запрос цены", customer: "Заказчик", subject: "Работы", submissionDeadline: "2026-12-01",
-      requirements: [{ ...emptyRequirement(), text: "Согласие", status: "Подтверждено" as const }],
+    const item = { ...base, name: "Запрос цены", applicantId:"qa", customer: "Заказчик", subject: "Работы", submissionDeadline: "2026-12-01",
+      requirements: [{ ...emptyRequirement(), text: "Согласие", source:"п. 1",evidence:"Бланк", status: "Подтверждено" as const }],
       checklist: [{ ...emptyChecklist(), text: "Дополнительный документ", mandatory: false }],
       goNoGoCriteria: base.goNoGoCriteria.map((row) => ({ ...row, status: "Соответствует" as const })),
       goNoGoDecision: { ...base.goNoGoDecision, confirmed: "Участвовать" as const, author: "Автор", decidedAt: "2026-11-22", inputRevision: base.revision },

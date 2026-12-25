@@ -74,6 +74,7 @@ pub(crate) struct Workspace {
     pub(crate) root: PathBuf,
     runtime_root: PathBuf,
     runtime_guard: Option<File>,
+    pub(crate) backup_secret: Mutex<Option<crate::backup_checks::SessionProtection>>,
     pub(crate) portable: bool,
     pub(crate) configured: bool,
     pub(crate) warning: Option<String>,
@@ -1168,6 +1169,7 @@ fn open_workspace_inner() -> Result<Workspace, String> {
         root,
         runtime_root,
         runtime_guard: Some(runtime_guard),
+        backup_secret: Mutex::new(None),
         portable,
         configured,
         warning,
@@ -1312,6 +1314,7 @@ impl Workspace {
     }
 
     fn release_lease(&self, lease: &mut EditorLease, reason: &str) -> Result<(), String> {
+        *self.backup_secret.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let had_claim = lease.presence_path.is_some();
         let was_cleanup_pending = lease.cleanup_pending();
         lease
@@ -1548,6 +1551,7 @@ impl Workspace {
             root,
             runtime_root,
             runtime_guard: Some(runtime_guard),
+            backup_secret: Mutex::new(None),
             portable: false,
             configured: true,
             warning: None,

@@ -79,3 +79,16 @@ describe("status center information hierarchy", () => {
     expect(primaryText(section("Резервная копия"))).not.toContain("qa.sbkbackup"); expect(text(section("Резервная копия"))).toContain("qa.sbkbackup");
   });
 });
+
+it("distinguishes the incomplete newest file from the last good copy and a missed task", async () => {
+  const latest = { fileName: "qa.sbkbackup", path: "/synthetic/qa.sbkbackup", sizeBytes: 1024, modifiedAt: "2026-10-16T08:00:00Z", pinned: false };
+  const receipt = { ...latest, checkedAt: latest.modifiedAt, check: { files: 9, attachments: 1, sha256: "a".repeat(64), createdAt: latest.modifiedAt, unpackedBytes: 2048, modules: ["staff"], records: {staff: 3}, missingLinks: 1, missingByModule: {staff: 1} } };
+  health.backup = {latest, verification: { status:"incomplete", message:"Файл изменён", receipt, lastFull: { ...receipt, fileName: "old.sbkbackup", check: { ...receipt.check, missingLinks: 0, createdAt: "2020-01-01T00:00:00Z" } } }};
+  render(); await flush();
+  const card = section("Резервная копия");
+  expect(primaryText(card)).toContain("Кадры (1)");
+  expect(primaryText(card)).toContain("Нет подтверждённой полной копии за 24 ч");
+  expect(text(card)).toContain("Кадры (3)");
+  expect(text(card)).toContain("old.sbkbackup");
+  expect(text(section("Автоматическое резервирование"))).toContain("Задание ждёт редактора");
+});

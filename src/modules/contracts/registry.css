@@ -38,3 +38,46 @@
 .registry-extra-filters > .form-grid { margin: 8px 0; }
 .counterparties-tool > .table-surface > .table-scroll > .registry-counterparties-table > :is(thead, tbody) > tr > .selection-cell { min-width: 36px; width: 36px; }
 @media (max-width: 600px) { .registry-read-fields { grid-template-columns: minmax(0, 1fr); } }
+.company-export fieldset { display:grid; gap:8px; border:1px solid var(--line); padding:12px; min-width:0; border-radius:10px; }
+.company-export fieldset + fieldset { margin-top:12px; }
+.company-export-fields { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); }
+.company-export p { overflow-wrap:anywhere; }
+.registry-display-options .company-pagination { margin-left:auto; display:flex; align-items:center; gap:8px; }
+.company-pagination select { width:auto; padding:4px 10px; min-height:30px; }
+/* Список меняет только свою область прокрутки, поля запроса остаются на месте. */
+.dialog:has(.contract-selection-controls) { display:flex; flex-direction:column; height:min(90vh,880px); min-height:0; overflow:hidden; }
+.dialog:has(.contract-selection-controls) > :is(header,footer) {flex:0 0 auto;}
+.dialog:has(.contract-selection-controls) > .dialog-body {flex:1; min-height:0; display:flex; overflow:auto; padding-block:8px;}
+.dialog .contract-selection-controls {margin:0; display:flex; flex-direction:column; gap:8px; padding:0; border:0; min-height:240px; min-width:0; width:100%;}
+.contract-selection-controls > :is(.selection-filters,.import-summary) {flex:0 0 auto; margin:0;gap:8px;display:flex;flex-wrap:wrap;align-items:center;}
+.contract-selection-controls > .selection-filters > .wide {flex:1; min-width:0;}
+.contract-selection-controls .import-summary {font-size:12px;max-height:12vh;overflow:auto;}
+.contract-selection-controls .contract-results {min-height:84px; flex:1; overflow:auto; scroll-padding-block:40px;}
+.contract-results .table-scroll {max-height:35vh; overflow:auto;}
+.contract-results td {min-width:110px; white-space:normal; overflow-wrap:anywhere;}
+.contract-results td:first-child {min-width:36px;}
+.contract-results small, .experience-status small {display:block; white-space:normal; overflow-wrap:anywhere;}
+.experience-filters {position:relative; min-width:0;}
+.experience-filters > .button-row {display:flex; align-items:center; flex-wrap:wrap; gap:5px;}
+.experience-filters > .button-row > select {width:auto; min-width:145px; min-height:30px; padding:4px 8px; font-size:12px;}
+.experience-filters summary, .experience-options summary, .experience-status summary, .experience-panel summary {cursor:pointer; font-weight:600; color:var(--text); white-space:normal; overflow-wrap:anywhere; font-size:12px; padding:4px 0;}
+.experience-options {min-width:0; max-height:28vh; overflow:auto;}
+.experience-options[open] {min-height:72px;}
+.experience-options[open] > summary {position:sticky; top:0; z-index:1; background:var(--surface);}
+.experience-more > .form-grid {position:absolute; top:100%; left:0; width:min(820px,100%); background:var(--surface); padding:14px; border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow-overlay); z-index:12; max-height:40vh; overflow:auto; grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr));}
+.experience-panel {margin:12px 0; padding:10px; border-radius:10px; border:1px solid var(--line);}
+.experience-status .warning {color:#92530c;}
+.experience-status .success {color:#147550;}
+.detail-drawer.contract-expanded {width:calc(100vw - 32px)!important; max-width:calc(100vw - 32px)!important;}
+.source-review {display:grid; min-width:0; gap:10px; margin:0; padding:0; border:none;}
+.source-review .source-files {max-height:22vh; overflow:auto; overflow-wrap:anywhere;}
+.source-review table {width:100%; min-width:700px;}
+.source-review td {max-width:230px; white-space:normal; overflow-wrap:anywhere;}
+.source-review td select {max-width:190px;}
+
+.company-payment-links { margin: 10px 0 }
+.company-payment-links .link-button { display: block; margin-top: 6px }
+.contract-payments-compact .metric-grid { grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr)); margin-block:10px }
+.contract-payments-compact .metric-grid strong { font-size:14px; font-variant-numeric:tabular-nums }
+
+.registry-payment-dates { display:grid; gap:2px; margin-top:4px; white-space:normal; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }

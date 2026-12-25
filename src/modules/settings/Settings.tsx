@@ -18,6 +18,7 @@ import {
   restoreEncryptedBackup,
   rotateBackups,
   setBackupPinned,
+  setBackupSessionPassword,
   setWorkspaceLocation,
   setWorkspaceAccessPassword,
   switchWorkspaceMode,
@@ -45,11 +46,11 @@ import "./settings.css";
 const releaseConfirmed = "Ваш сеанс редактора завершён.";
 
 const sections = [
-  ["workspace", "Рабочая папка"],
-  ["devices", "Мои устройства"],
-  ["backups", "Резервные копии"],
-  ["interface", "Интерфейс"],
-  ["advanced", "Обслуживание"],
+  ["workspace", "Рабочая папка", "folder"],
+  ["devices", "Мои устройства", "devices"],
+  ["backups", "Резервные копии", "archive"],
+  ["interface", "Интерфейс", "dashboard"],
+  ["advanced", "Обслуживание", "status"],
 ] as const;
 export type SettingsSection = (typeof sections)[number][0];
 
@@ -110,9 +111,16 @@ export function Settings({
   const [retentionDays, setRetentionDays] = useState(180);
   const [encryptBackup, setEncryptBackup] = useState(false);
   const [backupPassword, setBackupPassword] = useState("");
+  const [protectedSchedule, setProtectedSchedule] = useState(false);
+  const [schedulePassword, setSchedulePassword] = useState("");
+  const [scheduleRepeat, setScheduleRepeat] = useState("");
+  const [mirror, setMirror] = useState("");
   useEffect(() => {
     setRestorePath("");
     setBackupPassword("");
+    setSchedulePassword("");
+    setScheduleRepeat("");
+    setMirror("");
   }, [workspace.root, workspaceAccess.editor]);
   const [workspacePassword, setWorkspacePassword] = useState("");
   const [newWorkspacePassword, setNewWorkspacePassword] = useState("");
@@ -156,6 +164,7 @@ export function Settings({
       const next = await readSharedBackupPolicy(workspace.root);
       if (generation !== policyLoad.current) return;
       setBackupPolicy(next);
+      setProtectedSchedule(next.policy.protection === "session-password");
       setAccessTimers((current) => ({ ...current, backupHours: next.policy.backupHours }));
       setRetention(next.policy.retentionCount);
       setRetentionDays(next.policy.retentionDays);
@@ -186,9 +195,20 @@ export function Settings({
   };
   const saveBackupPolicy = () => runMaintenance(async () => {
     if (!workspaceAccess.editor || policyLoading || policyError || !backupPolicy) return;
+    const wasProtected = backupPolicy.policy.protection === "session-password";
+    if (protectedSchedule) {
+      if (Array.from(schedulePassword).length < 10 || schedulePassword !== scheduleRepeat)
+        throw new Error("Дважды введите один пароль длиной от 10 символов. Настройки не изменены.");
+      await setBackupSessionPassword(schedulePassword, mirror);
+      setSchedulePassword("");
+      setScheduleRepeat("");
+    } else if (wasProtected && !window.confirm("Новые автоматические и страховочные копии всех редакторов будут создаваться без шифрования. Отключить защиту?")) return;
     const next = await saveSharedBackupPolicy(workspace.root, {
       backupHours: accessTimers.backupHours, retentionCount: retention, retentionDays,
+      ...(protectedSchedule ? { protection: "session-password" as const, ...(!wasProtected ? { lastSuccessAt: 0, lastBackupPath: "" } : {}), lastAttemptAt: 0, lastError: "" }
+        : wasProtected ? { protection: undefined, lastAttemptAt: 0, lastError: "" } : {}),
     });
+    if (wasProtected && !protectedSchedule) await setBackupSessionPassword("");
     setBackupPolicy(next);
     setMessage("Общая политика резервирования сохранена. Она действует для этой рабочей папки на всех компьютерах.");
   });
@@ -314,9 +334,10 @@ export function Settings({
       const result = path.toLowerCase().endsWith(".enc")
         ? await verifyEncryptedBackup(path, backupPassword)
         : await verifyBackup(path);
-      setVerificationMessage(
-        `Копия проверена: ${result.files} файлов, ${(result.unpackedBytes / 1024 / 1024).toFixed(1)} МБ. Повреждений не обнаружено.`,
-      );
+      const summary = `${result.modules ? result.modules.length + " разделов, " : ""}${result.files} файлов, ${(result.unpackedBytes / 1024 / 1024).toFixed(1)} МБ.`;
+      setVerificationMessage(result.missingLinks
+        ? `Ошибка комплектности. ${summary} Отсутствующих или изменённых вложений — ${result.missingLinks}. Сверьте исходные документы.`
+        : `Копия проверена: ${summary} Повреждений не обнаружено.`);
       setVerification({ path, at: new Date().toLocaleString("ru-RU") });
     } catch (reason) {
       setVerificationMessage(`Ошибка проверки: ${String(reason)}`);
@@ -377,10 +398,10 @@ export function Settings({
   return (
     <div className="module-stack settings-module">
       <nav className="settings-sections" aria-label="Разделы настроек" data-network-offline-allowed>
-        {sections.map(([id, label]) => (
+        {sections.map(([id, label, icon]) => (
           <button type="button" key={id} aria-pressed={section === id} onClick={() => setSection(id)}
-            title={id === "devices" ? "СБК Remote, MeshCentral, RustDesk и совместная работа" : undefined}>
-            {id === "devices" && <ToolIcon name="devices" width="17" height="17" />}
+            title={id === "devices" ? "RustDesk, EnotDesk и совместная работа" : undefined}>
+            <ToolIcon name={icon} width={17} height={17} />
             {label}
           </button>
         ))}
@@ -395,7 +416,7 @@ export function Settings({
       <div className="settings-grid" hidden={devicesVisible}>
       <section className="surface" hidden={section !== "workspace"}>
         <div className="surface-title">
-          <h2>Общая рабочая папка</h2>
+          <h2><ToolIcon name="folder" className="settings-badge folder" />Общая рабочая папка</h2>
           <span
             className={`status ${workspaceAccess.editor ? "success" : "neutral"}`}
           >
@@ -489,7 +510,7 @@ export function Settings({
       </section>
       <section className="surface" hidden={section !== "workspace"}>
         <div className="surface-title">
-          <h2>Обновление данных</h2>
+          <h2><ToolIcon name="status" className="settings-badge sync" />Обновление данных</h2>
         </div>
         <div className="surface-body settings-form">
           <label>
@@ -527,7 +548,7 @@ export function Settings({
       </section>
       <section className="surface" data-workspace-mutation hidden={section !== "interface"}>
         <div className="surface-title">
-          <h2>Интерфейс и история</h2>
+          <h2><ToolIcon name="dashboard" className="settings-badge dashboard" />Интерфейс и история</h2>
         </div>
         <fieldset className="surface-body settings-form settings-interface-fields" disabled={maintenanceBusy || store.loading || Boolean(store.error)}>
           <label className="checkbox-row">
@@ -586,12 +607,12 @@ export function Settings({
       </section>
       <section className="surface" hidden={section !== "advanced"}>
         <div className="surface-title">
-          <h2>Подключения ИИ</h2>
-          <span className="status neutral">В рабочем окне ИИ</span>
+          <h2><ToolIcon name="intelligence" className="settings-badge intelligence" />Подключения ИИ</h2>
+          <span className="status neutral">В разделе «ИИ-помощник»</span>
         </div>
         <div className="surface-body">
-          <p>Подключения к модели на этом компьютере, серверу в локальной сети и внешнему сервису настраиваются в едином рабочем окне ИИ.</p>
-          {onOpenIntelligence && <button className="secondary" type="button" onClick={onOpenIntelligence}>Открыть рабочее окно ИИ</button>}
+          <p>Подключения к модели на этом компьютере, серверу в локальной сети и внешнему сервису настраиваются в разделе «ИИ-помощник».</p>
+          {onOpenIntelligence && <button className="secondary" type="button" onClick={onOpenIntelligence}>Открыть ИИ-помощника</button>}
           <p className="help-text">
             Материал отправляется только по вашей команде выбранному подключению.
             Ключ хранится только в памяти текущего сеанса; общая база его не получает.
@@ -600,7 +621,7 @@ export function Settings({
       </section>
       <section className="surface" hidden={section !== "backups"}>
         <div className="surface-title">
-          <h2>Создание и защита копий</h2>
+          <h2><ToolIcon name="lock" className="settings-badge lock" />Создание и защита копий</h2>
         </div>
         <div className="surface-body settings-form">
           <label>Автоматические резервные копии<select disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || maintenanceBusy} value={accessTimers.backupHours} onChange={(event) => setAccessTimers({ ...accessTimers, backupHours: Number(event.target.value) })}><option value="0">выключено</option><option value="6">каждые 6 часов</option><option value="12">каждые 12 часов</option><option value="24">ежедневно</option><option value="168">еженедельно</option></select></label>
@@ -610,10 +631,28 @@ export function Settings({
             <label>Хранить незакреплённых копий<GroupedNumberInput disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || maintenanceBusy} min="1" max="100" value={retention} onValueChange={(numberText) => setRetention(Number(numberText))} /></label>
             <label>Не дольше, дней<GroupedNumberInput disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || maintenanceBusy} min="1" max="3650" value={retentionDays} onValueChange={(numberText) => setRetentionDays(Number(numberText))} /></label>
           </div>
+          <p className="help-text">Основное хранилище — папка backups в рабочей папке. Обновление снимка базы не создаёт копию. Пропущенное задание ждёт доступного редактора. После ошибки повтор через 10 минут.</p>
+          <label className="checkbox-row">
+            <input type="checkbox" checked={protectedSchedule} disabled={!workspaceAccess.editor || policyLoading || !!policyError || maintenanceBusy}
+              onChange={(e) => { setProtectedSchedule(e.target.checked); setSchedulePassword(""); setScheduleRepeat(""); setMirror(""); }} />
+            Защитить расписание и страховочные копии паролем
+          </label>
+          {protectedSchedule && <fieldset className="settings-form" disabled={!workspaceAccess.editor || policyLoading || !!policyError || maintenanceBusy}>
+            <legend>Защита на время работы редактора</legend>
+            <p className="help-text">Пароль действует до выхода из режима редактора. При следующем входе задайте его снова и сохраните политику. Без него задание останется в очереди. Сохраните пароль отдельно для восстановления. Лимит зашифрованной копии — 512 МБ.</p>
+            <label>Пароль этого сеанса<input type="password" autoComplete="new-password" value={schedulePassword} minLength={10} placeholder="Не менее 10 символов" onChange={(e) => setSchedulePassword(e.target.value)} /></label>
+            <label>Повторите пароль<input type="password" autoComplete="new-password" value={scheduleRepeat} minLength={10} onChange={(e) => setScheduleRepeat(e.target.value)} /></label>
+            <button className="secondary" type="button" onClick={() => void runMaintenance(async () => {
+              const selected = await chooseDirectory("Дополнительная папка защищённых автокопий вне рабочей папки");
+              if (selected) setMirror(selected);
+            })}>Дополнительная папка автокопий</button>
+            {mirror && <div className="help-text" style={{overflowWrap:"anywhere"}}>{mirror} <button type="button" className="secondary small" onClick={() => setMirror("")}>Убрать</button></div>}
+            <p className="help-text">Дополнительное место выбирается на этот сеанс. Там сохраняются только защищённые автокопии. СБК не удаляет их при очистке основной папки.</p>
+          </fieldset>}
           <button type="button" className="secondary" disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || !backupPolicy || maintenanceBusy} onClick={() => void saveBackupPolicy()}>Сохранить общую политику</button>
           {Boolean(backupPolicy?.policy.lastSuccessAt) && <p className="help-text">Последняя автоматическая копия создана: {new Date(backupPolicy!.policy.lastSuccessAt).toLocaleString("ru-RU")}. Целостность этим статусом не подтверждается — используйте «Проверить».</p>}
           {backupPolicy?.policy.lastError && <div className="notice warning" role="status">Последняя попытка автоматического копирования: {backupPolicy.policy.lastError}</div>}
-          <p className="help-text">Создаются, пока программа открыта в режиме редактора. Это полная копия данных, а не архив отдельных записей. Автоматические копии не шифруются; настройка ниже относится к новой ручной копии.</p>
+          <p className="help-text">Копии создаются при открытой программе в режиме редактора. При защищённом расписании обычная ручная копия тоже шифруется. Для отдельного пароля включите настройку ниже.</p>
           <label className="checkbox-row">
             <input
               type="checkbox"
@@ -642,7 +681,7 @@ export function Settings({
       </section>
       <section className="surface backup-surface" hidden={section !== "backups"}>
         <div className="surface-title">
-          <h2>Резервное копирование</h2>
+          <h2><ToolIcon name="archive" className="settings-badge archive" />Резервное копирование</h2>
           <span>{backups.length} копий</span>
         </div>
         <div className="surface-body settings-actions">
@@ -753,13 +792,13 @@ export function Settings({
       </section>
       <section className="surface" hidden={section !== "advanced"}>
         <div className="surface-title">
-          <h2>Изоляция данных</h2>
+          <h2><ToolIcon name="lock" className="settings-badge lock" />Изоляция данных</h2>
         </div>
         <div className="surface-body">
           <ul className="plain-list">
             <li>Калькулятор: отдельная база и экспорт расчётов.</li>
             <li>Сканер: отдельные задания и шаблоны факсимиле.</li>
-            <li>Опыт по договорам: самостоятельный реестр.</li>
+            <li>Реестр договоров хранит сведения об исполнении, актах и оплатах.</li>
             <li>Кадры: отдельный реестр и собственные документы.</li>
             <li>
               Закупки: отдельная база; связи создаются только явным снимком
@@ -770,7 +809,7 @@ export function Settings({
       </section>
       <section className="surface" hidden={section !== "advanced"}>
         <div className="surface-title">
-          <h2>Контроль вложений</h2>
+          <h2><ToolIcon name="search" className="settings-badge search" />Контроль вложений</h2>
         </div>
         <div className="surface-body settings-actions">
           <p>
@@ -809,7 +848,7 @@ export function Settings({
       {workspaceAccess.editor && restorePath && (
         <ConfirmDialog
           title="Заменить данные?"
-          message={`После проверки файла «${restorePath.split(/[\\/]/).pop()}» программа заменит данные и вложения разделов из архива. Перед заменой в папке backups будет создана страховочная копия всех текущих данных без шифрования. Проверьте, кому доступна эта папка.`}
+          message={`После проверки файла «${restorePath.split(/[\\/]/).pop()}» программа заменит данные и вложения разделов из архива. Перед заменой в папке backups будет создана страховочная копия всех текущих данных ${backupPolicy?.policy.protection ? "с паролем этого сеанса" : "без шифрования"}. Проверьте, кому доступна эта папка.`}
           confirmLabel="Восстановить данные"
           onClose={() => setRestorePath("")}
           onConfirm={restore}
@@ -838,7 +877,7 @@ export function About() {
     <div className="about-layout">
       <section className="surface about-hero">
         <div className="surface-body">
-          <div className="brand-mark large">СБК</div>
+          <img className="brand-mark large" src="/sbk-tools.svg" alt="" />
           <h2>СБК Инструменты</h2>
           <p>
             Открытый набор независимых настольных инструментов для расчётов,
@@ -855,25 +894,27 @@ export function About() {
       </section>
       <section className="surface">
         <div className="surface-title">
-          <h2>Приватность</h2>
+          <h2><ToolIcon name="lock" className="settings-badge lock" />Приватность</h2>
         </div>
         <div className="surface-body">
           <p>
             Расчёты, реестры, обработка документов и OCR работают локально.
-            В рабочем окне ИИ выбранный материал отправляется указанной модели
+            В разделе «ИИ-помощник» выбранный материал отправляется указанной модели
             только после нажатия кнопки отправки. При внешнем подключении этот
             материал получает выбранный сервис.
           </p>
           <p>
             В «Моих устройствах» для совместной работы требуется согласие второго участника.
             Имена, сообщения, задачи и ссылки шифруются на устройстве. В зависимости от выбора
-            обмен идёт через общую папку или сервер СБК. В СБК Remote можно отдельно показать
-            изображение, поделиться текстом или передать выбранный документ. Содержимое шифруется
-            перед отправкой. Чтобы закончить сеанс, закройте вкладку СБК Remote.
+            обмен идёт через общую папку или сервер СБК.
           </p>
           <p>
-            Для удалённой помощи доступны RustDesk и MeshCentral. В установщик Windows входит
-            MeshCentral Assistant. Он открывается вручную по приглашению из «Моих устройств».
+            В разделе «Разовая помощь · EnotDesk» открывается отдельное окно. На Windows после
+            вашего согласия специалист сможет видеть экран, управлять мышью и клавиатурой
+            и обмениваться файлами. Сверьте адрес сервера и имя специалиста. Для завершения
+            помощи закройте окно EnotDesk на Windows. Переключение вкладок СБК сеанс не завершает.
+          </p>
+          <p>
             Совместный запуск RustDesk и СБК на Windows включается отдельно.
             Пароли и полученные файлы СБК не записывает в рабочую базу.
           </p>
@@ -881,7 +922,7 @@ export function About() {
       </section>
       <section className="surface">
         <div className="surface-title">
-          <h2>Компоненты и лицензии</h2>
+          <h2><ToolIcon name="contracts" className="settings-badge contracts" />Компоненты и лицензии</h2>
         </div>
         <div className="surface-body">
           <dl className="license-list">
@@ -908,6 +949,14 @@ export function About() {
             <div>
               <dt>LibreOffice</dt>
               <dd>MPL-2.0 / LGPLv3+</dd>
+            </div>
+            <div>
+              <dt>EnotDesk · клиент разовой помощи для Windows</dt>
+              <dd>AGPL-3.0-or-later. Исходники и лицензия входят в папку EnotDesk в установочной версии Windows.</dd>
+            </div>
+            <div>
+              <dt>Диаграммы в PDF · pdf-lib, fontkit и Noto Sans</dt>
+              <dd>MIT и SIL OFL 1.1. Полные тексты в THIRD_PARTY_LICENSES.</dd>
             </div>
             <div>
               <dt>PDFium и Python-библиотеки</dt>

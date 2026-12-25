@@ -34,3 +34,10 @@ describe("staff requirements", () => {
     expect(document).not.toHaveProperty("relativePath");
   });
 });
+
+it("не засчитывает подготовительный курс и документ с неизвестным сроком как действующий сертификат", () => {
+  for (const document of [
+    {...emptyStaffDocument(), name:"Курс подготовки к CISSP", unlimited:true},
+    {...emptyStaffDocument(), name:"CISSP", expiresDate:"2028-02-31"},
+  ]) expect(staffRequirements({...emptyStaff(), documents:[document]}).missing).toContain("Действующий сертификат");
+});

@@ -1,0 +1,191 @@
+.topbar-actions .home-layout-trigger {
+  color: var(--primary-hover);
+  border-color: #d7d9ff;
+  background: #f5f5ff;
+}
+.topbar-actions .home-layout-trigger:hover { background: #e9ebff; }
+@media (max-width: 640px) {
+  .home-layout-trigger span { display: none; }
+}
+@media (max-width: 412px) {
+  .topbar-actions:has(.home-layout-trigger) .workspace-access-chip {
+    width: 34px;
+    flex: none;
+    justify-content: center;
+  }
+  .topbar-actions:has(.home-layout-trigger) .workspace-access-chip > span { display: none; }
+}
+.dialog:has(> .home-editor-list) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.dialog:has(> .home-editor-list) > .dialog-header,
+.home-editor-footer,
+.home-editor-info { flex: none; }
+.home-editor-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  padding: 10px 18px 4px;
+  scroll-padding: 7px;
+}
+.home-editor-block {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 6px 0;
+  position: relative;
+}
+.home-editor-block.expanded {
+  border-color: #a6a7fc;
+  box-shadow: 0 2px 6px #3838850c;
+}
+.home-editor-block.off { background: #f7f8fc; }
+.home-editor-block.off .home-block-icon { color: #64708c; background: #e8ebf3; }
+.home-editor-block.off .home-row-title { color: var(--text-muted); }
+.home-editor-block.moving { background: #eef0ff; border-color: #8884ec; }
+.home-editor-block:is(.before, .after)::after {
+  content: "";
+  position: absolute;
+  height: 3px;
+  background: var(--primary);
+  inset-inline: 5px;
+  border-radius: 3px;
+  pointer-events: none;
+}
+.home-editor-block.before::after { top: -5px; }
+.home-editor-block.after::after { bottom: -5px; }
+.home-editor-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 28px 30px minmax(0, 1fr) 30px 30px 48px;
+  gap: 3px;
+  min-height: 50px;
+  padding: 4px 10px 4px 3px;
+}
+.home-grip, .home-block-icon, .home-move, .home-switch { display: grid; place-items: center; }
+.home-grip {
+  height: 100%;
+  cursor: grab;
+  color: #8491a8;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.home-grip:active { cursor: grabbing; color: var(--primary); }
+.home-block-icon { height: 30px; border-radius: 9px; color: #5750d5; background: #ebebff; }
+.home-block-icon svg { width: 17px; height: 17px; }
+.home-block-icon.payments { color: #057c69; background: #ddf6f0; }
+.home-block-icon:is(.calendar,.registries) { color: #2464ba; background: #e7f2ff; }
+.home-block-icon.alerts { color: #975408; background: #fff1d6; }
+.home-block-icon.storage { color: #415276; background: #edf0f7; }
+.home-row-title, .home-item-toggle {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.4;
+  padding: 6px 5px 6px 8px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.home-item-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+}
+.home-item-toggle > span { min-width: 0; }
+.home-item-toggle small {
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.home-item-toggle svg { color: var(--primary); flex: none; transform: rotate(90deg); }
+.home-item-toggle[aria-expanded=true] svg { transform: rotate(-90deg); }
+.home-move {
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  height: 31px;
+  color: var(--text-secondary);
+}
+.home-move:disabled { opacity: .24; cursor: default; }
+.home-move:enabled:hover, .home-item-toggle:hover { background: #eff0ff; color: var(--primary-hover); }
+.home-move.up svg { transform: rotate(-90deg); }
+.home-move.down svg { transform: rotate(90deg); }
+.home-switch { position: relative; height: 34px; }
+.home-switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.home-switch span {
+  width: 35px;
+  border-radius: 12px;
+  padding: 3px;
+  background: #8691a9;
+  pointer-events: none;
+}
+.home-switch span::after {
+  content: "";
+  display: block;
+  background: white;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #1c24563d;
+}
+.home-switch input:checked + span { background: var(--primary); }
+.home-switch input:checked + span::after { transform: translateX(15px); }
+.home-switch input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 3px; }
+.home-item-options {
+  padding: 9px 14px;
+  background: #f7f8ff;
+  border-radius: 0 0 12px 12px;
+  border-top: 1px solid #e1e4f8;
+  display: grid;
+  gap: 2px 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr));
+}
+.home-item-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 6px 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.home-item-options label:hover { color: var(--primary); }
+.home-item-options input { margin: 0; flex: none; width: 16px; height: 16px; accent-color: var(--primary); }
+.home-editor-info { padding: 4px 20px 14px; color: var(--text-secondary); font-size: 12px; }
+.home-editor-info strong { color: var(--danger); }
+.home-editor-footer .link-button { margin-right: auto; font-size: 12px; font-weight: 600; min-height: 32px; }
+@media (max-width: 560px) {
+  .home-editor-list { padding-inline: 8px; }
+  .home-editor-row { grid-template-columns: 22px minmax(0,1fr) 26px 26px 40px; gap: 1px; padding-right: 4px; }
+  .home-block-icon, .home-item-toggle small { display: none; }
+  .home-item-toggle { justify-content: space-between; }
+  .home-row-title, .home-item-toggle { font-size: 12px; padding-inline: 4px; }
+  .home-editor-info { padding-inline: 14px; }
+  .dialog-actions.home-editor-footer { padding: 10px; gap: 5px; }
+  .home-editor-footer .link-button { font-size: 11px; }
+  .home-editor-footer :is(.primary, .secondary) { padding-inline: 8px; }
+}
+@media (max-height: 460px) {
+  .dialog:has(> .home-editor-list) > .dialog-header,
+  .dialog-actions.home-editor-footer { padding-block: 6px; min-height: 0; }
+  .dialog:has(> .home-editor-list) > .dialog-header p { display: none; }
+  .home-editor-info { padding-block: 3px; }
+}

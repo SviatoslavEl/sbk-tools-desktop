@@ -120,9 +120,11 @@ pub(super) async fn scanner_prepare_preview(app: tauri::AppHandle, background: b
         let Some(runtime) = scanner_runtime_root(&app) else {
             return;
         };
-        if verify_packaged_runtime(Path::new(command.get_program()), &runtime).is_err() {
+        let Ok(program) = verify_packaged_runtime(Path::new(command.get_program()), &runtime)
+        else {
             return;
-        }
+        };
+        let command = Command::new(program);
         let Ok(mut slot) = SLOT.lock() else { return };
         if network_diagnostics::gate().connected()
             && slot.prepare(phase, || spawn(command, runtime))

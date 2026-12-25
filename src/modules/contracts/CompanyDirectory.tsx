@@ -1,3 +1,6 @@
+import { preservePaymentFields } from "./paymentGuard";
+import { visibleRegistration } from "./companies";
+import {eligibleLicense} from "./evidence";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { openDocumentPath as openPath, networkAccessIsPaused, networkPausedMessage } from "../../lib/networkDiagnostics";
@@ -116,6 +119,9 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
         updatedAt: now,
       }] }).companies;
       if (!normalized) throw new Error("Укажите полное название компании.");
+      if(currentPrevious && (["name","inn","ogrn"] as const).some(key=>currentPrevious[key]!==normalized[key])){
+        normalized.nameHistory=[...(currentPrevious.nameHistory??[]),{name:currentPrevious.name,inn:currentPrevious.inn,ogrn:currentPrevious.ogrn,to:now.slice(0,10)}];
+      }
       const errors = validateCompany({ ...normalized, inn: company.inn || "" }, fresh.directory.companies);
       if (errors.length) throw new Error(errors.join(" "));
       if (
@@ -162,18 +168,22 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
   );
 
   const persistContractThenDirectory = useCallback(
-    async (item: ContractData, id?: string) => {
+    async (item: ContractData, id?: string, expectedUpdatedAt?:string) => {
       const fresh = await prepareMutation();
+      if(expectedUpdatedAt!==undefined && (fresh.records.find(r=>r.id===id)?.updatedAt??"")!==expectedUpdatedAt)throw new Error("Карточка изменилась. Обновите список и повторите сверку.");
       const selectionErrors = contractCompanySelectionErrors(item, fresh.directory.companies);
       if (selectionErrors.length) throw new Error(selectionErrors.join(" "));
       const merged = mergeCompaniesFromContracts(fresh.directory, [item]);
-      const linked = linkContractToDirectory(item, merged.directory.companies);
-      if (fresh.updates.length) await updateContractsAndCompanyDirectoryAtomic(fresh.updates, fresh.directory);
+      const previous=fresh.records.find(r=>r.id===id)?.payload;
+      const linked = preservePaymentFields(previous,linkContractToDirectory(item, merged.directory.companies));
+      const otherUpdates=fresh.updates.filter(update=>update.id!==id);
+      if (otherUpdates.length) await updateContractsAndCompanyDirectoryAtomic(otherUpdates, fresh.directory);
       const saved = await saveContractWithCompanyDirectoryAtomic(
         `${linked.number} — ${linked.customer}`,
         linked,
         merged.directory,
         id,
+        ...(expectedUpdatedAt===undefined?[]:[expectedUpdatedAt]),
       );
       return saved;
     },
@@ -208,8 +218,9 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
     const selectionErrors = items.flatMap((item, index) => contractCompanySelectionErrors(item.payload, fresh.directory.companies).map((error) => `Строка ${index + 1}: ${error}`));
     if (selectionErrors.length) throw new Error(selectionErrors.join(" "));
     const merged = mergeCompaniesFromContracts(fresh.directory, items.map((item) => item.payload));
+    const previous = new Map(fresh.records.map(row=>[row.id,row.payload]));
     const updates = items.map((item) => {
-      const payload = linkContractToDirectory(item.payload, merged.directory.companies);
+      const payload = preservePaymentFields(previous.get(item.id),linkContractToDirectory(item.payload, merged.directory.companies));
       return { id: item.id, title: `${payload.number} — ${payload.customer}`, payload };
     });
     const allUpdates = new Map([...fresh.updates, ...updates].map((update) => [update.id, update]));
@@ -251,6 +262,7 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
 
   return {
     companies: directory.companies,
+    freshCompanies: async () => (await prepareMutation()).directory.companies,
     loading: snapshot.loading,
     refreshing: snapshot.refreshing,
     stale: snapshot.stale,
@@ -276,6 +288,7 @@ export function CompanyNameField({
   companies,
   role,
   required,
+  disabled,
   wide,
   onChange,
 }: {
@@ -285,11 +298,12 @@ export function CompanyNameField({
   companies: CompanyCard[];
   role: "ours" | "counterparty";
   required?: boolean;
+  disabled?: boolean;
   wide?: boolean;
   onChange: (name: string, id: string) => void;
 }) {
   const resolution = resolveCompanyReference(companyId, value, companies);
-  const available = companies
+  const available = companies.filter(c=>!c.accessDenied)
     .filter(
       (company) =>
         (!company.archived && company.scope === (role === "ours" ? "internal" : "external")) ||
@@ -313,6 +327,7 @@ export function CompanyNameField({
           aria-label={`${label}: выбор из справочника`}
           aria-invalid={resolution.ambiguous}
           required={required || resolution.ambiguous}
+          disabled={disabled}
           value={manual ? "__manual" : selectedValue}
           onChange={(event) => {
             if (event.target.value === "__manual") {
@@ -334,7 +349,7 @@ export function CompanyNameField({
           </option>
           {available.map((company) => (
             <option key={company.id} value={company.id}>
-              {company.shortName || company.name}{company.archived ? company.id === companyId ? " (в архиве — текущая связь)" : " (в архиве)" : ""} · ИНН {company.inn || "не указан"} · ID {company.id}
+              {company.shortName || company.name}{company.archived ? company.id === companyId ? " (в архиве — текущая связь)" : " (в архиве)" : ""} · ИНН {company.restrictedFields?.includes("inn") ? "скрыт" : company.inn || "не указан"} · ID {company.id}
             </option>
           ))}
           <option value="__manual">+ Ввести новую компанию</option>
@@ -343,6 +358,7 @@ export function CompanyNameField({
       {(manual || available.length === 0) && (
         <input
           required={required}
+          disabled={disabled}
           aria-label={`${label}: название`}
           value={value}
           onChange={(event) => onChange(event.target.value, "")}
@@ -379,7 +395,9 @@ export function CompanyDirectoryDialog({
       companies
         .filter((company) => {
           if (filter !== "all" && company.scope !== filter) return false;
-          return [company.name, company.shortName, company.inn, company.ogrn, ...companyDocumentFields(company), ...company.authorizedSigners.flatMap((person) => [person.fullName, person.position, person.powerOfAttorneyNumber])]
+          if(company.accessDenied)return false;
+          const registration=visibleRegistration(company);
+          return [company.name, company.shortName, registration.inn, registration.ogrn, ...companyDocumentFields(company), ...company.authorizedSigners.flatMap((person) => [person.fullName, person.position, person.powerOfAttorneyNumber])]
             .join(" ")
             .toLocaleLowerCase("ru")
             .includes(search.toLocaleLowerCase("ru"));
@@ -498,8 +516,8 @@ export function CompanyDirectoryDialog({
                           </span>
                         </td>
                         <td>
-                          {company.inn || "—"}
-                          {company.kpp ? ` / ${company.kpp}` : ""}
+                          {company.restrictedFields?.includes("inn") ? "ИНН скрыт" : company.inn || "—"}
+                          {visibleRegistration(company).kpp ? ` / ${company.kpp}` : ""}
                         </td>
                         <td>
                           {relationships.length
@@ -570,7 +588,7 @@ export function CompanyDirectoryDialog({
 }
 
 export function CompanyEditor({
-  company,
+  company,paymentLinks,
   companies,
   onClose,
   onSave,
@@ -583,6 +601,7 @@ export function CompanyEditor({
   onSave: (company: CompanyCard, attachmentSessionId?: string) => Promise<void>;
   readOnly?: boolean;
   unsavedSeed?: boolean;
+  paymentLinks?:{id:string;label:string;open:()=>void}[];
 }) {
   const [item, setItem] = useState(() => structuredClone(company));
   const [viewingCard] = useState(readOnly);
@@ -597,7 +616,7 @@ export function CompanyEditor({
   const staging = useRef({ active: true, busy: false, used: false });
   const innHintId = useId();
   const innValidation = validateCompanyInn(item, companies);
-  const innMessage = innValidation.error || innValidation.warning;
+  const innMessage = item.restrictedFields?.includes("inn") ? "ИНН скрыт" : innValidation.error || innValidation.warning;
   useEffect(() => {
     const session = staging.current;
     session.active = true;
@@ -665,7 +684,10 @@ export function CompanyEditor({
       setError(`Не удалось открыть доверенность: ${String(reason)}`);
     }
   };
-  if (viewingCard) return <CompanyReadCard company={item} companies={companies} onClose={onClose} />;
+  const receipts=paymentLinks?.length ? <details className="company-payment-links"><summary>Этапы и оплаты · {paymentLinks.length}</summary>
+    {paymentLinks.map(link=><button type="button" key={link.id} disabled={saving||uploading||JSON.stringify(item)!==savedSnapshot} className="link-button" onClick={link.open}>Договор {link.label}</button>)}
+  </details> : null;
+  if (viewingCard) return <CompanyReadCard payments={receipts} company={item} companies={companies} onClose={onClose} />;
   return (<>
     <DrawerBackdrop onClose={requestClose}>
     <aside
@@ -687,6 +709,7 @@ export function CompanyEditor({
         {error && <div className="notice error" role="alert">{error}</div>}
         {readOnly && <p className="notice warning" role="status">Редактирование недоступно. Введённые данные остались в открытой форме.</p>}
         <p className="registry-save-status" role="status">{saving ? "Сохраняем компанию…" : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений"}</p>
+        {receipts}
         <h3>Карточка</h3>
         <div className="form-grid">
           <label className="wide">
@@ -704,6 +727,13 @@ export function CompanyEditor({
               onChange={(event) => update("shortName", event.target.value)}
             />
           </label>
+          <label>Тип регистрации
+            <select value={item.legalType??""} onChange={event=>update("legalType",event.target.value as CompanyCard["legalType"]||undefined)}>
+              <option value="">Не уточнён</option><option value="domestic">Российская организация</option>
+              <option value="branch">Филиал в РФ</option><option value="individual">ИП в РФ</option>
+              <option value="foreign">Иностранная организация</option>
+            </select>
+          </label>
           <label>
             ИНН
             <input
@@ -711,17 +741,17 @@ export function CompanyEditor({
               aria-invalid={Boolean(innValidation.error)}
               aria-describedby={`${innHintId}${innMessage ? ` ${innHintId}-message` : ""}`}
               inputMode="numeric"
-              value={item.inn}
+              disabled={item.restrictedFields?.includes("inn")} value={visibleRegistration(item).inn}
               onChange={(event) => update("inn", event.target.value)}
             />
-            <small id={innHintId} className="help-text">{companyInnFormatHint}</small>
+            <small id={innHintId} className="help-text">{item.legalType==="foreign" ? "Российский ИНН при наличии." : item.scope==="internal" ? "Для российского участника закупки требуется ИНН. Проверьте 10 или 12 цифр." : companyInnFormatHint}</small>
             {innMessage && <small id={`${innHintId}-message`} className={innValidation.error ? "field-error" : "notice warning"} role="status">{innMessage}</small>}
           </label>
           <label>
             КПП
             <input
               inputMode="numeric"
-              value={item.kpp}
+              disabled={item.restrictedFields?.includes("kpp")} value={visibleRegistration(item).kpp}
               onChange={(event) => update("kpp", event.target.value)}
             />
           </label>
@@ -729,7 +759,7 @@ export function CompanyEditor({
             ОГРН
             <input
               inputMode="numeric"
-              value={item.ogrn}
+              disabled={item.restrictedFields?.includes("ogrn")} value={visibleRegistration(item).ogrn}
               onChange={(event) => update("ogrn", event.target.value)}
             />
           </label>
@@ -748,7 +778,9 @@ export function CompanyEditor({
             />
           </label>
         </div>
-        <CompanyDocumentsEditor documents={item.documents ?? []} onChange={(documents) => update("documents", documents)}
+        {!!item.nameHistory?.length&&<details className="experience-panel"><summary>История реквизитов</summary>{visibleRegistration(item).nameHistory?.map((h,i)=><p key={i}>{h.name} · ИНН {h.inn||"—"} · ОГРН {h.ogrn||"—"} · до {h.to}</p>)}</details>}
+        {(item.documents??[]).some(d=>d.type==="Лицензия")&&<LicenseCheck item={item}/>}
+        <CompanyDocumentsEditor ownerId={item.id} documents={item.documents ?? []} onChange={(documents) => update("documents", documents)}
           upload={upload} readOnly={readOnly} revealKey={revealInvalidBlocks} />
         {item.scope === "internal" && <>
           <div className="inline-heading">
@@ -1006,4 +1038,18 @@ export function CompanyEditor({
     {discardConfirmation}
   </>
   );
+}
+
+function LicenseCheck({item}:{item:CompanyCard}){
+  const [scope,setScope]=useState(""),[date,setDate]=useState(""),[points,setPoints]=useState("");
+  const ok=eligibleLicense(item,item.id,scope,points.split(",").map(x=>x.trim()).filter(Boolean),date);
+  return <details className="experience-panel">
+    <summary>Проверить лицензию для закупки</summary>
+    <div className="form-grid">
+      <label>Область действия<input value={scope} onChange={e=>setScope(e.target.value)}/></label>
+      <label>Нужные пункты через запятую<input value={points} onChange={e=>setPoints(e.target.value)}/></label>
+      <label>Контрольная дата<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+    </div>
+    <p role="status">{!date||!scope.trim()?"Укажите область действия и контрольную дату.":ok?"Подходит по проверенному файлу этой компании.":"Нет совпадения. Проверьте владельца, область, пункты, срок и сверку файла."}</p>
+  </details>;
 }

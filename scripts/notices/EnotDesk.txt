@@ -1,0 +1,18 @@
+EnotDesk v0.6.30
+Copyright © 2026 the EnotDesk authors.
+GNU Affero General Public License, version 3 or later (AGPL-3.0-or-later)
+
+This directory contains the unmodified portable Windows client from
+https://github.com/Flint-sega/enotdesk/releases/tag/v0.6.30
+The corresponding source and build scripts accompany it in SOURCE.tar.gz.
+Source revision 1dca6436de6a4bed32fde3388022850986475edf
+https://github.com/Flint-sega/enotdesk/tree/1dca6436de6a4bed32fde3388022850986475edf
+See LICENSE for the complete license. No warranty is provided.
+
+Переносимый клиент EnotDesk входит в комплект «СБК Инструменты»
+для разовой помощи по запросу пользователя. Установка СБК сама
+не запускает клиент и не настраивает постоянный доступ.
+Перед запросом помощи сверьте адрес сервера и имя специалиста.
+При согласии специалист сможет видеть экран, управлять компьютером
+и обмениваться файлами. Если не узнаёте специалиста, отклоните запрос.
+Закрытие окна помощи завершает сеанс.

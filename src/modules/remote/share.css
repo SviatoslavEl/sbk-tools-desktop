@@ -44,7 +44,7 @@
 .remote-share .rs-picker input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 .remote-share .rs-picker:focus-within { outline: 2px solid var(--primary); outline-offset: 3px; }
 .remote-share .rs-actions svg { width: 17px; height: 17px; color: var(--primary); }
-.remote-share .rs-actions > :hover, .remote-share .rs-clear:hover, .remote-share .rs-tools button:enabled:hover {
+.remote-share .rs-actions > button:enabled:hover, .remote-share .rs-picker:hover, .remote-share .rs-clear:hover, .remote-share .rs-tools button:enabled:hover {
   color: var(--primary);
   border-color: var(--primary);
 }
@@ -116,4 +116,69 @@
   border: 3px solid var(--pointer-color);
   border-radius: var(--pointer-shape);
   box-shadow: inset 0 0 0 1px white, 0 0 0 2px white, 0 1px 5px 2px #10172a70;
+}
+
+.remote-share .rs-invite, .remote-share .rs-request {
+  display: flex;
+  gap: 8px 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--primary-soft);
+  overflow-wrap: anywhere;
+}
+.remote-share .rs-invite p { flex: 1 1 225px; }
+.remote-share .rs-request { border-left: 4px solid var(--primary); }
+.remote-share .rs-request p { flex-basis: 100%; }
+.remote-share .rs-request .rs-actions { flex: 1 1 100%; }
+.remote-share button.rs-primary {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 8px 12px;
+  color: #fff;
+  background: var(--primary);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: normal;
+}
+.remote-share button.rs-primary svg { width: 18px; height: 18px; flex: none; }
+.remote-share button.rs-primary:enabled:hover { color: #fff; background: var(--primary-hover); }
+.remote-share .rs-actions > button:disabled, .remote-share button.rs-primary:disabled {
+  color: var(--text-secondary);
+  background: var(--surface-muted, var(--surface));
+  border-color: var(--line);
+  cursor: not-allowed;
+  opacity: 1;
+}
+.remote-share .rs-viewer {
+  box-sizing: border-box;
+  background: var(--surface);
+  color: var(--text);
+  border: 0;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  padding: 12px 16px;
+  margin: 0;
+  overflow: auto;
+}
+.remote-share .rs-viewer[open] {
+  display: grid;
+  gap: 8px;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.remote-share .rs-viewer .rs-board { grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+.remote-share .rs-viewer .rs-mat { min-height: 0; align-items: center; background: #19212c; container-type: size; }
+.remote-share .rs-viewer button.rs-image { max-width: 100%; max-height: 100%; }
+.remote-share .rs-viewer .rs-image img { width: 100%; height: auto; max-height: none; }
+@container (max-width: 520px) {
+  .remote-share .rs-invite button { width: 100%; }
 }

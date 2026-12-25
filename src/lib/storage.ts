@@ -82,6 +82,10 @@ export interface BackupListItem extends BackupInfo {
   pinned: boolean;
 }
 export interface BackupVerification {
+  records?: Record<string, number>;
+  attachments?: number;
+  missingLinks?: number;
+  missingByModule?: Record<string, number>;
   sha256: string;
   createdAt: string;
   modules: string[];
@@ -90,6 +94,8 @@ export interface BackupVerification {
 }
 
 export interface SpreadsheetData {
+  /** When supplied, non-date columns are literal text and the table gets filters. */
+  dateColumns?: number[];
   sheetName?: string;
   rows: string[][];
 }
@@ -121,7 +127,7 @@ async function invokeMutation<T>(
 ): Promise<T> {
   const module = typeof args?.module === "string" ? args.module : undefined;
   const affectsRecords = ["upsert_record", "import_records_atomic", "update_records_atomic", "archive_record", "archive_records", "delete_record", "delete_records", "restore_history_version"].includes(command);
-  const affectsContracts = ["import_contracts_with_company_directory_atomic", "update_contracts_and_company_directory_atomic", "save_contract_with_company_directory_atomic"].includes(command)
+  const affectsContracts = ["save_payment_changes", "import_contracts_with_company_directory_atomic", "update_contracts_and_company_directory_atomic", "save_contract_with_company_directory_atomic"].includes(command)
     || (["save_draft", "clear_draft"].includes(command) && module === "contract-experience" && args?.key === "company-directory-v1");
   const affectsWorkspace = ["restore_backup", "restore_encrypted_backup"].includes(command);
   const endMutation = affectsContracts ? beginUiListMutation("contract-experience") : affectsRecords || affectsWorkspace ? beginUiListMutation(affectsWorkspace ? undefined : module) : undefined;
@@ -249,19 +255,14 @@ export interface ContractReportData {
     disclosureStatus: string;
   }>;
 }
-export async function writeContractReportDocx(
+export async function writeContractOutput(
   path: string,
-  data: ContractReportData,
-): Promise<void> {
-  if (!isTauri()) throw new Error("Экспорт DOCX доступен в desktop-версии");
-  await invoke("write_contract_report_docx", { path, data });
-}
-export async function writeContractReportPdf(
-  path: string,
-  data: ContractReportData,
-): Promise<void> {
-  if (!isTauri()) throw new Error("Экспорт PDF доступен в desktop-версии");
-  await invoke("write_contract_report_pdf", { path, data });
+  output: {kind:"csv"|"listing"} | {kind:"workbook"; data:SpreadsheetData} | {kind:"docx"|"pdf"; data:ContractReportData},
+  records: StoredRecord[],
+) {
+  if(!isTauri()) throw Error("Экспорт доступен в настольном приложении.");
+  const versions=records.map(({id,updatedAt,payload})=>({id,updatedAt,payload}));
+  await invoke("write_contract_output", {path,output,versions});
 }
 
 export async function writeXlsx(
@@ -287,13 +288,14 @@ export async function listRecords<T>(
 }
 
 /** A fresh readonly native snapshot; only UI consumers may cache its result. */
-export async function readContractWorkspace<T, D>(): Promise<{ records: StoredRecord<T>[]; directory: D | null }> {
+export async function readContractWorkspace<T, D>(): Promise<{ records: StoredRecord<T>[]; directory: D | null; ledger?:import("../modules/payments/types").Ledger }> {
   if (isTauri()) return invoke("read_contract_workspace");
   const [records, directory] = await Promise.all([
     listRecords<T>("contract-experience"),
     readDraft<D>("contract-experience", "company-directory-v1"),
   ]);
-  return { records, directory };
+  const ledger = await readDraft<import("../modules/payments/types").Ledger>("contract-experience","payments-ledger-v1");
+  return ledger ? { records, directory, ledger } : { records, directory };
 }
 
 export async function recordHistory(
@@ -322,6 +324,7 @@ export async function saveRecord<T>(
   title: string,
   payload: T,
   id?: string,
+  expectedUpdatedAt?: string,
 ): Promise<StoredRecord<T>> {
   if (isTauri())
     return invokeMutation<StoredRecord<T>>("upsert_record", {
@@ -329,8 +332,10 @@ export async function saveRecord<T>(
       id: id || null,
       title,
       payload,
+      ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
     });
   const records = readFallback<T>(module);
+  if (expectedUpdatedAt && !records.some(r => r.id === id && !r.archived && r.updatedAt === expectedUpdatedAt)) throw new Error("Запись изменилась. Сравните с последней версией.");
   const now = new Date().toISOString();
   const record: StoredRecord<T> = {
     id: id || crypto.randomUUID(),
@@ -486,11 +491,12 @@ export async function saveContractWithCompanyDirectoryAtomic<T, D>(
   payload: T,
   directory: D,
   id?: string,
+  expectedUpdatedAt?: string,
 ): Promise<StoredRecord<T>> {
   if (isTauri())
     return invokeMutation<StoredRecord<T>>(
       "save_contract_with_company_directory_atomic",
-      { id: id || null, title, payload, directory },
+      { id: id || null, title, payload, directory, expectedUpdatedAt: expectedUpdatedAt??null },
     );
   const recordsKey = fallbackKey("contract-experience");
   const draftKey = "sbk-tools:draft:contract-experience:company-directory-v1";
@@ -501,6 +507,7 @@ export async function saveContractWithCompanyDirectoryAtomic<T, D>(
     const now = new Date().toISOString();
     const recordId = id || crypto.randomUUID();
     const existing = records.find((record) => record.id === recordId);
+    if(expectedUpdatedAt!==undefined&&(existing?.archived||(existing?.updatedAt??"")!==expectedUpdatedAt)) throw new Error("Карточка изменилась. Повторите сверку.");
     const saved: StoredRecord<T> = {
       id: recordId,
       title,
@@ -640,9 +647,15 @@ export async function readTextFile(path: string): Promise<string> {
   return invoke<string>("read_text_file", { path, maxBytes: 20 * 1024 * 1024 });
 }
 
-export async function createBackup(module?: ModuleId): Promise<BackupInfo> {
+export async function setBackupSessionPassword(password: string, mirror?: string): Promise<void> {
+  if (!isTauri()) throw new Error("Защита доступна в установленном приложении.");
+  await invokeMutation("set_backup_session_password", { password, mirror: mirror || null });
+}
+
+export async function createBackup(module?: ModuleId, automaticProtection?: "session-password" | "plain"): Promise<BackupInfo> {
   if (!isTauri()) throw new Error("Резервные копии доступны в desktop-версии");
   return invokeMutation<BackupInfo>("create_backup", {
+    automaticProtection: automaticProtection ?? null,
     module: module || null,
   });
 }
@@ -651,6 +664,7 @@ export async function createRegistryArchive(
   path: string,
   recordIds?: string[],
   attachmentPaths?: string[],
+  records?: StoredRecord[],
 ): Promise<BackupInfo> {
   if (!isTauri())
     throw new Error("Архив со вложениями доступен в desktop-версии");
@@ -659,6 +673,7 @@ export async function createRegistryArchive(
     path,
     recordIds: recordIds || null,
     attachmentPaths: attachmentPaths || null,
+    ...(records ? {versions:records.map(({id,updatedAt,payload})=>({id,updatedAt,payload}))} : {}),
   });
 }
 export async function createEncryptedBackup(
@@ -770,4 +785,45 @@ export async function clearDraft(
 export async function pruneHistory(limit: number): Promise<number> {
   if (!isTauri()) return 0;
   return invokeMutation<number>("prune_history", { limit });
+}
+
+export interface ReceiptRequest {
+  firstTransfer?: boolean;
+  timeZone?:string;
+  root:string;
+  revision:number;
+  records:{id:string;expectedUpdatedAt:string;fields:Partial<import("../modules/contracts/types").ContractData>}[];
+  operations:import("../modules/payments/types").Operation[];
+  action:string; source:string; batchId?:string;
+}
+
+/** Desktop commits records, their history and the journal in one transaction. */
+export async function savePaymentChanges(request:ReceiptRequest){
+  if(isTauri())return invokeMutation<number>("save_payment_changes",{request});
+  const module="contract-experience", key=fallbackKey(module), ledgerKey="sbk-tools:draft:contract-experience:payments-ledger-v1";
+  const before=localStorage.getItem(key), old=localStorage.getItem(ledgerKey);
+  const ledger:import("../modules/payments/types").Ledger=old?JSON.parse(old).value:{revision:0,operations:[],audit:[]};
+  const source=readFallback<import("../modules/contracts/types").ContractData>(module);
+  const byId=new Map(source.filter(s=>!s.archived).map(s=>[s.id,s]));
+  const now=new Date().toISOString();
+  if(ledger.revision!==request.revision)throw new Error("Журнал изменился. Обновите список.");
+  for(const change of request.records){
+    const row=byId.get(change.id);
+    if(!row||row.updatedAt!==change.expectedUpdatedAt)throw new Error("Карточка изменилась. Обновите список.");
+    row.payload={...row.payload,...change.fields};row.updatedAt=now;
+  }
+  const ops=new Map(ledger.operations.map(o=>[o.id,o]));
+  for(const op of request.operations)ops.set(op.id,op);
+  ledger.operations=[...ops.values()];ledger.revision++;
+  ledger.timeZone??=request.timeZone;
+  ledger.audit.push({at:now,author:"Предпросмотр",source:request.source,action:request.action,batchId:request.batchId,ids:request.operations.map(o=>o.id)});
+  try{
+    localStorage.setItem(ledgerKey,JSON.stringify({value:ledger,savedAt:now}));
+    writeFallback(module,source);
+  }catch(e){
+    for(const [k,v] of [[key,before],[ledgerKey,old]] as const)if(v==null)localStorage.removeItem(k);else localStorage.setItem(k,v);
+    throw e;
+  }
+  invalidateUiLists(module);
+  return ledger.revision;
 }

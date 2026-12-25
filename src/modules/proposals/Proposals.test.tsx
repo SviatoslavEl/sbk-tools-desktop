@@ -443,11 +443,11 @@ describe('starter forms in new proposals', () => {
     expect(exported.commercial.sections.slice(0, 3).map(section => section.title)).toEqual(['Этап', 'Общие сведения', 'Таблица объёма']);
     expect(JSON.stringify(exported)).not.toContain(original.familyId);
   });
-  it('offers one blank firm template per legal entity and recommends the selected company', () => {
+  it('offers only group companies and recommends the selected group company', () => {
     const issuer = { ...createProposal().issuer, name: 'ООО «ФБК Консалтинг»' };
     const view = nodes(ProposalStarterPicker({ issuer, disabled: false, onChange: vi.fn() }));
     expect(view.filter(node => node.type === 'option').map(node => node.props.value)).toEqual([
-      '', 'starter-company-fbk', 'starter-company-sbk', 'starter-company-teslatel', 'starter-company-strive',
+      '', 'starter-company-fbk', 'starter-company-sbk',
     ]);
   });
   it('keeps the chosen table through a save and reopening, and exports its contents without private notes', async () => {
@@ -483,6 +483,28 @@ describe('starter forms in new proposals', () => {
     expect(document.commercial.sections[0]).toMatchObject({ title: 'Приложение 1. Детализация предложения',
       blocks: [{ kind: 'table', rows: [sample.cells.map(text => [{ kind: 'text', text }])] }] });
     expect(JSON.stringify(document)).not.toMatch(/private-test-row|СЕКРЕТ/);
+  });
+  it.each([
+    ['starter-company-teslatel', 'Теслател'],
+    ['starter-company-strive', 'Страйв'],
+  ])('keeps %s only in existing drafts and saved offers, including export', async (id, name) => {
+    const data = proposal();
+    data.issuer.name = name;
+    data.template = { ...data.template, id, name };
+    data.starterForm = { version: 1, id, values: { scope: 'Услуга по старому бланку' } };
+    const picker = (value?: ProposalData['starterForm']) => nodes(ProposalStarterPicker({
+      issuer: data.issuer, template: data.template, value, disabled: false, onChange: vi.fn(),
+    })).filter(node => node.type === 'option');
+    expect(picker().map(node => node.props.value)).toEqual(['', 'starter-company-sbk', 'starter-company-fbk']);
+    expect(picker(data.starterForm).find(node => node.props.value === id)?.props.disabled).toBe(true);
+    runtime.store.records = [record('old-company', data)];
+    render({ openRecordId: 'old-company' });
+    await flush();
+    expect(nodes().find(node => node.type === ProposalStarterFields)?.props.value).toEqual(data.starterForm);
+    expect(runtime.store.save).not.toHaveBeenCalled();
+    const document = await buildProposalDocumentPublic(data, { mode: 'final' });
+    expect(document.layout.design?.id).toBe(id);
+    expect(JSON.stringify(document)).toContain('Услуга по старому бланку');
   });
   it('reopens and exports previously saved service forms by their original IDs', async () => {
     const data = proposal();
@@ -1239,7 +1261,7 @@ describe('proposal archive workflow', () => {
     await edit('proposal-title', 'Исходный предмет');
     expect(text()).toContain('Карточка сохранена');
     expect(text()).not.toContain('Несохранённые изменения…');
-    expect(text()).not.toContain('Черновик сохранён · карточка в базе не изменена');
+    expect(text()).not.toContain('Черновик сохранён отдельно');
     expect(button('Сохранить КП').props.disabled).toBe(true);
     expect(button('Архивировать').props.disabled).toBe(false);
     await click('Архивировать'); archiveConfirmation()!.props.onClose!(); await flush();

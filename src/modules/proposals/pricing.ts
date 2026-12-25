@@ -1,3 +1,4 @@
+import { halfUp, splitVatMinor } from "../calculator/money";
 import { VAT_RATES, type ProposalLine, type PublicLine, type PublicTotals, type Tax } from './types';
 
 export const MAX_PROPOSAL_LINES = 1000;
@@ -7,6 +8,7 @@ export class ProposalPricingError extends Error {
 }
 export function normalizeDecimal(value: string, decimals: number, label = 'Число', maximum = 1000000000000n): string {
   const normalized = String(value).trim().replace(/[\s\u00a0\u202f]/g, '').replace(',', '.');
+  if (!normalized) throw new ProposalPricingError(`${label}: укажите значение`);
   if (normalized.length > 40 || !/^\d+(?:\.\d+)?$/.test(normalized)) throw new ProposalPricingError(`${label}: введите неотрицательное десятичное число без экспоненты`);
   const [whole, fraction = ''] = normalized.split('.');
   if (fraction.length > decimals) throw new ProposalPricingError(`${label}: допускается не более ${decimals} знаков после запятой`);
@@ -18,7 +20,6 @@ function integer(value: string, scale: number): bigint {
   const [whole, fraction = ''] = value.split('.');
   return BigInt(whole) * 10n ** BigInt(scale) + BigInt(fraction.padEnd(scale, '0') || '0');
 }
-function halfUp(numerator: bigint, denominator: bigint): bigint { return (numerator * 2n + denominator) / (denominator * 2n); }
 function bounded(value: bigint): string {
   if (value > MAX_MONEY_MINOR) throw new ProposalPricingError('Сумма превышает допустимый предел 90 071 992 547 409,91 ₽');
   return value.toString();
@@ -41,10 +42,7 @@ export function priceProposalLine(line: ProposalLine): PublicLine {
   if (line.tax.kind !== 'none' && !(line.tax.kind === 'vat' && VAT_RATES.includes(line.tax.rate))) throw new ProposalPricingError('Неподдерживаемая ставка НДС', 'lines.tax', line.id);
   const tax: Tax = line.tax.kind === 'none' ? { kind: 'none' } : { kind: 'vat', rate: line.tax.rate };
   const base = halfUp(integer(quantity, 6) * integer(unitPrice, 4) * (10000n - integer(discountPercent, 2)), 1000000000000n);
-  const rate = tax.kind === 'vat' ? BigInt(tax.rate) : 0n;
-  const vat = halfUp(base * rate, line.priceBasis === 'net' ? 100n : 100n + rate);
-  const net = line.priceBasis === 'net' ? base : base - vat;
-  const gross = line.priceBasis === 'net' ? base + vat : base;
+  const { vat, net, gross } = splitVatMinor(base, line.priceBasis, tax.kind === "vat" ? tax.rate : 0);
   return { title: line.title.trim(), description: line.description.trim(), unit: line.unit.trim(), quantity, unitPrice, priceBasis: line.priceBasis, discountPercent, tax, netMinor: bounded(net), vatMinor: bounded(vat), grossMinor: bounded(gross) };
 }
 export function priceProposal(lines: ProposalLine[]): { lines: PublicLine[]; totals: PublicTotals } {

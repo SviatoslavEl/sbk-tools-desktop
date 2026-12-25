@@ -1,0 +1,10 @@
+.sr-enot h3 { display: flex; align-items: center; gap: 9px; }
+.sr-enot h3 svg { color: var(--primary); flex-shrink: 0; }
+.sr-enot button { min-height: 39px; max-width: 100%; white-space: normal; }
+.sr-enot bdi { overflow-wrap: anywhere; min-width: 0; color: var(--text); font-weight: 600; }
+.sbk-remote .sr-enot p[role="alert"] { color: var(--danger); }
+.sr-enot input[aria-invalid="true"] { border-color: var(--danger); }
+@container (max-width: 560px) {
+  .sr-enot .sr-address .sr-field { flex-basis: 100%; }
+  .sr-enot .sr-row button { flex: 1 1 auto; }
+}

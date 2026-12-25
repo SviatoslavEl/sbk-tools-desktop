@@ -7,6 +7,10 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 pub(crate) mod downloads;
+pub(crate) mod enotdesk;
+pub(crate) mod enotdesk_operator;
+#[cfg(windows)]
+mod helper_lifetime;
 #[cfg(any(windows, test))]
 mod host_config;
 #[cfg(any(target_os = "macos", test))]

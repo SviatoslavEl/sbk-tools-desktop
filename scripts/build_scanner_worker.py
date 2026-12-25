@@ -50,6 +50,24 @@ def stage_runtime_resources(worker: Path, staged_resources: Path, python: str) -
         shutil.copy2(license_path, heif_licenses)
 
 
+def stage_document_engine(dist: Path, resources: Path, windows: bool) -> Path:
+    """Keep Nuitka's verified executable layout so the app need not unpack it per file."""
+    original = "sbk-scanner-worker.exe" if windows else "sbk-scanner-worker.bin"
+    target = resources / "engine"
+    if not (dist / original).is_file():
+        raise FileNotFoundError(f"Missing compiled document engine: {dist / original}")
+    if dist.is_symlink() or any(
+        item.is_symlink() or item.suffix.lower() in {".pyc", ".pyo"} or item.name == "__pycache__"
+        for item in dist.rglob("*")
+    ):
+        raise ValueError("Unexpected links or bytecode in compiled document engine")
+    shutil.copytree(dist, target)
+    # Distinguish the verified executable from the one-file compatibility CLI.
+    engine = target / ("sbk-document-engine.exe" if windows else "sbk-document-engine")
+    (target / original).rename(engine)
+    return engine
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build the offline scanner sidecar")
     parser.add_argument("--target", help="Rust target triple used by Tauri")
@@ -83,7 +101,8 @@ def main() -> None:
         "--nofollow-import-to=reportlab.lib.testutils,reportlab.graphics.testshapes,numpy.conftest,numpy.tests,numpy.testing,numpy.typing.tests,pypdf.tests,docx.tests,tkinter,_tkinter",
     ]
     if platform.system() == "Windows":
-        command.append("--windows-console-mode=disable")
+        # Keep an executable, not the DLL that normally depends on a one-file parent.
+        command.extend(["--windows-console-mode=disable", "--onefile-no-dll"])
     command.append(str(worker / "src/scandocument/worker_cli.py"))
     subprocess.run(command, cwd=root, check=True)
     target = args.target or TARGET_NAMES.get((platform.system(), platform.machine()))
@@ -98,6 +117,15 @@ def main() -> None:
     if staged_resources.exists():
         shutil.rmtree(staged_resources)
     stage_runtime_resources(worker, staged_resources, args.python)
+    if platform.system() in {"Windows", "Darwin"}:
+        engine = stage_document_engine(output / "worker_cli.dist", staged_resources, platform.system() == "Windows")
+        # No document data. Catch broken native library layouts during packaging.
+        probe = subprocess.run(
+            [str(engine), "info"], cwd=engine.parent, capture_output=True, timeout=120, check=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "SCANDOCUMENT_RESOURCE_ROOT": str(staged_resources.parent)},
+        )
+        if b'"info"' not in probe.stdout:
+            raise RuntimeError("The installed document engine returned no protocol information")
     print(destination)
 
 

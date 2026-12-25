@@ -16,8 +16,10 @@ describe("procurement audit regressions", () => {
   it("does not call a blank or unassessed application ready", () => {
     expect(applicationCompleteness(emptyProcurement())).toMatchObject({ready:false, unassessed:true});
     const base = emptyProcurement();
-    const item = confirmGoNoGo({ ...base, name:"Закупка", customer:"Заказчик", subject:"Услуги", nmc:100, submissionDeadline:"2026-10-01", goNoGoCriteria:base.goNoGoCriteria.map((criterion) => ({...criterion,status:"Соответствует"})), requirements:[{...emptyRequirement(),text:"Квалификация",status:"Подтверждено"}], checklist:[{...emptyChecklist(),text:"Необязательное приложение",mandatory:false}] }, "Участвовать", "Иванов", "Проверено");
+    const item = confirmGoNoGo({ ...base, name:"Закупка", applicantId:"qa",customer:"Заказчик", subject:"Услуги", nmc:100, submissionDeadline:"2026-10-01", goNoGoCriteria:base.goNoGoCriteria.map((criterion) => ({...criterion,status:"Соответствует"})), requirements:[{...emptyRequirement(),text:"Квалификация",source:"п. 1",evidence:"Приложение",status:"Подтверждено"}], checklist:[{...emptyChecklist(),text:"Необязательное приложение",mandatory:false}] }, "Участвовать", "Иванов", "Проверено");
     expect(applicationCompleteness(item).ready).toBe(true);
+    expect(applicationCompleteness({...item,applicantId:undefined}).ready).toBe(false);
+    expect(applicationCompleteness({...item,requirements:[{...item.requirements[0],source:"",evidence:""}]}).ready).toBe(false);
     expect(applicationCompleteness({...item, requirements:[{...item.requirements[0],status:"Не подтверждено"}]}).ready).toBe(false);
     expect(applicationCompleteness({...item,goNoGoDecision:{...item.goNoGoDecision,requiresReview:true}}).ready).toBe(false);
     expect(applicationCompleteness({...item,checklist:[{...item.checklist[0],done:true,fileVersionId:"missing"}]}).invalidFiles).toHaveLength(1);

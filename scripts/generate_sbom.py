@@ -45,6 +45,9 @@ def main() -> int:
         item = component(name, version, "pypi")
         components[item["purl"]] = item
     bundled = [
+        {**component("EnotDesk", "0.6.30", "generic", "AGPL-3.0-or-later",
+                     "a7b7d53ede74b00f12944cb288b07e8b49f01e9bfff23cc82ebb1dc42217af95"),
+         "type": "application"},
         {**component("MeshCentralAssistant", "0.1.0.1", "generic", "Apache-2.0",
                      "b4a974f75435a50b2ebdcdc862eeb5ac310a4b68b44a8b3bce8e46b9e60dcb99"),
          "type": "application"},

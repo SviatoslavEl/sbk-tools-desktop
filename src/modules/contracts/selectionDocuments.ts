@@ -1,3 +1,4 @@
+import {canDiscloseDocument} from "./evidence";
 import type { StoredRecord } from "../../lib/storage";
 import type { ContractData, ContractDocument } from "./types";
 
@@ -7,6 +8,7 @@ export interface ContractSelectionDocument {
   type: ContractDocument["type"];
   fileName: string;
   relativePath: string | null;
+  restricted?:boolean;
 }
 
 export interface ContractSelectionDocumentGroup {
@@ -32,7 +34,8 @@ export function contractSelectionDocumentGroups(
         name: document.name?.trim() || fileName || `${document.type} без названия`,
         type: document.type,
         fileName,
-        relativePath: path,
+        relativePath: canDiscloseDocument(record.payload,document)?path:null,
+        restricted: !!path&&!canDiscloseDocument(record.payload,document),
       };
     }),
   }));

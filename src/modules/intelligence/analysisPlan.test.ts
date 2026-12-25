@@ -18,7 +18,7 @@ describe("analysis planning without IO", () => {
     const plan = buildAnalysisPlan("Подготовь карточки", sources, directions);
     expect(plan).toHaveLength(1);
     expect(plan[0].destinations).toEqual(directions);
-    expect(plan[0].label).toBe("Закупки · Опыт по договорам · Кадры · Контрагенты · Коммерческие предложения");
+    expect(plan[0].label).toBe("Закупки · Реестр договоров · Кадры · Контрагенты · Коммерческие предложения");
     expect(JSON.stringify(plan[0].responseSchema)).toContain('"anyOf"');
     for (const source of sources) expect(plan[0].prompt).toContain(source.text);
   });

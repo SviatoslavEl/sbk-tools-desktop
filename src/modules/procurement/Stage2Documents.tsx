@@ -1,3 +1,5 @@
+import { AttachmentFields } from "./RuleProposals";
+import { PackageIntake } from "./PackageIntake";
 import { useState } from "react";
 import { replaceDocumentVersion } from "./domain";
 import { chooseAndIngestDocument } from "./documentIngest";
@@ -22,6 +24,8 @@ export function Stage2Documents({ item, procurementId, onChange, readOnly = fals
     } catch (reason) { setMessage(`Ошибка: ${String(reason)}`); }
   };
   return <>
+    <PackageIntake {...{item,onChange,procurementId,source,readOnly}}/>
+    {!readOnly&&<AttachmentFields item={item} onChange={onChange}/>}
     <div className="notice warning"><strong>Каждое добавление сохраняет отдельную версию файла.</strong><span>Предыдущие версии не заменяются. Подтверждения из старой версии отмечаются для повторной проверки.</span></div>
     {!readOnly && <fieldset className="procurement-fields"><div className="form-grid"><label>Источник документа<input value={source} onChange={(event) => setSource(event.target.value)} /></label><label>Новая версия существующего документа<select value={replacementDocumentId} onChange={(event) => setReplacementDocumentId(event.target.value)}><option value="">Новый документ</option>{documents.map((entry) => <option key={entry.documentId} value={entry.documentId}>{entry.fileName}</option>)}</select></label></div><button className="primary" disabled={!procurementId} type="button" onClick={() => void add()}>Добавить PDF, DOCX или XLSX</button>{!procurementId && <p className="help-text">Сначала сохраните новую карточку, затем добавляйте версии документов.</p>}</fieldset>}
     {message && <div className={`notice ${message.startsWith("Ошибка") ? "error" : "success"}`}>{message}</div>}

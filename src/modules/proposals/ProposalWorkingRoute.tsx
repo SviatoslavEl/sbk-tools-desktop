@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { invoke, useNetworkAccess } from '../../lib/networkDiagnostics';
+import { invoke, isDesktopRuntime, useNetworkAccess } from '../../lib/networkDiagnostics';
 import { ToolIcon } from '../../components/ToolIcon';
 import { chooseSavePath } from '../../lib/files';
 import { getWorkspaceInfo } from '../../lib/storage';
@@ -13,7 +13,8 @@ import { createWorkingStorageServices, getWorkingStorageContext, listWorkingStor
 import { createWorkingProposal, parseWorkingProposalDocument, type WorkingProposalDocument } from './workingDocument';
 
 const io: WorkingStorageIO = {
-  invoke: (command, args) => invoke(command, args),
+  invoke: (command, args) => isDesktopRuntime() ? invoke(command, args)
+    : Promise.reject(new Error('Откройте СБК на компьютере, чтобы посмотреть КП из ИИ. В браузере общая папка недоступна.')),
   chooseSavePath: (format, title) => chooseSavePath('Сохранить коммерческое предложение', `КП ${Array.from(title.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_')).slice(0, 45).join('') || 'Документ'}.${format}`, [format]),
 };
 const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -124,16 +125,21 @@ export function ProposalWorkingLibrary({ active = true }: { active?: boolean }) 
     try { const value = await readWorkingStorage(io, owner, item.id, item.storageToken, controller.signal, valid); if (valid()) setSelection(value); }
     catch (error) { if (valid()) setFailure(reason(error)); } finally { if (pending.current === controller) { pending.current = null; if (alive.current) setBusy(false); } }
   }
-  return <section className="surface working-library" aria-label="Сохранённые рабочие КП" data-workspace-viewer-allowed data-workspace-managed-disabled="true" hidden={!active}>
-    <div className="working-library-heading">
-      <div>
-        <h3>Рабочие КП по семи разделам</h3>
-        <p>Здесь собраны КП, подготовленные с ИИ. Сохранённые версии и копии для восстановления доступны отдельно.</p>
+  const expanded = Boolean(busy || failure || items || seed);
+  return <section className="working-library" aria-label="Сохранённые рабочие КП" data-workspace-viewer-allowed data-workspace-managed-disabled="true" hidden={!active}>
+    <button className="secondary working-library-open" type="button" disabled={busy || Boolean(seed) || (!expanded && network.phase !== 'connected')}
+      aria-expanded={expanded} title="Рабочие КП из чата с ИИ и копии для восстановления"
+      onClick={() => {
+        if (!expanded) { void load(); return; }
+        setOwner(null); setItems(null); setCursor(null); setSelection(null); setFailure('');
+      }}>
+      <ToolIcon name="intelligence" />КП из ИИ
+    </button>
+    {expanded && <div className="surface working-library-content">
+      <div className="working-library-heading">
+        <h3>Рабочие КП и копии для восстановления</h3>
+        <button className="secondary small" type="button" disabled={busy || Boolean(seed) || network.phase !== 'connected'} onClick={() => void load()}>Обновить список</button>
       </div>
-      <button className="secondary working-library-open" type="button" disabled={busy || Boolean(seed) || network.phase !== 'connected'} onClick={() => void load()}>
-        <ToolIcon name="folder" />{items ? 'Обновить список' : 'Открыть список рабочих КП'}
-      </button>
-    </div>
     {busy && <p role="status">Загружаем рабочие КП…</p>}{failure && <p className="notice error" role="alert">{failure}</p>}
     {items && <><ul className="working-proposal-list">{items.map(item => <li key={item.id}><span>{item.title || 'Без названия'}<small>{item.recordSaved ? 'Сохранённый документ' : 'Только восстановительная копия'}{item.autosaveAvailable ? ' · есть восстановительная копия' : ''}</small></span><button className="secondary" type="button" disabled={busy || Boolean(seed)} onClick={() => void select(item)}>Выбрать</button></li>)}</ul>{items.length === 0 && <p>Рабочих КП пока нет.</p>}{cursor && <button className="secondary" type="button" disabled={busy || Boolean(seed)} onClick={() => void load(true)}>Следующие 50</button>}</>}
     {selection && !seed && owner && <div className="notice"><h4>Выберите версию для открытия</h4>
@@ -150,5 +156,6 @@ export function ProposalWorkingLibrary({ active = true }: { active?: boolean }) 
       {!selection.saved && !selection.recovery && <p>Выбранная версия больше недоступна. Обновите список.</p>}
     </div>}
     {seed && seedRoot && <ProposalWorkingHost seed={seed} root={seedRoot} taskKey={`stored:${seed.document.id}`} stale={network.phase !== 'connected'} onClose={() => { setSeed(null); setSeedRoot(null); setSelection(null); }} />}
+    </div>}
   </section>;
 }

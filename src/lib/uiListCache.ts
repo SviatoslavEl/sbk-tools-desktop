@@ -6,6 +6,7 @@ import { isScheduledWorkspaceRefresh } from "./workspaceRefresh";
 export interface UiListData<T = unknown, D = unknown> {
   records: StoredRecord<T>[];
   directory?: D | null;
+  ledger?: import('../modules/payments/types').Ledger;
 }
 export interface UiListSnapshot<T = unknown, D = unknown> {
   data: UiListData<T, D> | null;

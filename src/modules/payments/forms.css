@@ -1,0 +1,442 @@
+/* One contract and its edit dialogs. Keep dense data scrollable within the panel. */
+.pc-detail-view,
+.pc-form {
+  min-width: 0;
+  color: var(--text);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.pc-detail-view,
+.pc-form .dialog-body {
+  container-type: inline-size;
+}
+.pc-detail-view,
+.pc-stack,
+.pc-overview,
+.pc-preview,
+.pc-box,
+.pc-form fieldset,
+.pc-choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+}
+.pc-detail-view {
+  font-size: 13px;
+  width: 100%;
+  padding-bottom: 12px;
+}
+.pc-form fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.pc-form .dialog-body {
+  padding: 16px 20px;
+}
+.pc-form .dialog-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px;
+}
+.pc-caption {
+  margin-right: auto;
+  line-height: 1.4;
+  font-size: 13px;
+}
+.pc-form :is(h3, h4, p),
+.pc-detail-view :is(h2, h3, h4, p) {
+  margin: 0;
+  line-height: 1.4;
+}
+.pc-detail-view h2 {
+  font-size: 17px;
+}
+.pc-form h3,
+.pc-detail-view h3 {
+  font-size: 15px;
+}
+.pc-sub,
+.pc-detail small,
+.pc-stages small {
+  color: var(--text-secondary);
+  font-size: 12px;
+  display: block;
+}
+.pc-form label {
+  min-width: 0;
+  line-height: 1.35;
+}
+.pc-form :is(input, textarea, select) {
+  max-width: 100%;
+  min-width: 0;
+}
+.pc-form textarea {
+  min-height: 62px;
+  resize: vertical;
+}
+.pc-form label.pc-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-height: 34px;
+}
+.pc-form .pc-check input[type="checkbox"] {
+  width: 16px;
+  min-width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  flex: none;
+}
+.pc-form .pc-check:has(input:disabled) {
+  cursor: default;
+}
+.pc-attach,
+.pc-grid,
+.pc-task,
+.pc-part,
+.pc-calc,
+.pc-bars {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  align-items: end;
+}
+.pc-grid,
+.pc-bars {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+}
+.pc-wide {
+  grid-column: 1/-1;
+}
+.pc-attach {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.pc-part {
+  grid-template-columns: minmax(0, 1.3fr) repeat(2, minmax(0, 1fr)) minmax(0, 0.82fr) auto;
+}
+.pc-task {
+  grid-template-columns: auto minmax(0, 1fr) 120px auto;
+}
+.pc-choices {
+  gap: 4px;
+  max-height: 34vh;
+  overflow: auto;
+}
+.pc-choices label {
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+.pc-row,
+.pc-stage-input,
+.pc-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  min-width: 0;
+}
+.pc-row > * {
+  min-width: 0;
+}
+.pc-row:has(> label),
+.pc-stage-input {
+  align-items: end;
+  gap: 8px;
+}
+.pc-form .pc-row > label:not(.pc-check),
+.pc-stage-input > label {
+  flex: 1 1 130px;
+}
+.pc-stage-input > label:first-child {
+  flex: 2 1 175px;
+}
+.pc-row.pc-commands {
+  gap: 7px;
+}
+.pc-row > h2,
+.pc-plot + .pc-row > span:first-child {
+  margin-right: auto;
+}
+.pc-tabs {
+  padding: 4px;
+  gap: 4px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+.pc-tabs > button,
+.pc-late {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  background: transparent;
+  cursor: pointer;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.pc-tabs > button:hover,
+.pc-late:hover {
+  color: var(--primary);
+  background: var(--surface-hover);
+}
+.pc-tabs > button[aria-pressed="true"] {
+  color: var(--primary);
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: var(--shadow-card);
+}
+.pc-note,
+.pc-error,
+.pc-preview,
+.pc-detail-view > .pc-inline {
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.pc-note,
+.pc-detail-view > .pc-inline {
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+.pc-error {
+  color: var(--danger);
+  background: var(--danger-soft);
+  flex-basis: 100%;
+  grid-column: 1/-1;
+  max-height: 24vh;
+  overflow: auto;
+}
+.pc-detail-view .danger,
+.pc-form .danger {
+  color: var(--danger);
+}
+.pc-box,
+.pc-detail,
+.pc-overview,
+.pc-scroll,
+.pc-calc > section {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.pc-box,
+.pc-overview,
+.pc-calc > section {
+  padding: 12px 14px;
+}
+.pc-preview {
+  background: var(--primary-soft);
+}
+.pc-detail > summary,
+.pc-inline > summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-weight: 600;
+  font-size: 13px;
+}
+.pc-detail > summary {
+  color: var(--text);
+  padding: 11px 14px;
+  border-radius: inherit;
+}
+.pc-detail > summary:hover {
+  background: var(--surface-muted);
+}
+.pc-detail > .pc-stack,
+.pc-detail > .pc-grid {
+  padding: 4px 14px 14px;
+}
+.pc-detail-view > .pc-inline > summary {
+  color: inherit;
+}
+.pc-inline[open] > summary {
+  margin-bottom: 8px;
+}
+.pc-bars {
+  gap: 8px;
+  align-items: stretch;
+}
+.pc-bar {
+  --tone: var(--primary);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  gap: 6px;
+  padding: 10px 12px;
+  text-align: left;
+  color: var(--text);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+  min-width: 0;
+  font: inherit;
+  line-height: 1.3;
+}
+.pc-bar:hover {
+  border-color: var(--tone);
+}
+.pc-bar.accept {
+  --tone: #167791;
+}
+.pc-bar.paid {
+  --tone: var(--success);
+}
+.pc-bar b {
+  color: var(--tone);
+}
+.pc-track,
+.pc-bar small {
+  grid-column: 1/-1;
+}
+.pc-track {
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--line);
+}
+.pc-track i {
+  display: block;
+  height: 100%;
+  background: var(--tone);
+  border-radius: inherit;
+}
+.pc-bar small {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.pc-late {
+  background: var(--surface-muted);
+}
+.pc-late.late {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.pc-detail-view .pc-green {
+  color: var(--success);
+}
+.pc-calc {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: start;
+}
+.pc-calc .pc-bar {
+  padding: 8px;
+  font-size: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.pc-plot {
+  width: 100%;
+  height: auto;
+}
+.pc-scroll {
+  overflow: auto;
+  max-height: min(65vh, 720px);
+  min-width: 0;
+  isolation: isolate;
+}
+.pc-scroll table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.pc-scroll :is(td, th) {
+  padding: 9px 10px;
+}
+.pc-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-muted);
+}
+.pc-scroll .pc-num {
+  text-align: right;
+  white-space: nowrap;
+}
+.pc-stages :is(.pc-pin, .pc-end) {
+  position: sticky;
+  background: var(--surface);
+  z-index: 1;
+}
+.pc-stages .pc-pin {
+  left: 0;
+  min-width: 148px;
+  max-width: 230px;
+  border-right: 1px solid var(--line);
+}
+.pc-stages .pc-end {
+  right: 0;
+  border-left: 1px solid var(--line);
+  white-space: nowrap;
+}
+.pc-stages .pc-pin button {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pc-stages th:is(.pc-pin, .pc-end) {
+  background: var(--surface-muted);
+  z-index: 3;
+}
+.pc-stages .pc-open td,
+.pc-stages .pc-expanded {
+  background: var(--primary-soft);
+}
+.pc-expanded > .pc-stack {
+  position: sticky;
+  left: 10px;
+  width: calc(100cqi - 26px);
+  padding: 4px 0;
+}
+@container (max-width:930px) {
+  .pc-calc {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pc-calc .pc-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+@container (max-width:760px) {
+  .pc-part,
+  .pc-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pc-part {
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .pc-part .icon-button {
+    justify-self: end;
+  }
+  .pc-bar,
+  .pc-calc .pc-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width:520px) {
+  .pc-grid,
+  .pc-bars,
+  .pc-attach,
+  .pc-part,
+  .pc-task {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pc-stages .pc-end {
+    position: static;
+  }
+  .pc-bar,
+  .pc-calc .pc-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}

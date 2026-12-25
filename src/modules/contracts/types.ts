@@ -4,7 +4,22 @@ export const actsStatuses = ["Не указано", "Не требуются", "
 
 export interface ContractDocument {
   id: string;
-  type: "Договор" | "Акт" | "Отзыв" | "Сертификат" | "Иное";
+  type: "Договор" | "Акт" | "Отзыв" | "Сертификат" | "Иное" | "УПД" | "ТЗ" | "Спецификация" | "Допсоглашение" | "Приложение" | "Платёж";
+  verifiedAt?: string;
+  checkedHash?: string;
+  signedBy?: "customer" | "performer" | "both";
+  signature?: "scan" | "edo" | "verified";
+  actDate?: string;
+  customerSignedAt?: string;
+  signatureSource?: string;
+  documentNumber?: string;
+  replacesId?: string;
+  allocations?: {assignmentId:string; milestoneId:string; amount:number}[];
+  assignmentId?: string;
+  milestoneId?: string;
+  source?: string;
+  coveredAmount?: number;
+  releaseApproved?: boolean;
   name: string;
   relativePath?: string;
   fileName?: string;
@@ -15,6 +30,25 @@ export interface ContractDocument {
 }
 
 export interface ContractData {
+  payments?: import("../payments/types").PaymentPlan;
+  frameId?: string;
+  assignmentId?: string;
+  projectId?: string;
+  milestoneId?: string;
+  frameLimit?: number;
+  adjustedAmount?: number;
+  eligibleAmount?: number;
+  currency?: string;
+  taxBase?: "gross"|"net"|"exempt";
+  fxUnits?: number;
+  fxDirection?: "rubPerUnit"|"unitPerRub";
+  fxDate?: string;
+  fxSource?: string;
+  fxRate?: number;
+  discloseFiles?: boolean;
+  useInBids?: string;
+  checkedAmount?: boolean;
+  requiredDocuments?: string[];
   performingLegalEntityId: string;
   performingLegalEntity: string;
   number: string;
@@ -67,6 +101,7 @@ export const emptyContract = (): ContractData => ({
   customer: "",
   customerCompanyId: "",
   subject: "", industry: "", serviceType: "", standards: [], workScope: "", contractRole: "Генеральный подрядчик",
+  currency: "RUB",
   amount: 0,
   ourShareAmount: 0,
   startDate: "",

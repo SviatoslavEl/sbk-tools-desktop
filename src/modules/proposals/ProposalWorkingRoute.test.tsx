@@ -27,7 +27,7 @@ vi.mock('react', async original => ({ ...await original<typeof import('react')>(
     if (!prior?.deps || deps.length !== prior.deps.length || deps.some((value, index) => !Object.is(value, prior.deps![index]))) frame.effects.push(() => { prior?.cleanup?.(); const cleanup = callback(); frame.slots[at] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }; }); },
   useId: () => 'source-only-working-route',
 }));
-vi.mock('../../lib/networkDiagnostics', () => ({ invoke: state.invoke, useNetworkAccess: () => ({ phase: state.phase }) }));
+vi.mock('../../lib/networkDiagnostics', () => ({ invoke: state.invoke, isDesktopRuntime: () => true, useNetworkAccess: () => ({ phase: state.phase }) }));
 vi.mock('../../lib/files', () => ({ chooseSavePath: state.path }));
 vi.mock('../../lib/storage', () => ({ getWorkspaceInfo: state.workspace }));
 vi.mock('../../lib/workspaceAccess', () => ({ useWorkspaceAccess: () => ({ editor: state.editor }) }));
@@ -90,7 +90,7 @@ afterEach(() => { frames.splice(0).forEach(cleanup); vi.useRealTimers(); vi.unst
 const wholeProps = (): ComponentProps<typeof ProposalWholeWorkingRoute> => ({ handoff: issued, root: 'root-A', taskKey: 'task-1', stale: false, open: true, onClose: vi.fn() });
 const hostProps = (): ComponentProps<typeof ProposalWorkingHost> => ({ seed: { document: ordinary(), sessionKey: 'session-A', storageToken: TOKEN }, root: 'root-A', taskKey: 'task-A' });
 const library = () => frame(ProposalWorkingLibrary, { active: true });
-async function choose(value: Frame) { click(value, 'Открыть список рабочих КП'); await settle(value, () => text(value.tree).includes('SUMMARY')); click(value, 'Выбрать'); await settle(value, () => text(value.tree).includes('Выберите версию')); }
+async function choose(value: Frame) { click(value, 'КП из ИИ'); await settle(value, () => text(value.tree).includes('SUMMARY')); click(value, 'Выбрать'); await settle(value, () => text(value.tree).includes('Выберите версию')); }
 function editWorkspace(value: Frame, label: string, content: string) { const control = nodes(value.tree).find(node => node.props['aria-label'] === label); if (!control) throw new Error(`Missing ${label}`); control.props.onChange!({ target: { value: content, checked: false } }); value.render!(); }
 
 describe('working route source-only lifecycle/callback/SSR integration', () => {
@@ -153,14 +153,14 @@ describe('working route source-only lifecycle/callback/SSR integration', () => {
   it('library is explicit and pages summaries only; bodies remain lazy until selecting one item', async () => {
     state.list.mockResolvedValueOnce({ items: [summary()], nextCursor: DOC_A }).mockResolvedValueOnce({ items: [summary(DOC_B)], nextCursor: null });
     const value = library(); expect(state.workspace).not.toHaveBeenCalled(); expect(state.context).not.toHaveBeenCalled(); expect(state.read).not.toHaveBeenCalled();
-    expect(renderToStaticMarkup(<>{value.tree}</>)).toContain('Рабочие КП по семи разделам'); click(value, 'Открыть список рабочих КП'); await settle(value, () => text(value.tree).includes('Следующие 50'));
+    expect(renderToStaticMarkup(<>{value.tree}</>)).toContain('aria-expanded="false"'); click(value, 'КП из ИИ'); await settle(value, () => text(value.tree).includes('Следующие 50'));
     expect(state.read).not.toHaveBeenCalled(); click(value, 'Следующие 50'); await settle(value, () => nodes(value.tree).filter(node => node.type === 'button' && text(node) === 'Выбрать').length === 2);
     expect(state.list.mock.calls[1][4]).toBe(DOC_A); expect(state.read).not.toHaveBeenCalled(); click(value, 'Выбрать', 1); await settle(value, () => text(value.tree).includes('Выберите версию'));
     expect(state.read.mock.calls[0][2]).toBe(DOC_B); expect(state.read.mock.calls[0][3]).toBe(TOKEN); expect(child(value, ProposalWorkingHost)).toBeUndefined();
   });
 
   it('refuses loading a later page under a different root or generation without replacing existing summaries', async () => {
-    state.list.mockResolvedValue({ items: [summary()], nextCursor: DOC_A }); const value = library(); click(value, 'Открыть список рабочих КП'); await settle(value, () => text(value.tree).includes('Следующие 50'));
+    state.list.mockResolvedValue({ items: [summary()], nextCursor: DOC_A }); const value = library(); click(value, 'КП из ИИ'); await settle(value, () => text(value.tree).includes('Следующие 50'));
     state.root = 'root-B'; click(value, 'Следующие 50'); await settle(value, () => text(value.tree).includes('Загрузите список с начала'));
     expect(state.list).toHaveBeenCalledOnce(); expect(text(value.tree)).toContain(summary().title); expect(state.read).not.toHaveBeenCalled();
   });
@@ -188,7 +188,7 @@ describe('working route source-only lifecycle/callback/SSR integration', () => {
 
   it('ignores a body read that returns only after the shelf becomes hidden', async () => {
     const pending = deferred<WorkingStorageRead>(); state.read.mockReturnValue(pending.promise); const value = library();
-    click(value, 'Открыть список рабочих КП'); await settle(value, () => text(value.tree).includes('SUMMARY')); click(value, 'Выбрать');
+    click(value, 'КП из ИИ'); await settle(value, () => text(value.tree).includes('SUMMARY')); click(value, 'Выбрать');
     expect(state.read).toHaveBeenCalledOnce(); rerender(value, { active: false }); pending.resolve(loaded()); await tick(); await tick(); value.render!();
     expect(text(value.tree)).not.toContain('Выберите версию для открытия'); expect(child(value, ProposalWorkingHost)).toBeUndefined();
   });

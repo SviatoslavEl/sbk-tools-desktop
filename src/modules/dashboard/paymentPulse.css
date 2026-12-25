@@ -1,0 +1,28 @@
+.home-pulse[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container home (width > 420px) {
+  .home-pulse[data-count="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .home-pulse[data-count="1"] .home-measure {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center;
+  }
+  .home-pulse[data-count="1"] .home-measure > :is(svg, .home-bands, .home-none) {
+    grid-area: 1 / 2 / 4 / 3;
+    margin: 0;
+  }
+}
+@container home (420px < width <= 620px) {
+  /* Keep the first pair together when the wide turnover card moves to the middle. */
+  .home-pulse[data-count="2"] .home-measure.turnover,
+  .home-pulse .home-measure.turnover:nth-child(2) {
+    display: flex;
+    grid-column: auto;
+  }
+  .home-pulse .home-measure.turnover:nth-child(2) + .home-measure {
+    grid-column: 1 / -1;
+  }
+}

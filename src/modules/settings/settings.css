@@ -1,16 +1,242 @@
-.settings-module [hidden] { display: none !important; }
-.settings-sections { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
-.settings-sections button { display: inline-flex; align-items: center; gap: 7px; padding: 9px 14px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--text); }
-.settings-sections button[aria-pressed="true"] { --surface: var(--primary); background: var(--primary); color: white; }
-.settings-technical { font-size: 13px; line-height: 1.6; margin-top: 14px; }
-.settings-technical summary { cursor: pointer; font-weight: 600; }
-.settings-technical > span { display: block; margin-top: 10px; }
-.settings-module .settings-actions > fieldset { display: grid; gap: 16px; }
-.settings-grid .settings-interface-fields { padding: 18px; }
-.settings-module .backup-surface { grid-column: auto; }
-.settings-module .settings-form select, .settings-module .settings-form input:not([type="checkbox"]) { min-height: 36px; }
-.about-build-info { margin-top: 16px; }
-.about-build-info details { margin-top: 10px; text-align: left; font-size: 12px; }
-.about-build-info summary { color: var(--text-muted); cursor: pointer; }
-.about-build-info textarea { width: 100%; min-height: 150px; margin-top: 10px; resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
-.about-build-info [role="status"] { color: var(--primary); font-size: 12px; }
+.settings-module [hidden] {
+  display: none !important;
+}
+
+.settings-module {
+  container: settings / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+}
+.settings-sections {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid var(--line);
+  box-shadow: 0 3px 10px #2c437009;
+}
+.settings-sections button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--text-secondary);
+  padding: 9px 13px;
+  font-size: 12.5px;
+  font-weight: 595;
+  min-height: 36px;
+}
+.settings-sections button svg {
+  flex: none;
+  color: #677da4;
+}
+.settings-sections button:hover {
+  background: #f0f3ff;
+  color: var(--primary);
+}
+.settings-sections button[aria-pressed="true"] {
+  --surface: var(--primary);
+  background: linear-gradient(145deg, #5d5ce0, #4c46cb);
+  border-color: #4e4aca;
+  color: white;
+  box-shadow:
+    0 3px 7px #3a36bc21,
+    inset 0 1px #ffffff18;
+}
+.settings-sections button[aria-pressed="true"] svg {
+  color: inherit;
+}
+.settings-grid > .surface .surface-title,
+.about-layout > .surface .surface-title {
+  background: linear-gradient(112deg, #f7f9ff, #fff);
+  min-height: 49px;
+  padding: 10px 16px;
+}
+.settings-grid .surface-title h2,
+.about-layout .surface-title h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+.settings-badge {
+  flex: none;
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  padding: 5px;
+  border-radius: 9px;
+  background: #e8eaff;
+  color: #5049cc;
+}
+.settings-badge.sync,
+.settings-badge.lock {
+  background: #dcf6ef;
+  color: #077567;
+}
+.settings-badge.intelligence {
+  background: #f0e9ff;
+  color: #7a48cb;
+}
+.settings-badge.archive,
+.settings-badge.contracts,
+.settings-badge.search {
+  background: #e2efff;
+  color: #2266b1;
+}
+.settings-module .settings-grid {
+  gap: 14px;
+}
+.settings-grid .surface-body {
+  padding: 15px 16px;
+}
+.settings-module .settings-row {
+  gap: 11px;
+  padding: 10px 0;
+}
+.settings-module .settings-row:first-child {
+  padding-top: 2px;
+}
+.settings-module .settings-row > span {
+  color: var(--text-secondary);
+  font-weight: 520;
+}
+.settings-module .settings-row > strong {
+  text-align: right;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.settings-module .settings-row + :is(.settings-form, .button-row, button) {
+  margin-top: 12px;
+}
+.settings-module .settings-form {
+  gap: 11px;
+}
+.settings-module .settings-form .help-text {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.settings-module .settings-grid > section[data-workspace-mutation] {
+  grid-column: 1/-1;
+}
+.about-layout .about-hero {
+  align-self: start;
+  background: radial-gradient(ellipse at 50% 0, #e7eaff, white 60%);
+}
+.about-hero .surface-body > img.brand-mark.large {
+  margin: 0 auto 13px;
+  filter: drop-shadow(0 5px 7px #4044c729);
+}
+.about-layout .about-hero h2 {
+  color: var(--text);
+  font-size: 22px;
+  letter-spacing: -0.035em;
+}
+.about-layout .surface-body {
+  overflow-wrap: anywhere;
+}
+.about-layout .about-badges {
+  flex-wrap: wrap;
+}
+@container settings (max-width:780px) {
+  .settings-sections {
+    width: 100%;
+    gap: 3px;
+  }
+  .settings-sections button {
+    flex: 1 1 auto;
+    padding: 7px;
+    gap: 5px;
+    font-size: 12px;
+  }
+}
+@container settings (min-width:640px) and (max-width:700px) {
+  .settings-sections button {
+    padding-inline: 4px;
+    font-size: 11.5px;
+    gap: 4px;
+  }
+  .settings-sections button svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+@container settings (max-width:639px) {
+  .settings-sections {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  }
+  .settings-sections button {
+    justify-content: flex-start;
+    padding-inline: 10px;
+  }
+  .settings-grid .surface-title,
+  .settings-grid .surface-body {
+    padding: 12px;
+  }
+  .settings-grid .button-row > button {
+    height: auto;
+    white-space: normal;
+  }
+}
+.settings-technical {
+  font-size: 13px;
+  line-height: 1.6;
+  margin-top: 14px;
+}
+.settings-technical summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.settings-technical > span {
+  display: block;
+  margin-top: 10px;
+}
+.settings-module .settings-actions > fieldset {
+  display: grid;
+  gap: 16px;
+}
+.settings-grid .settings-interface-fields {
+  padding: 18px;
+}
+.settings-module .backup-surface {
+  grid-column: auto;
+}
+.settings-module .settings-form select,
+.settings-module .settings-form input:not([type="checkbox"]) {
+  min-height: 36px;
+}
+.about-build-info {
+  margin-top: 16px;
+}
+.about-build-info details {
+  margin-top: 10px;
+  text-align: left;
+  font-size: 12px;
+}
+.about-build-info summary {
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.about-build-info textarea {
+  width: 100%;
+  min-height: 150px;
+  margin-top: 10px;
+  resize: vertical;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+.about-build-info [role="status"] {
+  color: var(--primary);
+  font-size: 12px;
+}

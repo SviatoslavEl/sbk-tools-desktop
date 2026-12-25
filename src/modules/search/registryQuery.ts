@@ -9,7 +9,7 @@ export interface RegistryRequest {
 
 const sections: [SearchTool, RegExp][] = [
   ["staff", /^(?:сотрудник[а-я]*|специалист[а-я]*|работник[а-я]*|кадр(?:ы|ах|ов)|персонал[ае]?)(?=\s|$|:)/iu],
-  ["contracts", /^(?:договор[а-я]*|контракт[а-я]*|опыт по договорам)(?=\s|$|:|№)/iu],
+  ["contracts", /^(?:договор[а-я]*|контракт[а-я]*|реестр договоров|опыт по договорам)(?=\s|$|:|№)/iu],
   ["counterparties", /^(?:контрагент[а-я]*|компани[а-я]+|заказчик[а-я]*|организаци[а-я]+|юрлиц[а-я]*|контакты компании)(?=\s|$|:)/iu],
   ["procurement", /^(?:закуп(?:к|ок)[а-я]*|тендер[а-я]*)(?=\s|$|:|№)/iu],
   ["proposals", /^(?:кп|коммерческ[а-я]+ предложени[а-я]+)(?=\s|$|:|№)/iu],
@@ -59,7 +59,7 @@ export function parseRegistryRequest(message: string): RegistryRequest | undefin
     tool = "counterparties";
     field = "inn";
     rest = rest.replace(/^инн/iu, "").replace(/\s+/gu, "");
-  } else if (tool === "contracts" && /^(?:[№#]|номер(?:у|ом)?(?:\s|:|$)|\d|[а-яa-z]{1,10}[-/]\d)/iu.test(rest)) {
+  } else if (tool === "contracts" && /^(?:[№#]|номер(?:у|ом)?(?:\s|:|$)|\d|[а-яa-z]{1,10}[-/]\d)/iu.test(rest) && !/^\d{4,6}\.\d+/u.test(rest)) {
     field = "contract-number";
     rest = rest.replace(/^номер(?:у|ом)?/iu, "");
   } else if (tool === "all" && !local) return;

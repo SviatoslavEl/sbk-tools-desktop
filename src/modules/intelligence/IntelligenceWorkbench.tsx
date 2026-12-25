@@ -1285,28 +1285,30 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
       <button type="button" className="secondary" aria-pressed={mode === "analysis"} onClick={() => { setMode("analysis"); setConnectionOpen(false); }}>Разбор документов</button>
     </div>}
     <section className="iw-connection surface">
-      <div className="iw-connection-summary">
-        <div className="iw-current-connection"><strong title={modelName || undefined}>{(modelName.startsWith("hf:") ? modelName.split("/")[1]?.replace(/-GGUF$/iu, "") : modelName) || modelName || "Модель не выбрана"}</strong>
-          {taskToolsAvailable && <span className="iw-model-connected" role="status">Модель подключена</span>}
-          <span className="help-text">{scopes[profile.scope]} · {protocols[profile.protocol]}</span>
+      <div className="iw-connection-banner">
+        <div className="iw-connection-summary">
+          <div className="iw-current-connection"><strong title={modelName || undefined}>{(modelName.startsWith("hf:") ? modelName.split("/")[1]?.replace(/-GGUF$/iu, "") : modelName) || modelName || "Модель не выбрана"}</strong>
+            {taskToolsAvailable && <span className="iw-model-connected" role="status">Модель подключена</span>}
+            <span className="help-text">{scopes[profile.scope]} · {protocols[profile.protocol]}</span>
+          </div>
+          <div className="iw-connection-actions">
+            {connectionOpen && taskToolsAvailable && !connectionBusy && <button type="button" className="primary" onClick={() => { setConnectionOpen(false); if (!showChat) setFocusSources(true); }}>{showChat ? "Перейти в чат" : "Перейти к задаче"}</button>}
+            <button type="button" className="secondary" aria-expanded={connectionOpen} onClick={() => setConnectionOpen(!connectionOpen)}><ToolIcon name="settings" width={16} height={16} />{connectionOpen ? "Свернуть подключение" : "Настроить подключение"}</button>
+            <button type="button" className="secondary" hidden={!taskToolsAvailable || showChat} onClick={focusBeforeConfirmation(requestReset)}>Новая задача</button>
+          </div>
         </div>
-        <div className="iw-connection-actions">
-          {connectionOpen && taskToolsAvailable && !connectionBusy && <button type="button" className="primary" onClick={() => { setConnectionOpen(false); if (!showChat) setFocusSources(true); }}>{showChat ? "Перейти в чат" : "Перейти к задаче"}</button>}
-          <button type="button" className="secondary" aria-expanded={connectionOpen} onClick={() => setConnectionOpen(!connectionOpen)}>{connectionOpen ? "Свернуть подключение" : "Настроить подключение"}</button>
-          <button type="button" className="secondary" hidden={!taskToolsAvailable || showChat} onClick={focusBeforeConfirmation(requestReset)}>Новая задача</button>
-        </div>
+        {connectionBusy ? <div className="iw-progress" role="status">
+          <span className="iw-spinner" aria-hidden="true" />
+          {connectionPhase === "catalog" ? "Получаю список моделей…" : profile.scope === "local"
+            ? "Жду пробный ответ. Первый запуск модели может занять несколько минут."
+            : "Жду пробный ответ модели…"}
+          <button type="button" className="secondary" onClick={() => cancelConnection("Проверка остановлена. Можно повторить её в любое время.")}>Остановить проверку</button>
+        </div> : connectionMessage && (connectionOpen || !taskToolsAvailable)
+          ? <p className="iw-connection-message" role="status">{connectionMessage}</p>
+          : !taskToolsAvailable && <p className="help-text iw-model-setup">{connectionOpen
+            ? "Проверка отправит короткий тестовый запрос без ваших сообщений и файлов."
+            : "Настройте подключение и дождитесь пробного ответа модели."}</p>}
       </div>
-      {connectionBusy ? <div className="iw-progress" role="status">
-        <span className="iw-spinner" aria-hidden="true" />
-        {connectionPhase === "catalog" ? "Получаю список моделей…" : profile.scope === "local"
-          ? "Жду пробный ответ. Первый запуск модели может занять несколько минут."
-          : "Жду пробный ответ модели…"}
-        <button type="button" className="secondary" onClick={() => cancelConnection("Проверка остановлена. Можно повторить её в любое время.")}>Остановить проверку</button>
-      </div> : connectionMessage && (connectionOpen || !taskToolsAvailable)
-        ? <p className="iw-connection-message" role="status">{connectionMessage}</p>
-        : !taskToolsAvailable && <p className="help-text iw-model-setup">{connectionOpen
-          ? "Проверка отправит короткий тестовый запрос без ваших сообщений и файлов."
-          : "Настройте подключение и дождитесь пробного ответа модели."}</p>}
       {connectionOpen && <div className="iw-connection-editor">
         <div className="iw-profile-row"><label>Сохранённые подключения<select aria-label="Сохранённые подключения" value={profiles.some((entry) => entry.id === profile.id) ? profile.id : ""} onChange={(event) => { const next = profiles.find((entry) => entry.id === event.target.value); if (next) { editProfile(next); setApiKey(""); } }}><option value="">Несохранённое подключение</option>{profiles.map((entry) => <option value={entry.id} key={entry.id}>{entry.name}</option>)}</select></label><button type="button" className="secondary" onClick={() => { editProfile(defaultProfile()); setApiKey(""); }}>Добавить подключение</button></div>
         <div className="iw-profile-row" role="group" aria-label="Подключения Qwen">

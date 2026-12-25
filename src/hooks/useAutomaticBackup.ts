@@ -6,7 +6,7 @@ import { AutomaticBackupGate, lastAutomaticBackupAttemptKey, lastAutomaticBackup
 
 export function useAutomaticBackup(workspace: WorkspaceInfo | null, onWorkspace: (next: WorkspaceInfo) => void) {
   useEffect(() => {
-    if (!workspace?.editor || networkAccessIsPaused()) return;
+    if (!workspace?.editor) return;
     let stopped = false;
     let checking = false;
     const gate = new AutomaticBackupGate();
@@ -22,20 +22,23 @@ export function useAutomaticBackup(workspace: WorkspaceInfo | null, onWorkspace:
         onWorkspace(current);
         if (!current.editor) return;
         snapshot = await readSharedBackupPolicy(root);
-        if (stopped) return;
+        if (stopped || networkAccessIsPaused()) return;
         const { policy } = snapshot;
         const now = Date.now();
         if (!gate.beginIfDue(policy.lastSuccessAt, policy.lastAttemptAt, now, policy.backupHours)) return;
         finish = startActivity("Автоматическая резервная копия");
         if (snapshot.source === "shared") await saveSharedBackupPolicy(root, { lastAttemptAt: now, lastError: "" });
         else localStorage.setItem(workspaceLocalKey(lastAutomaticBackupAttemptKey, root), String(now));
-        const backup = await createBackup();
+        if (stopped || networkAccessIsPaused()) { finish(); return; }
+        // Native code checks the effective policy again. A changed policy or an
+        // unavailable session password can never trigger a plaintext retry.
+        const backup = await createBackup(undefined, policy.protection ?? "plain");
         if (stopped) { finish(); return; }
         // Creation and retention are separate: a pruning failure must not erase the successful copy status.
         if (snapshot.source === "shared") await saveSharedBackupPolicy(root, { lastSuccessAt: Date.now(), lastBackupPath: backup.path, lastError: "" });
         else localStorage.setItem(workspaceLocalKey(lastAutomaticBackupKey, root), String(Date.now()));
         const [latestPolicy, latestWorkspace] = await Promise.all([readSharedBackupPolicy(root), getWorkspaceInfo()]);
-        if (!stopped && latestWorkspace.root === root && latestWorkspace.editor) await rotateBackups(latestPolicy.policy.retentionCount, latestPolicy.policy.retentionDays);
+        if (!stopped && latestWorkspace.root === root && latestWorkspace.editor && !networkAccessIsPaused() && latestPolicy.policy.backupHours > 0) await rotateBackups(latestPolicy.policy.retentionCount, latestPolicy.policy.retentionDays);
         finish();
       } catch (error) {
         if (finish) finish(error);
@@ -52,6 +55,7 @@ export function useAutomaticBackup(workspace: WorkspaceInfo | null, onWorkspace:
     const timer = window.setInterval(() => void run(), 60_000);
     const changed = () => void run();
     window.addEventListener(sharedBackupPolicyEvent, changed);
-    return () => { stopped = true; window.clearInterval(timer); window.removeEventListener(sharedBackupPolicyEvent, changed); };
+    window.addEventListener("sbk-workspace-refresh", changed);
+    return () => { stopped = true; window.clearInterval(timer); window.removeEventListener(sharedBackupPolicyEvent, changed); window.removeEventListener("sbk-workspace-refresh", changed); };
   }, [workspace?.root, workspace?.editor, onWorkspace]);
 }

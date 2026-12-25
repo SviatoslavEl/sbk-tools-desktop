@@ -66,6 +66,33 @@ beforeEach(() => {
 afterEach(() => { unmount(); resetUiListCacheForTests(); vi.unstubAllGlobals(); });
 
 describe("shared UI registry snapshots", () => {
+  it("does not fetch an inactive dashboard source and reconnects on demand", async () => {
+    async function show(enabled: boolean) {
+      for (let i = 0; i < 10; i++) {
+        if (!i || hooks.changed) {
+          hooks.cursor = 0;
+          hooks.changed = false;
+          records = useRecords<ContractData>("contract-experience", enabled);
+          for (const effect of hooks.effects.splice(0)) effect();
+        }
+        await Promise.resolve();
+      }
+    }
+    await show(false);
+    expect(records.loading).toBe(false);
+    expect(commands()).toEqual([]);
+    await show(true);
+    expect(records.records[0].id).toBe("old");
+    await show(false);
+    window.dispatchEvent(new Event("sbk-workspace-refresh"));
+    await show(false);
+    expect(records.records).toEqual([]);
+    expect(commands()).toEqual(["read_contract_workspace"]);
+    current.records = [record("new")];
+    await show(true);
+    expect(commands()).toEqual(["read_contract_workspace", "read_contract_workspace"]);
+    expect(records.records[0].id).toBe("new");
+  });
   it("loads records and directory once, opens read-only without migration writes, and reuses RAM on navigation", async () => {
     render(); await flush();
     expect(commands()).toEqual(["read_contract_workspace"]);

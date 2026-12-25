@@ -1,0 +1,619 @@
+.pay-toolbar,
+.pay-preset,
+.pay-overview header,
+.pay-overview footer,
+.pay-flow-key,
+.pay-flow header > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pay-toolbar small {
+  margin-right: auto;
+  font-size: 11.5px;
+}
+.pay-preset {
+  background: #e8ecf5;
+  padding: 3px;
+  border-radius: 10px;
+  gap: 2px;
+}
+.pay-area .pay-preset button {
+  border-radius: 8px;
+  padding: 5px 11px;
+  font-weight: 550;
+  color: #495970;
+}
+.pay-area .pay-preset button[aria-pressed="true"] {
+  background: white;
+  box-shadow: 0 2px 6px #27335819;
+  color: #4339b5;
+}
+.pay-area .pay-preset button:hover {
+  color: #352bc8;
+}
+.pay-overview {
+  --lift: 0 2px 3px #16234904, 0 6px 15px -7px #24285c17;
+  gap: 12px;
+}
+.pay-overview .pay-box,
+.pay-overview button.pay-box.metric {
+  border-radius: 16px;
+  box-shadow: var(--lift);
+  border-color: #e3e7f2;
+}
+.pay-metrics,
+.pay-graphs,
+.pay-rates {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.pay-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.pay-overview .pay-metrics button.metric {
+  --tone: #544ed4;
+  --wash: #efedff;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-items: center;
+  gap: 3px;
+  padding: 10px clamp(11px, 1.35cqw, 20px) 13px;
+  background: linear-gradient(135deg, #fff 68%, color-mix(in srgb, var(--wash) 55%, white));
+  font-size: 12px;
+  transition:
+    box-shadow 0.16s,
+    border-color 0.16s;
+}
+.pay-metrics button.metric > span,
+.pay-overview header,
+.pay-overview footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.pay-metrics button.metric > span {
+  color: #56637b;
+  gap: 4px;
+}
+.pay-metrics button.metric i {
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--wash);
+  color: var(--tone);
+  flex: none;
+}
+.pay-metrics button.metric svg {
+  display: block;
+  width: 17px;
+  height: 17px;
+}
+.pay-metrics button.metric strong {
+  font-size: clamp(16px, 2.01cqw, 27px);
+  font-weight: 710;
+  line-height: 1.24;
+  letter-spacing: -0.015em;
+  word-spacing: 0.045em;
+  color: #202942;
+}
+.pay-metrics button.metric small {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #626f83;
+}
+.pay-overview .pay-metrics button.metric.turnover {
+  --tone: white;
+  --wash: #ffffff26;
+  background:
+    radial-gradient(ellipse at 90% 15%, #918cff7a, transparent 58%), linear-gradient(116deg, #3b36b8, #5a54e8);
+  color: white;
+  box-shadow: 0 8px 18px -8px #4844ce80;
+  border-color: #524ad6;
+}
+.pay-metrics button.metric.turnover :is(span, small, strong) {
+  color: white;
+}
+.pay-metrics button.metric.turnover small {
+  color: #e4e6ff;
+}
+.pay-overview .pay-metrics button.metric.upcoming {
+  --tone: #117966;
+  --wash: #dcf7ed;
+}
+.pay-overview .pay-metrics button.metric.overdue {
+  --tone: #c23357;
+  --wash: #ffeaef;
+}
+.pay-overview .pay-metrics button.metric.overdue strong {
+  color: var(--tone);
+}
+.pay-overview .pay-metrics button.metric:is(:hover, :focus-visible) {
+  box-shadow: 0 5px 20px -7px #273e7440;
+  border-color: var(--tone);
+}
+.pay-graphs {
+  grid-template-columns: minmax(0, 1.6fr) minmax(355px, 1fr);
+}
+.pay-graphs > .pay-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 17px;
+}
+.pay-overview header {
+  min-height: 28px;
+  gap: 6px;
+}
+.pay-overview h3 {
+  font-size: 15px;
+  letter-spacing: -0.024em;
+  font-weight: 680;
+  line-height: 1.25;
+  color: inherit;
+}
+.pay-overview footer,
+.pay-tasks header > span {
+  font-size: 11.5px;
+  font-weight: 480;
+  color: #5a667f;
+}
+.pay-overview footer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid #e8ebf3;
+}
+.pay-overview footer b {
+  font-weight: 650;
+}
+.pay-overview .pay-flow {
+  --pay-axis: #cfdaed;
+  --pay-zero: #6574a1;
+  --pay-grid: #ffffff2e;
+  --pay-cross: #cfdcff;
+  --pay-marker: #202b4a;
+  --pay-halo: #192440;
+  --pay-ink: white;
+  --pay-focus: #fff;
+  background:
+    radial-gradient(ellipse at 0% 20%, #344b8870, transparent 62%),
+    radial-gradient(ellipse at 100% 0%, #5747a435, transparent 58%), linear-gradient(144deg, #1d284a, #101b36);
+  color: white;
+  box-shadow: 0 8px 18px -7px #111f4340;
+  border: 1px solid #202f52;
+}
+.pay-flow header > div {
+  gap: 4px;
+}
+.pay-area .pay-flow header select {
+  width: auto;
+  min-height: 27px;
+  padding: 4px 24px 4px 8px;
+  border: 1px solid #ffffff27;
+  background-color: #ffffff12;
+  color: #eef2ff;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color-scheme: dark;
+}
+.pay-flow select option {
+  background: #1d2949;
+  color: white;
+}
+.pay-area .pay-flow header select:hover {
+  background-color: #ffffff25;
+}
+.pay-graphs .pay-flow-key {
+  gap: 6px 18px;
+  font-size: 12px;
+  color: #d3d9ee;
+}
+.pay-flow-key span,
+.pay-flow footer label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.4;
+}
+.pay-flow-key b {
+  font-weight: 620;
+  color: white;
+}
+.pay-flow-key i {
+  width: 15px;
+  border-top: 3px solid;
+}
+.pay-flow-key span:first-child i {
+  border-top-style: dashed;
+}
+.pay-flow-key span:nth-child(3) i {
+  border-top-style: dotted;
+}
+.pay-flow > div[role="group"] {
+  margin-block: auto;
+}
+.pay-flow footer {
+  color: #d6dff3;
+  border-color: #ffffff28;
+}
+.pay-flow footer b {
+  color: #fff;
+  font-size: 12px;
+}
+.pay-flow footer label {
+  cursor: pointer;
+  color: inherit;
+  font-weight: 550;
+  font-size: 12px;
+}
+.pay-flow footer input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: #42e3d2;
+  margin: 0;
+}
+.pay-area .pay-overview button.pay-switch {
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: #4437b4;
+  background: #f0f0ff;
+  font-weight: 580;
+}
+.pay-area .pay-overview button.pay-switch:hover {
+  background: #e1e1ff;
+}
+.pay-age-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(162px, 1.14fr);
+  gap: 10px;
+  align-items: center;
+  flex: 1;
+}
+.pay-wheel {
+  position: relative;
+  max-width: 213px;
+  width: 100%;
+  margin: auto;
+  container-type: inline-size;
+}
+.pay-wheel svg {
+  display: block;
+  width: 100%;
+  filter: drop-shadow(0 4px 4px #68244416);
+}
+.pay-wheel circle:not(:first-child) {
+  cursor: pointer;
+  transition:
+    stroke-width 0.14s,
+    opacity 0.14s;
+}
+.pay-wheel > div {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 1px;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: #5a667f;
+  font-size: clamp(10px, 7cqw, 12px);
+}
+.pay-wheel b {
+  color: #272f4a;
+  font-size: clamp(14px, 14cqw, 28px);
+  line-height: 1.1;
+  letter-spacing: -0.04em;
+}
+.pay-wheel b.pay-wheel-sum {
+  font-size: clamp(10px, 9cqw, 17px);
+  max-width: 60cqw;
+  text-align: center;
+  line-height: 1.05;
+}
+.pay-ages .pay-bands {
+  display: grid;
+  gap: 2px;
+}
+.pay-area .pay-bands button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #4f5c76;
+  padding: 8px 5px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.pay-bands button i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+.pay-bands strong {
+  margin-left: auto;
+  font-weight: 650;
+  text-align: right;
+  color: #202942;
+}
+.pay-bands button[data-hot="true"],
+.pay-task:hover,
+.pay-leaders button:hover,
+.pay-rates button:hover,
+.pay-plan-table tbody tr:hover {
+  background: #f1f3fe;
+}
+.pay-grid-wrap {
+  max-height: 210px;
+  overflow: auto;
+  flex: 1;
+}
+.pay-plan-table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: 11.5px;
+  text-align: right;
+}
+.pay-area .pay-plan-table .pay-text:not(.secondary) {
+  padding-block: 0;
+  min-height: 0;
+  line-height: 1.3;
+}
+.pay-plan-table :is(td, th) {
+  text-align: right;
+  padding: 5px 3px;
+  border-bottom: 1px solid #edf0f7;
+}
+.pay-plan-table tr > :first-child {
+  text-align: left;
+}
+.pay-plan-table thead th,
+.pay-plan-table tfoot tr > * {
+  position: sticky;
+  background: #f3f5fd;
+  top: 0;
+  z-index: 1;
+  font-weight: 600;
+}
+.pay-plan-table tfoot tr > * {
+  bottom: 0;
+  top: auto;
+}
+.pay-plan-table [data-sign="-1"] {
+  color: #b32a50;
+  background: #fff2f5;
+}
+.pay-plan-table [data-sign="1"] {
+  color: #137664;
+  background: #e6fcf5;
+}
+.pay-plan-table tbody tr {
+  cursor: pointer;
+}
+.pay-overview .pay-rates {
+  padding: 9px 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.pay-overview .pay-rates button,
+.pay-overview .pay-leaders button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 6px 10px;
+  border-radius: 8px;
+  padding: 4px 8px;
+  min-width: 0;
+}
+.pay-rates i,
+.pay-leaders i {
+  display: block;
+  grid-column: 1/-1;
+  background: #eef1f7;
+  height: 7px;
+  border-radius: 8px;
+}
+.pay-rates i b,
+.pay-leaders i b {
+  height: 100%;
+  border-radius: inherit;
+  display: block;
+  background: linear-gradient(90deg, #5653dc, #9896ff);
+}
+.pay-rates button:nth-child(2) i b {
+  background: linear-gradient(90deg, #3876df, #71beff);
+}
+.pay-rates button:nth-child(3) i b {
+  background: linear-gradient(90deg, #0b9684, #4dceb6);
+}
+.pay-rates button span {
+  font-weight: 605;
+}
+.pay-rates strong {
+  font-size: 14px;
+}
+.pay-rates small {
+  grid-column: 1/-1;
+  font-size: 11px;
+}
+.pay-overview .pay-overline {
+  gap: 6px 14px;
+  padding-inline: 4px;
+  color: #626d84;
+  font-size: 12px;
+}
+.pay-overview .pay-overline button {
+  color: #4547ba;
+  font-weight: 550;
+}
+.pay-overline button:hover {
+  text-decoration: underline;
+}
+.pay-graphs.pay-action-grid > section {
+  gap: 2px;
+}
+.pay-action-grid header {
+  margin-bottom: 5px;
+}
+.pay-task {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  border-top: 1px solid #edf0f7;
+}
+.pay-task button:first-child {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  text-align: left;
+  gap: 8px;
+  flex: 1;
+  align-items: center;
+  padding: 8px 1px;
+}
+.pay-task span {
+  display: grid;
+  gap: 4px;
+}
+.pay-task span:last-child {
+  text-align: right;
+}
+.pay-task .pay-text {
+  flex: none;
+}
+.pay-task small {
+  font-size: 11px;
+  color: #636f83;
+}
+.pay-task b,
+.pay-leaders strong {
+  font-weight: 630;
+}
+.pay-overview .pay-leaders button {
+  padding: 7px 3px;
+}
+.pay-leaders i {
+  height: 6px;
+}
+.pay-leaders i b {
+  background: linear-gradient(100deg, #d94469, #fa9165);
+}
+@container (max-width:940px) {
+  .pay-overview .pay-graphs {
+    grid-template-columns: minmax(0, 1.45fr) minmax(302px, 1fr);
+  }
+  .pay-graphs > .pay-box {
+    padding: 12px;
+    gap: 8px;
+  }
+  .pay-graphs .pay-flow-key {
+    gap: 5px 10px;
+    font-size: 11.5px;
+  }
+  .pay-overview .pay-metrics button.metric {
+    font-size: 11.5px;
+    padding: 8px 10px;
+  }
+  .pay-metrics button.metric small {
+    font-size: 11px;
+  }
+  .pay-metrics button.metric i {
+    padding: 4px;
+  }
+  .pay-metrics button.metric svg {
+    width: 14px;
+    height: 14px;
+  }
+  .pay-age-body {
+    gap: 2px;
+  }
+  .pay-area .pay-bands button {
+    font-size: 11.5px;
+    gap: 4px;
+  }
+  .pay-overview,
+  .pay-metrics,
+  .pay-graphs,
+  .pay-rates {
+    gap: 8px;
+  }
+  .pay-ages footer {
+    gap: 5px;
+  }
+}
+@container (max-width:740px) {
+  .pay-overview .pay-graphs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pay-overview .pay-rates {
+    gap: 5px;
+  }
+  .pay-age-body {
+    grid-template-columns: 1fr 1.15fr;
+    gap: 8px;
+  }
+
+  .pay-flow-key {
+    justify-content: space-between;
+  }
+  .pay-toolbar small {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .pay-preset {
+    margin-right: auto;
+  }
+}
+@container (min-width:621px) and (max-width:740px) {
+  .pay-metrics button.metric i {
+    display: none;
+  }
+  .pay-metrics button.metric > span {
+    min-height: 27px;
+  }
+  .pay-metrics button.metric strong {
+    font-size: 15px;
+  }
+}
+@container (max-width:620px) {
+  .pay-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pay-metrics button.metric strong {
+    font-size: 18px;
+  }
+}
+@container (max-width:480px) {
+  .pay-overview .pay-rates {
+    grid-template-columns: 1fr;
+  }
+  .pay-metrics button.metric i {
+    display: none;
+  }
+  .pay-metrics button.metric strong {
+    font-size: 16px;
+  }
+  .pay-toolbar .pay-preset button {
+    padding-inline: 7px;
+  }
+  .pay-task button:first-child {
+    grid-template-columns: 1fr;
+  }
+  .pay-task span:last-child {
+    text-align: left;
+  }
+  .pay-age-body {
+    grid-template-columns: 1fr;
+  }
+  .pay-metrics button.metric span {
+    min-height: 28px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pay-overview .pay-metrics button.metric,
+  .pay-wheel circle:not(:first-child) {
+    transition: none;
+  }
+}

@@ -16,6 +16,7 @@ import { createTaskPaneState, projectTaskPaneState, reduceTaskPaneState } from "
 import { createTaskDocumentOrigin, isTaskDocumentOrigin } from "./modules/intelligence/taskDocumentSession";
 import type { IntelligenceHandoff } from "./modules/intelligence/workbenchTypes";
 import type { ProposalData } from "./modules/proposals/types";
+import { serviceTools, toolGroups, toolOrder, type ToolId } from "./lib/toolNavigation";
 import { clearActivities } from "./lib/activity";
 import { setViewStateWorkspace } from "./hooks/useViewState";
 import { isScheduledWorkspaceRefresh, scheduledWorkspaceRefresh } from "./lib/workspaceRefresh";
@@ -30,6 +31,8 @@ import { IntelligenceOcrRouter, type IntelligenceOcrRequest, type IntelligenceOc
 import { About, Settings, type SettingsSection } from "./modules/settings/Settings";
 import { StaffRegistry } from "./modules/staff/Staff";
 import { Dashboard } from "./modules/dashboard/Dashboard";
+import { LayoutButton } from "./modules/dashboard/LayoutButton";
+import { readDashboardLayout } from "./modules/dashboard/layout";
 import { ProcurementRegistry } from "./modules/procurement/Procurement";
 import { TenderCalendar } from "./modules/tender-calendar/TenderCalendar";
 import { chooseDirectory } from "./lib/files";
@@ -54,34 +57,8 @@ import {
   WorkspaceAccessProvider,
 } from "./lib/workspaceAccess";
 
+const Payments = lazy(async () => ({default:(await import("./modules/payments/Payments")).Payments}));
 const IntelligenceWorkbench = lazy(async () => ({ default: (await import("./modules/intelligence/IntelligenceWorkbench")).IntelligenceWorkbench }));
-
-type ToolId =
-  | "dashboard"
-  | "procurement"
-  | "calculator"
-  | "scanner"
-  | "contracts"
-  | "counterparties"
-  | "staff"
-  | "archive"
-  | "proposals"
-  | "intelligence"
-  | "status"
-  | "settings"
-  | "about";
-
-const tools: Array<{ id: ToolId; label: string }> = [
-  { id: "dashboard", label: "Главная" },
-  { id: "procurement", label: "Закупки" },
-  { id: "intelligence", label: "Рабочее окно ИИ" },
-  { id: "calculator", label: "Тендерный калькулятор" },
-  { id: "proposals", label: "Коммерческие предложения" },
-  { id: "scanner", label: "Сканирование документов" },
-  { id: "contracts", label: "Опыт по договорам" },
-  { id: "counterparties", label: "Контрагенты" },
-  { id: "staff", label: "Кадры" },
-];
 
 const installedFastStart =
   import.meta.env.VITE_SBK_INSTALLED_FAST_START === "true";
@@ -93,16 +70,17 @@ const toolTitles: Record<ToolId, [string, string]> = {
     "Требования, расчёты, команда, документы и переторжка",
   ],
   calculator: [
-    "Тендерный калькулятор",
+    "Калькулятор",
     "Цена, дополнительные расходы, прибыль и сценарии",
   ],
   scanner: [
-    "Сканирование документов",
+    "Сканер документов",
     "Обработка, объединение и конвертация файлов",
   ],
+  payments: ["Контроль оплат","Этапы, приёмка и поступления по договорам"],
   contracts: [
-    "Опыт по договорам",
-    "Самостоятельный реестр исполнения, оплат и актов",
+    "Реестр договоров",
+    "Исполнение, оплаты и акты по договорам",
   ],
   counterparties: [
     "Контрагенты",
@@ -110,26 +88,27 @@ const toolTitles: Record<ToolId, [string, string]> = {
   ],
   staff: ["Кадры", "Люди, основания сотрудничества и подтверждающие документы"],
   proposals: ["Коммерческие предложения", "Состав, стоимость, условия и клиентские документы"],
-  intelligence: ["Рабочее окно ИИ", "Документы, анализ и подготовка карточек для всех разделов"],
+  intelligence: ["ИИ-помощник", "Документы, анализ и подготовка карточек для всех разделов"],
   status: ["Центр состояния", "Рабочая папка, редактор, резервные копии и операции"],
   archive: ["Архив", "Восстановление и окончательное удаление записей"],
   settings: ["Настройки", "Рабочая папка, устройства, интерфейс и резервные копии"],
   about: ["О программе", "Версия, приватность и лицензии компонентов"],
 };
 
-const chatTools = (Object.keys(toolTitles) as ToolId[])
+const chatTools = toolOrder
   .filter((id) => id !== "intelligence")
   .map((id) => ({ id, label: toolTitles[id][0] }));
 
 const helpText: Record<ToolId | "devices", string> = {
   dashboard:
-    "Главная показывает ближайшие сроки и риски из локальных реестров. Данные не отправляются в сеть.",
+    "Нажмите «Настроить» в верхней панели. Включите нужные блоки, раскройте название блока для выбора карточек. Меняйте порядок перетаскиванием или стрелками и нажмите «Сохранить». Настройки остаются в вашем профиле на этом компьютере.",
   procurement:
     "Карточка закупки хранит только явно добавленные снимки расчётов, опыта и команды. Исходные реестры автоматически не связываются.",
   calculator:
-    "Введите себестоимость и выберите режим расчёта. Дополнительные расходы можно задавать суммой или процентом от выбранной базы. Графики обновляются сразу.",
+    "Введите себестоимость и выберите режим расчёта. Дополнительные расходы можно задавать суммой или процентом от выбранной базы. Косвенные расходы считаются от положительной прибыли до их вычета. Выберите график и нажмите «В PDF», чтобы сохранить его с данными.",
   scanner:
-    "Обычный сценарий требует трёх действий: выбрать документ, выбрать пресет и сохранить новый PDF. Исходный файл не перезаписывается.",
+    "Выберите документ и пресет, сохраните новый PDF. Исходный файл останется без изменений. Для печати нажмите «Печать» у готового файла и выберите принтер.",
+  payments: "Задайте дату и период. Нажмите на показатель, чтобы открыть его состав. Сводку и выбранный график можно сохранить в PDF. Сначала сверьте старые суммы. Платёж без договора остаётся в очереди «На сверку».",
   contracts:
     "Стадия исполнения, состояние оплаты и состояние актов — независимые поля. Двойной щелчок по строке открывает карточку.",
   counterparties:
@@ -140,7 +119,7 @@ const helpText: Record<ToolId | "devices", string> = {
     "Архивные расчёты, договоры и кадровые карточки можно восстановить. Окончательное удаление также удаляет историю и связанные файлы.",
   proposals: "Создавайте предложение по шагам. Данные сторон и цены сохраняются снимком; изменения справочника не меняют готовое КП. Внутренние заметки не включаются в клиентский документ.",
   intelligence: "Добавьте материал и задачу, выберите подключение к модели. Проверьте ответ, отметьте нужные поля и откройте новую карточку в нужном разделе. Карточка сохраняется обычной кнопкой после проверки. Ключ подключения хранится только до закрытия программы.",
-  devices: "В СБК Remote выберите общую папку или укажите одинаковый HTTPS-адрес сервера СБК. Создайте сеанс, передайте код лично собеседнику и сверьте номер на двух экранах. Для управления общим окном участник нажимает «Запросить управление», а ведущий — «Разрешить управление». Можно менять вид изображения ведущего, вводить суммы в расчёт и редактировать заметки. Ведущий может забрать управление в любой момент. Файлы каждый выбирает и сохраняет сам. Выход из вкладки завершает сеанс. Для работы с карточками и задачами откройте «Совместная работа». Для управления рабочим столом выберите MeshCentral или RustDesk. В MeshCentral Assistant на Windows подтвердите доступ к экрану и файлам отдельно. Для RustDesk на Windows выберите RustDesk.exe и при необходимости включите запуск вместе с СБК. На Mac настройте сервер и сохраните ID компьютера. Закрытие СБК не завершает работу внешнего клиента или браузера.",
+  devices: "Для разовой помощи через EnotDesk укажите адрес сервера и подтвердите подключение на Windows. Для RustDesk на Windows выберите RustDesk.exe. На Mac настройте сервер и сохраните ID компьютера. Закрытие СБК не завершает работу внешнего приложения RustDesk. Для обсуждения карточек и задач откройте «Совместная работа». Выберите общую папку или подключение через интернет, создайте сеанс и передайте приглашение коллеге лично.",
   status: "Центр состояния только читает сведения. Он не перехватывает редактора и не снимает блокировки. Состояние сетевой папки проверяется отдельно от наличия резервной копии.",
   settings:
     "Резервная копия включает базы и вложения. Перед восстановлением приложение автоматически создаёт страховочную копию текущих данных.",
@@ -321,6 +300,7 @@ function App() {
     if (saved === "devices" || saved === "settings:devices") return { tool: "settings", section: "devices" };
     return { tool: saved && Object.prototype.hasOwnProperty.call(toolTitles, saved) ? saved as ToolId : "dashboard" };
   });
+  const [homeLayout, setHomeLayout] = useState(readDashboardLayout);
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem("sbk-tools:sidebar-collapsed") === "true",
   );
@@ -353,7 +333,26 @@ function App() {
   const chatBesideTool = chatDocked && !intelligenceOnly;
   const [showHelp, setShowHelp] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
-  const [openRecord, setOpenRecord] = useState<{ tool: ToolId; id: string } | null>(null);
+  const [openRecord, setOpenRecord] = useState<{ tool: ToolId; id: string; field?: "deadline" } | null>(null);
+  const toolNavRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = toolNavRef.current;
+    const current = nav?.querySelector<HTMLButtonElement>('[aria-current="page"]');
+    if (!nav || !current) return;
+    const reveal = () => {
+      if (nav.scrollHeight <= nav.clientHeight) return;
+      const link = current.getBoundingClientRect();
+      const bounds = nav.getBoundingClientRect();
+      if (link.top < bounds.top || link.bottom > bounds.bottom) {
+        current.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [activeTool, collapsed, workspace?.root, workspace?.configured]);
   const contentRef = useRef<HTMLDivElement>(null);
   const layoutRef = useRef<HTMLDivElement>(null);
   const taskDocumentRef = useRef<HTMLDivElement>(null);
@@ -373,7 +372,7 @@ function App() {
   }, []);
   useEffect(() => { contentRef.current?.scrollTo(0, 0); }, [activeTool, section]);
   const recordOpened = () => setOpenRecord(null);
-  const selectTool = (tool: ToolId, recordId?: string) => {
+  const selectTool = (tool: ToolId, recordId?: string, field?: "deadline") => {
     if (tool === "scanner") setScannerOpened(true);
     if (tool === "calculator") setCalculatorOpened(true);
     if (tool === "proposals") {
@@ -381,7 +380,7 @@ function App() {
       setTaskPane((current) => reduceTaskPaneState(current, { type: "return-results" }));
     }
     if (tool === "intelligence") setIntelligenceOpened(true);
-    setOpenRecord(recordId ? { tool, id: recordId } : null);
+    setOpenRecord(recordId ? { tool, id: recordId, field } : null);
     setNavigation({ tool });
     localStorage.setItem("sbk-tools:last-tool", tool);
   };
@@ -434,6 +433,7 @@ function App() {
     : section === "devices"
       ? ["Настройки", "Совместная работа и удалённый доступ"]
       : toolTitles[activeTool];
+  const chatLabel = chatBesideTool ? "Свернуть чат" : "Чат с ИИ";
   const currentHelpText = helpText[taskDocumentVisible ? "proposals" : section === "devices" ? "devices" : activeTool];
   const createProposal = (data: ProposalData) => { setProposalHandoff({id:crypto.randomUUID(),data}); selectTool("proposals"); };
   const intelligenceConsumed = () => setIntelligenceHandoff(undefined);
@@ -492,7 +492,7 @@ function App() {
     return (
       <div className="startup-screen">
         <div className="startup-card">
-          <div className="brand-mark large">СБК</div>
+          <img className="brand-mark large" src="/sbk-tools.svg" alt="" />
           <h1>Подготавливаем рабочее пространство</h1>
           <details className="startup-diagnostics"><summary>Локальная диагностика запуска</summary><NetworkDiagnosticsPanel /></details>
           <p>
@@ -518,7 +518,7 @@ function App() {
     return (
       <div className="startup-screen">
         <div className="startup-card">
-          <div className="brand-mark large">СБК</div>
+          <img className="brand-mark large" src="/sbk-tools.svg" alt="" />
           <h1>
             {startup.needsWorkspace
               ? "Где будем работать?"
@@ -597,7 +597,7 @@ function App() {
     return (
       <div className="startup-screen">
         <div className="startup-card">
-          <div className="brand-mark large">СБК</div>
+          <img className="brand-mark large" src="/sbk-tools.svg" alt="" />
           <h1>Запускаем СБК Инструменты</h1>
           <p>Ожидаем готовность рабочей папки…</p>
           <div className="startup-progress" aria-hidden="true">
@@ -610,7 +610,7 @@ function App() {
     return (
       <div className="startup-screen">
         <div className="startup-card">
-          <div className="brand-mark large">СБК</div>
+          <img className="brand-mark large" src="/sbk-tools.svg" alt="" />
           <h1>Где будем работать?</h1>
           <p>
             Выберите постоянную папку. В ней появится каталог{" "}
@@ -664,6 +664,18 @@ function App() {
     );
   const access = editorStatus(workspace);
   const accessLabel = networkPaused ? "Связь приостановлена" : workspace.editor ? "Режим редактора" : access.unknown ? "Доступ не подтверждён" : "Режим просмотра";
+  const navButton = (id: ToolId) => {
+    const label = toolTitles[id][0];
+    return (
+      <button key={id} type="button" aria-label={label} title={label}
+        aria-current={activeTool === id ? "page" : undefined}
+        className={activeTool === id ? "active" : ""} onClick={() => selectTool(id)}>
+        <span className="nav-icon" aria-hidden="true"><ToolIcon name={id} /></span>
+        <span className="nav-label">{label}</span>
+        {id === "status" && <StatusIndicator />}
+      </button>
+    );
+  };
   const workspaceName = workspace.root.split(/[\\/]/).filter(Boolean).slice(-2).join(" / ");
   return (
     <WorkspaceAccessProvider
@@ -675,87 +687,34 @@ function App() {
         <a className="skip-link" href="#main-content">Перейти к рабочей области</a>
         <aside className="sidebar" aria-label="Инструменты">
           <div className="brand">
-            <div className="brand-mark">СБК</div>
-            <div className="brand-text">
-              <strong>Инструменты</strong>
-              <span>Рабочее пространство</span>
-            </div>
-          <button
-            className="collapse-button"
-            type="button"
-            aria-label={
-              collapsed ? "Развернуть навигацию" : "Свернуть навигацию"
-            }
-            title={collapsed ? "Развернуть навигацию" : "Свернуть навигацию"}
-            aria-expanded={!collapsed}
-            onClick={() => updateCollapsed(!collapsed)}
-          >
-            <ToolIcon name={collapsed ? "chevron-right" : "chevron-left"} />
-          </button>
+            <img className="brand-mark" src="/sbk-tools.svg" alt="" />
+            <strong className="brand-text">СБК Инструменты</strong>
+            <button
+              className="collapse-button"
+              type="button"
+              aria-label={
+                collapsed ? "Развернуть навигацию" : "Свернуть навигацию"
+              }
+              title={collapsed ? "Развернуть навигацию" : "Свернуть навигацию"}
+              aria-expanded={!collapsed}
+              onClick={() => updateCollapsed(!collapsed)}
+            >
+              <ToolIcon name={collapsed ? "chevron-right" : "chevron-left"} />
+            </button>
           </div>
-          <p className="nav-caption">ИНСТРУМЕНТЫ</p>
-          <nav className="tool-nav">
-            {tools.map((tool) => (
-              <button
-                key={tool.id}
-                aria-label={tool.label}
-                aria-current={activeTool === tool.id ? "page" : undefined}
-                title={tool.label}
-                className={activeTool === tool.id ? "active" : ""}
-                onClick={() => selectTool(tool.id)}
-                type="button"
-              >
-                <span className="nav-icon" aria-hidden="true">
-                  <ToolIcon name={tool.id} />
-                </span>
-                <span className="nav-label">{tool.label}</span>
-              </button>
+          <nav ref={toolNavRef} className="tool-nav" aria-label="Рабочие инструменты">
+            {toolGroups.map(({ title, ids }, index) => (
+              <div key={title} className="tool-group" role="group" aria-label={title}>
+                {index > 0 && <p className="nav-caption">{title}</p>}
+                {ids.map(navButton)}
+              </div>
             ))}
           </nav>
-          <nav className="settings-nav">
-            <button aria-label="Центр состояния" aria-current={activeTool === "status" ? "page" : undefined} title="Центр состояния" className={activeTool === "status" ? "active" : ""} onClick={() => selectTool("status")} type="button"><span className="nav-icon" aria-hidden="true"><ToolIcon name="status" /></span><span className="nav-label">Центр состояния</span><StatusIndicator /></button>
-            <button
-              aria-label="Архив"
-              aria-current={activeTool === "archive" ? "page" : undefined}
-              title="Архив"
-              className={activeTool === "archive" ? "active" : ""}
-              onClick={() => selectTool("archive")}
-              type="button"
-            >
-              <span className="nav-icon" aria-hidden="true">
-                <ToolIcon name="archive" />
-              </span>
-              <span className="nav-label">Архив</span>
-            </button>
-            <button
-              aria-label="Настройки"
-              aria-current={activeTool === "settings" ? "page" : undefined}
-              title="Настройки"
-              className={activeTool === "settings" ? "active" : ""}
-              onClick={() => selectTool("settings")}
-              type="button"
-            >
-              <span className="nav-icon" aria-hidden="true">
-                <ToolIcon name="settings" />
-              </span>
-              <span className="nav-label">Настройки</span>
-            </button>
-            <button
-              aria-label="О программе"
-              aria-current={activeTool === "about" ? "page" : undefined}
-              title="О программе"
-              className={activeTool === "about" ? "active" : ""}
-              onClick={() => selectTool("about")}
-              type="button"
-            >
-              <span className="nav-icon" aria-hidden="true">
-                <ToolIcon name="about" />
-              </span>
-              <span className="nav-label">О программе</span>
-            </button>
+          <nav className="settings-nav" aria-label="Система">
+            {serviceTools.map(navButton)}
           </nav>
           <button className="sidebar-workspace" type="button" title={`Рабочая папка: ${workspace.root}`} aria-label="Открыть настройки рабочей папки" onClick={() => selectTool("settings")}>
-            <span className={`workspace-dot ${workspace.editor ? "is-editor" : "is-viewer"}`} aria-hidden="true" />
+            <span className={`workspace-dot ${networkPaused || access.unknown ? "is-unknown" : workspace.editor ? "is-editor" : "is-viewer"}`} aria-hidden="true" />
             <span className="nav-label"><strong>{workspaceName}</strong><small>{accessLabel}</small></span>
             <ToolIcon name="folder" />
           </button>
@@ -763,24 +722,28 @@ function App() {
         <main className={`workspace${taskDocumentVisible ? " is-task-document" : ""}`}>
           <header className="topbar">
             <div className="topbar-heading">
-              <h1>{title}</h1>
+              <span className="page-symbol" data-tool={activeTool} aria-hidden="true"><ToolIcon name={activeTool} /></span>
+              <h1 title={subtitle}>{title}</h1>
               <p>{subtitle}</p>
             </div>
             <div className="topbar-actions">
-            {!intelligenceOnly && <button className="secondary workspace-chat-button" type="button" aria-expanded={chatBesideTool} onClick={() => {
+            {activeTool === "dashboard" && <LayoutButton layout={homeLayout} onApply={setHomeLayout} />}
+            <button className="secondary global-search-button" type="button" aria-label="Глобальный поиск" aria-keyshortcuts="Control+k Meta+k" title="Поиск по рабочей папке (Ctrl/⌘ K)" onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              setShowSearch(true);
+            }}><ToolIcon name="search" /><span>Поиск</span>
+              <kbd aria-hidden="true">{typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>
+            </button>
+            {!intelligenceOnly && <button className="secondary workspace-chat-button" type="button" aria-label={chatLabel} title={chatLabel} aria-expanded={chatBesideTool} onClick={() => {
               setIntelligenceOpened(true);
               setNarrowPane("chat");
               setChatDocked(!chatBesideTool);
-            }}><ToolIcon name="intelligence" />{chatBesideTool ? "Свернуть чат" : "Чат с ИИ"}</button>}
-            <button className="secondary network-diagnostics-button" type="button" title={`Связь с общей базой и локальная диагностика (${networkDiagnosticsShortcutLabel})`} aria-keyshortcuts="Control+Shift+D Meta+Shift+D" onClick={(event) => {
+            }}><ToolIcon name="intelligence" /><span>{chatLabel}</span></button>}
+            <button className="secondary network-diagnostics-button" type="button" aria-label="Связь и диагностика" title={`Связь с общей базой и локальная диагностика (${networkDiagnosticsShortcutLabel})`} aria-keyshortcuts="Control+Shift+D Meta+Shift+D" onClick={(event) => {
               event.currentTarget.focus({ preventScroll: true });
               setShowNetworkDiagnostics(true);
-            }}>Связь и диагностика</button>
-            <button className="secondary global-search-button" type="button" aria-label="Глобальный поиск" title="Поиск по рабочей папке (Ctrl/⌘ K)" onClick={(event) => {
-              event.currentTarget.focus({ preventScroll: true });
-              setShowSearch(true);
-            }}><ToolIcon name="search" /><span>Поиск</span></button>
-            <button className={`workspace-access-chip ${workspace.editor ? "is-editor" : access.unknown ? "is-unknown" : "is-viewer"}`} type="button" onClick={() => selectTool("settings")} title={workspace.accessMessage} aria-label={`${accessLabel}. Открыть настройки доступа`}>
+            }}><ToolIcon name="connection" /><span>Связь</span></button>
+            <button className={`workspace-access-chip ${networkPaused ? "is-unknown" : workspace.editor ? "is-editor" : access.unknown ? "is-unknown" : "is-viewer"}`} type="button" onClick={() => selectTool("settings")} title={workspace.accessMessage} aria-label={`${accessLabel}. Открыть настройки доступа`}>
               <ToolIcon name={workspace.editor ? "check" : "lock"} />
               <span><strong>{accessLabel}</strong>{networkPaused ? <small>Данные не обновляются</small> : !workspace.editor && access.occupied && !access.unknown && <small>{workspace.editorOwner ? `Сеанс закреплён: ${access.text}` : "Сеанс занят: имя не подтверждено"}</small>}</span>
             </button>
@@ -794,7 +757,7 @@ function App() {
                 setShowHelp(true);
               }}
             >
-              <ToolIcon name="about" />
+              <ToolIcon name="help" />
             </button>
             </div>
           </header>
@@ -808,7 +771,7 @@ function App() {
             </div>}
             {intelligenceOpened && <div className="workspace-chat-pane" hidden={!intelligenceOnly && !chatBesideTool} key={`intelligence-${workspace.root}`}>
               <ReadOnlyWorkspaceBoundary allowMutations>
-                <Suspense fallback={<p className="notice" role="status">Открываем рабочее окно ИИ…</p>}>
+                <Suspense fallback={<p className="notice" role="status">Открываем ИИ-помощника…</p>}>
                   <ChatToolContext.Provider value={{
                     openScanner: openChatScanner,
                     openRecord: (tool, id) => {
@@ -843,18 +806,27 @@ function App() {
               </ReadOnlyWorkspaceBoundary>
             </div>}
             <ReadOnlyWorkspaceBoundary>
-              {activeTool === "dashboard" && <div className="module-stack"><Dashboard onNavigate={selectTool} /><section className="dashboard-calendar" aria-label="Календарь тендеров"><h2>Календарь тендеров</h2><p className="help-text">Дважды щёлкните по дню, чтобы назначить закупку. С клавиатуры — Enter на выбранном дне.</p><TenderCalendar /></section></div>}
-              {activeTool === "procurement" && <ProcurementRegistry key={`procurement-${workspace.root}`} onCreateProposal={createProposal} intelligenceHandoff={intelligenceHandoff?.destination === "procurement" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "procurement" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
+              {activeTool === "dashboard" && (
+                <Dashboard onNavigate={selectTool} layout={homeLayout} calendar={
+                  <section className="dashboard-calendar" aria-label="Календарь тендеров">
+                    <h2>Календарь тендеров</h2>
+                    <p className="help-text">Дважды щёлкните по дню, чтобы назначить закупку. С клавиатуры — Enter на выбранном дне.</p>
+                    <TenderCalendar />
+                  </section>
+                } />
+              )}
+              {activeTool === "procurement" && <ProcurementRegistry key={`procurement-${workspace.root}`} onCreateProposal={createProposal} intelligenceHandoff={intelligenceHandoff?.destination === "procurement" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openField={openRecord?.field} openRecordId={openRecord?.tool === "procurement" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
               {calculatorOpened && <div hidden={activeTool !== "calculator"} key={`calculator-${workspace.root}`}><Calculator onCreateProposal={createProposal} active={activeTool === "calculator"} openRecordId={openRecord?.tool === "calculator" ? openRecord.id : undefined} onRecordOpened={recordOpened} /></div>}
               {proposalsOpened && <div ref={taskDocumentRef} tabIndex={-1} role={taskDocumentVisible ? "region" : undefined} aria-label={taskDocumentVisible ? "КП текущей задачи" : undefined} hidden={activeTool !== "proposals" && !taskDocumentVisible} key={`proposals-${workspace.root}`}>
                 {taskDocumentVisible && taskPaneView.pendingOrigin && <p className="notice" role="status">Открываем выбранный результат задачи. Если уже есть несохранённые правки, сначала выберите, что с ними сделать.</p>}
                 <Proposals active={activeTool === "proposals" || taskDocumentVisible} handoff={proposalHandoff} presentation={taskDocumentVisible ? "ai-task" : "registry"} onReturnToTask={returnToIntelligenceResults} onTaskSessionChange={proposalTaskChanged} onTaskLocalChange={proposalTaskLocalChanged} onHandoffConsumed={() => setProposalHandoff((current) => current?.id === proposalHandoff?.id ? undefined : current)} openRecordId={openRecord?.tool === "proposals" ? openRecord.id : undefined} onRecordOpened={recordOpened} />
               </div>}
-              {activeTool === "contracts" && <ContractsRegistry key={`contracts-${workspace.root}`} intelligenceHandoff={intelligenceHandoff?.destination === "contracts" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "contracts" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
-              {activeTool === "counterparties" && <CounterpartiesRegistry key={`counterparties-${workspace.root}`} intelligenceHandoff={intelligenceHandoff?.destination === "counterparties" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "counterparties" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
+              {activeTool === "payments" && <Suspense fallback={<p role="status">Открываем контроль оплат…</p>}><Payments key={workspace.root} root={workspace.root} openId={openRecord?.tool==="payments"?openRecord.id:undefined} onOpened={recordOpened} onContract={id=>selectTool("contracts",id)}/></Suspense>}
+              {activeTool === "contracts" && <ContractsRegistry onPayments={id=>selectTool("payments",id)} key={`contracts-${workspace.root}`} intelligenceHandoff={intelligenceHandoff?.destination === "contracts" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "contracts" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
+              {activeTool === "counterparties" && <CounterpartiesRegistry onPayments={id=>selectTool("payments",id)} key={`counterparties-${workspace.root}`} intelligenceHandoff={intelligenceHandoff?.destination === "counterparties" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "counterparties" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
               {activeTool === "staff" && <StaffRegistry key={`staff-${workspace.root}`} intelligenceHandoff={intelligenceHandoff?.destination === "staff" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "staff" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
               {activeTool === "archive" && <Archive />}
-              {activeTool === "status" && <StatusCenter key={`status-${workspace.root}`} workspace={workspace} onSettings={() => selectTool("settings")} />}
+              {activeTool === "status" && <StatusCenter onOpen={selectTool} key={`status-${workspace.root}`} workspace={workspace} onSettings={() => selectTool("settings")} />}
               {activeTool === "settings" && (
                 <Settings section={section ?? "workspace"} onSectionChange={selectSettingsSection}
                   collapsed={collapsed} onCollapsed={updateCollapsed} workspace={workspace} onWorkspaceChange={setWorkspace} onOpenIntelligence={() => selectTool("intelligence")} />

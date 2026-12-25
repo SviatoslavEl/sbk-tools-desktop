@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "../../lib/networkDiagnostics";
 import { ConfirmDialog, Dialog } from "../../components/Dialog";
+import { ToolIcon } from "../../components/ToolIcon";
 import { VersionHistory } from "../../components/VersionHistory";
 import { useRecords } from "../../hooks/useRecords";
 import { useViewState } from "../../hooks/useViewState";
@@ -9,7 +10,7 @@ import { clearDraft, copyAttachment, getWorkspaceInfo, listRecords, readDraft, s
 import { watchWorkspaceRead } from "../../lib/workspaceRefresh";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import { trackedOperation } from "../../lib/activity";
-import { normalizeCompanyDirectory, type CompanyCard, type CompanyDirectoryData } from "../contracts/companies";
+import { visibleRegistration, normalizeCompanyDirectory, type CompanyCard, type CompanyDirectoryData } from "../contracts/companies";
 import { BUILTIN_TEMPLATES, cloneProposal, createProposal, emptyContact, emptyParty, nextProposalRevision } from "./defaults";
 import { assertProposalAnalysisProvenance, buildProposalDocumentPublic, proposalExportAssets, proposalHasFullWidthScope, proposalHasStructuredScopePriceReference, proposalPrivateSourceQuestions, safeProposalFileName, validateProposal } from "./exportPublic";
 import { CommercialProposalEditor } from "./CommercialProposalEditor";
@@ -149,6 +150,19 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     const [storedSession, setSession] = useState<Session | null>(null);
     const detached = Boolean(access.editor && editorSession !== loadedAccess && storedSession && !storedSession.local && storedSession.persistedStatus === "draft");
     const session = useMemo(() => detached && storedSession ? { ...storedSession, local: true } : storedSession, [storedSession, detached]);
+    const actionsRef = useRef<HTMLDetailsElement>(null);
+    useEffect(() => {
+        const menu = actionsRef.current;
+        if (!menu || !active) return;
+        const dismiss = (event: PointerEvent) => {
+            if (menu.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+        };
+        document.addEventListener("pointerdown", dismiss);
+        return () => {
+            menu.open = false;
+            document.removeEventListener("pointerdown", dismiss);
+        };
+    }, [active, session?.writeId, presentation]);
     const [pendingCommercialEdit, setPendingCommercialEdit] = useState<{ writeId: string; pending: boolean } | null>(null);
     const pendingCommercialRef = useRef(pendingCommercialEdit);
     pendingCommercialRef.current = pendingCommercialEdit;
@@ -295,7 +309,9 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     useEffect(() => watchWorkspaceRead(
         () => readDraft<CompanyDirectoryData>("contract-experience", "company-directory-v1"),
         value => {
-            setCompanies(normalizeCompanyDirectory(value).companies.filter((entry) => !entry.archived));
+            setCompanies(normalizeCompanyDirectory(value).companies
+                .filter((entry) => !entry.archived && !entry.accessDenied && !entry.exportForbidden)
+                .map(entry=>({...entry,...visibleRegistration(entry)})));
             setDirectoryError("");
         },
         reason => setDirectoryError(`Справочник недоступен: ${message(reason)}. Реквизиты можно ввести вручную.`),
@@ -388,14 +404,14 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
             return;
         }
         if (storedDraftData.current === session.data) {
-            setDraftStatus("Черновик сохранён · карточка в базе не изменена");
+            setDraftStatus("Черновик сохранён отдельно");
             return;
         }
         let alive = true;
         setDraftStatus("Несохранённые изменения…");
         const timer = setTimeout(() => { draftTimer.current = null; void queueDraft(session).then(() => { if (alive) {
             storedDraftData.current = session.data;
-            setDraftStatus("Черновик сохранён · карточка в базе не изменена"); } }).catch((reason) => { if (alive)
+            setDraftStatus("Черновик сохранён отдельно"); } }).catch((reason) => { if (alive)
             setDraftStatus(`Черновик не сохранён: ${message(reason)}`); }); }, 600);
         draftTimer.current = timer;
         return () => { alive = false; clearTimeout(timer); if (draftTimer.current === timer)
@@ -959,7 +975,10 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         requestAnimationFrame(() => {
             const target = document.getElementById(`proposal-${issue.field}${issue.lineId ? `-${issue.lineId}` : ""}`)
                 || document.querySelector<HTMLElement>(".proposal-workarea input:not(:disabled), .proposal-workarea textarea:not(:disabled), .proposal-workarea select:not(:disabled)");
-            if (issue.field === "sourceQuestions" && target?.tagName === "DETAILS") (target as HTMLDetailsElement).open = true;
+            if (target?.tagName === "DETAILS") (target as HTMLDetailsElement).open = true;
+            for (let parent = target?.parentElement?.closest("details"); parent; parent = parent.parentElement?.closest("details")) {
+                parent.open = true;
+            }
             target?.focus(); target?.scrollIntoView({ block: "nearest" });
         });
     };
@@ -979,41 +998,91 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
             target.setAttribute("tabindex", "-1"); target.focus(); target.scrollIntoView({ block: "start" });
         });
     };
-    const field = (label: string, key: "number" | "documentDate" | "title" | "validUntil", type = "text") => <label>{key === "validUntil" ? `${label} *` : label}<input id={`proposal-${key}`} type={type} value={data?.[key] || ""} onChange={(event) => update(key, event.target.value)} disabled={fieldsDisabled}/>{type === "date" && !data?.[key] && <small>Дата не указана — заполните перед созданием файла.</small>}</label>;
+    const field = (label: string, key: "number" | "documentDate" | "title" | "validUntil", type = "text") => <label>{key === "validUntil" ? `${label} *` : label}<input id={`proposal-${key}`} type={type} placeholder={key === "title" ? "Что предлагаете заказчику" : undefined} value={data?.[key] || ""} onChange={(event) => update(key, event.target.value)} disabled={fieldsDisabled}/>{type === "date" && !data?.[key] && <small>Дата не указана — заполните перед созданием файла.</small>}</label>;
     const signerAttachment = selectedSigner?.document;
     const validSignerAttachment = signerAttachment?.relativePath && signerAttachment.fileName && signerAttachment.sha256 && signerAttachment.mimeType && signerAttachment.sizeBytes != null ? signerAttachment as AttachmentInfo : null;
-    return <section className={`proposals-tool${presentation === "ai-task" ? " is-task-document" : ""}`} aria-label="Подготовка коммерческих предложений" data-workspace-viewer-allowed data-workspace-managed-disabled="true" hidden={!active}>
-    {presentation === "registry" && <div className="proposal-toolbar"><small>Предложений: {proposals.length} · шаблонов: {STARTER_APPEARANCES.length + currentTemplates.length}</small><div className="button-row">
+    const startTemplate = (template: ProposalTemplate) => {
+        try {
+            const seeded = withProposalTemplate(createProposal(), template, companies);
+            setTemplateLibraryRoot(null);
+            requestTarget({ kind: "seed", data: seeded, local: !access.editor });
+        } catch (reason) { setError(message(reason)); setTemplateLibraryRoot(null); }
+    };
+    const createActions = <>
         <button className="secondary" type="button" disabled={Boolean(busy)} onClick={() => void run("Открываем шаблоны…", async () => {
             setTemplateLibraryRoot((await getWorkspaceInfo()).root);
-        })}>Шаблоны КП</button>
-        <button className="primary" type="button" disabled={Boolean(busy)} onClick={() => requestTarget({ kind: "new" })}>{access.editor ? "Новое КП" : "Новое локальное КП"}</button>
-    </div></div>}
+        })}><ToolIcon name="dashboard" />Шаблоны КП</button>
+        <button className="primary" type="button" disabled={Boolean(busy)} onClick={() => requestTarget({ kind: "new" })}><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg>{access.editor ? "Новое КП" : "Новое локальное КП"}</button>
+    </>;
+    return <section className={`proposals-tool${presentation === "ai-task" ? " is-task-document" : ""}`} aria-label="Подготовка коммерческих предложений" data-workspace-viewer-allowed data-workspace-managed-disabled="true" hidden={!active}>
+    {presentation === "registry" && <div className="proposal-hub" hidden={!!session}>
+      <div className="proposal-toolbar">
+        <h2>Создать по бланку</h2>
+        <div className="button-row">{!session && createActions}</div>
+      </div>
+      <div className="proposal-quickbrands">
+        {!session && STARTER_APPEARANCES.map(template => {
+          const brand = getProposalDesign(template.id);
+          const company = getStarterForm(template.id)!.company;
+          return <button type="button" className="proposal-quickbrand" key={template.id}
+            disabled={Boolean(busy)} style={{ "--brand": template.accentColor } as CSSProperties}
+            aria-label={`${access.editor ? "Создать КП" : "Создать локальное КП"} · ${template.name}`}
+            onClick={() => startTemplate(template)}>
+            <span className="proposal-quickbrand-art" aria-hidden="true">
+              <span className="proposal-quickbrand-paper"><img src={starterDesignImage(brand?.logo)} alt="" /></span>
+            </span>
+            <span className="proposal-quickbrand-name">{company}<ToolIcon name="arrow-right" /></span>
+          </button>;
+        })}
+      </div>
+      <div className="proposal-list-tools">
+        <h2>Сохранённые КП <span>{proposals.length}</span></h2>
+        <label className="proposal-search"><ToolIcon name="search" /><input aria-label="Поиск КП"
+          placeholder="Номер, предмет или заказчик" value={search} onChange={(event) => setSearch(event.target.value)}/></label>
+        <ProposalWorkingLibrary active={active && !session} />
+      </div>
+    </div>}
     {templateLibraryRoot !== null && presentation === "registry" && active && <ProposalTemplateLibrary versions={templateVersions} companies={companies}
         loading={store.loading} canWrite={access.editor && !store.error} onSave={saveTemplateEdition} onClose={() => setTemplateLibraryRoot(null)}
-        onUse={(template) => {
-            try {
-                const seeded = withProposalTemplate(createProposal(), template, companies);
-                setTemplateLibraryRoot(null);
-                requestTarget({ kind: "seed", data: seeded, local: !access.editor });
-            } catch (reason) { setError(message(reason)); setTemplateLibraryRoot(null); }
-        }}/>}
-    {presentation === "registry" && <ProposalWorkingLibrary active={active && !data?.starterForm} />}
+        onUse={startTemplate}/>}
     {store.error && <div className="notice error" role="alert">Не удалось прочитать КП: {store.error}<button type="button" onClick={() => void store.reload()}>Повторить</button></div>}
     {error && <div className="notice error" role="alert">{error}</div>}{notice && <div className="notice" role="status">{notice}</div>}
     {handoff && failedHandoff === handoff.id && <div className="notice warning" role="status">Получение КП не завершено. Данные источника сохранены; после восстановления доступа повторите действие.<button type="button" className="secondary" disabled={Boolean(busy) || !active} onClick={() => void receiveHandoff(handoff)}>Повторить получение КП</button></div>}
-    {!session ? presentation === "ai-task" ? <div role="status"><p>{busy || "Откройте результат задачи для подготовки КП."}</p><button type="button" className="secondary" disabled={Boolean(busy)} onClick={onReturnToTask}>Вернуться к результатам</button></div> : <><label className="proposal-search">Поиск по номеру, предмету или заказчику<input aria-label="Поиск КП" value={search} onChange={(event) => setSearch(event.target.value)}/></label>{store.loading ? <p role="status">Загружаем предложения…</p> : <div className="proposal-registry">{filtered.map((entry) => <article className="proposal-record-card" key={entry.id}><button className="proposal-record" type="button" aria-label={`Открыть КП ${entry.payload.number} · редакция ${entry.payload.revision}`} disabled={Boolean(busy)} onClick={() => requestTarget({ kind: "record", record: entry })}><span className="proposal-record-heading"><strong>{entry.payload.number} · ред. {entry.payload.revision}</strong><small className="proposal-record-status">{statuses[entry.payload.status]}</small></span><span className="proposal-record-subject">{entry.payload.title || "Без предмета"}</span><small>{entry.payload.recipient.name || "Заказчик не указан"}</small><span className="proposal-record-open">Открыть КП <span aria-hidden="true">→</span></span></button>{access.editor && <div className="proposal-record-actions"><button type="button" className="proposal-archive-action" disabled={Boolean(busy)} aria-label={`Архивировать КП ${entry.payload.number} · редакция ${entry.payload.revision}`} onClick={() => requestArchive(entry)}>Архивировать</button></div>}</article>)}{!filtered.length && <p className="empty-inline">{search ? "КП по этому запросу не найдены." : "Коммерческих предложений пока нет. Начните с нового КП или перенесите цену из калькулятора."}</p>}</div>}</> : <>
+    {!session ? presentation === "ai-task" ? <div role="status"><p>{busy || "Откройте результат задачи для подготовки КП."}</p><button type="button" className="secondary" disabled={Boolean(busy)} onClick={onReturnToTask}>Вернуться к результатам</button></div> : <>{store.loading ? <p role="status">Загружаем предложения…</p> : <div className="proposal-registry">{filtered.map((entry) => <article className="proposal-record-card" key={entry.id}><button className="proposal-record" type="button" aria-label={`Открыть КП ${entry.payload.number} · редакция ${entry.payload.revision}`} disabled={Boolean(busy)} onClick={() => requestTarget({ kind: "record", record: entry })}><span className="proposal-record-heading"><strong>{entry.payload.number} · ред. {entry.payload.revision}</strong><small className="proposal-record-status">{statuses[entry.payload.status]}</small></span><span className="proposal-record-subject">{entry.payload.title || "Без предмета"}</span><small>{entry.payload.recipient.name || "Заказчик не указан"}</small><span className="proposal-record-open">Открыть КП <span aria-hidden="true">→</span></span></button>{access.editor && <div className="proposal-record-actions"><button type="button" className="proposal-archive-action" disabled={Boolean(busy)} aria-label={`Архивировать КП ${entry.payload.number} · редакция ${entry.payload.revision}`} onClick={() => requestArchive(entry)}>Архивировать</button></div>}</article>)}{!filtered.length && <div className="proposal-empty">
+            <span className="proposal-empty-icon"><ToolIcon name={search ? "search" : "proposals"} /></span>
+            <strong>{search ? "КП по этому запросу не найдены" : "Коммерческих предложений пока нет"}</strong>
+            {search ? <button className="link-button" type="button" onClick={() => setSearch("")}>Сбросить поиск</button> : <span>Выберите фирменный бланк или перенесите цену из калькулятора.</span>}
+          </div>}</div>}</> : <>
       <div className="proposal-context">
-        <div><strong>{data!.number} · редакция {data!.revision}</strong><span role="status">{session.local ? "Локальная копия · не сохраняется в общую базу" : immutable ? "Сохранённая редакция защищена от изменения" : dirty ? draftStatus || "Изменения не сохранены в карточку" : savedStatus || "Карточка сохранена"}</span></div>
+          {presentation === "ai-task" ? <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={onReturnToTask}>Вернуться к результатам</button> : <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => requestTarget({ kind: "close" })}><ToolIcon name="chevron-left" />К списку</button>}
+        <div className="proposal-document-id"><strong>{data!.number} · ред. {data!.revision}</strong>
+          <span role="status">{session.local ? "Локальная копия · не сохраняется в общую базу" : immutable ? "Сохранённая редакция защищена от изменения" : dirty ? draftStatus || "Есть изменения" : savedStatus || "Карточка сохранена"}</span>
+        </div>
         <div className="button-row">
           {session.id && <VersionHistory module="commercial-proposals" id={session.id} title={data!.number} payload={data} onRestore={restoreHistory} />}
-          {presentation === "ai-task" ? <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={onReturnToTask}>Вернуться к результатам</button> : <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => requestTarget({ kind: "close" })}>К списку</button>}
-          {presentation === "registry" && <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => requestTarget({ kind: "seed", data: cloneProposal(data!), local: !access.editor })}>{access.editor ? "Создать копию" : "Локальная копия"}</button>}
           {presentation === "registry" && immutable && access.editor && <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={revision}>Новая редакция</button>}
+          {presentation === "registry" && <details className="proposal-other-actions" ref={actionsRef}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.currentTarget.open = false;
+                event.currentTarget.querySelector("summary")?.focus();
+              }
+            }}
+            onBlur={event => {
+              if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+            }}>
+            <summary className="secondary small">Ещё <ToolIcon name="chevron-right" /></summary>
+            <div onClick={(event) => {
+              if ((event.target as Element).closest("button")) event.currentTarget.closest("details")!.open = false;
+            }}>
+              {createActions}
+          {presentation === "registry" && <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => requestTarget({ kind: "seed", data: cloneProposal(data!), local: !access.editor })}>{access.editor ? "Создать копию" : "Локальная копия"}</button>}
           {presentation === "registry" && session.id && !session.local && access.editor && <button type="button" className="secondary small" disabled={Boolean(busy) || dirty} title={dirty ? "Сначала сохраните изменения КП или вернитесь к списку без сохранения" : "Перенести сохранённую редакцию в архив с возможностью восстановления"} onClick={() => requestArchive({ id: session.id!, payload: data!, archived: false })}>Архивировать</button>}
+              {session.id && !session.local && access.editor && dirty && <small>Для архивации сначала сохраните изменения.</small>}
+            </div>
+          </details>}
         </div>
       </div>
-      {session.id && !session.local && access.editor && dirty && <p className="help-text">Для архивации сначала сохраните изменения КП или вернитесь к списку без сохранения. Черновик не будет удалён при архивации.</p>}
       {detached && <p className="notice" role="status">Сеанс редактора изменился. КП осталось в этом окне без автосохранения. Откройте актуальную версию из списка или создайте копию.</p>}
       {!access.editor && !session.local && <p className="notice">Просмотр и экспорт доступны. Для изменения без записи в общую папку создайте локальную копию.</p>}
       {!access.editor && session.local && <p className="help-text">Данные находятся только в памяти окна. Новые вложения и общие шаблоны недоступны; экспорт использует уже прикреплённые файлы.</p>}
@@ -1024,11 +1093,19 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         {documentMode ? [[0, "Документ"], [3, "Оформление"], [4, "Проверка и экспорт"]].map(([index, label]) => {
           const selected = index === 0 ? documentForm : step === index;
           return <button key={index} type="button" aria-current={selected ? "step" : undefined} className={selected ? "active" : ""} onClick={() => setStep(Number(index))}>{label}</button>;
-        }) : steps.map((label, index) => <button key={label} type="button" aria-current={step === index ? "step" : undefined} className={step === index ? "active" : ""} onClick={() => setStep(index)}>{index + 1}. {index === 2 && data!.commercialDocument ? "Документ и условия" : label}</button>)}
+        }) : steps.map((label, index) => {
+          const title = index === 2 && data!.commercialDocument ? "Документ и условия" : label;
+          return <button key={label} type="button" aria-current={step === index ? "step" : undefined}
+            title={title} className={step === index ? "active" : ""} onClick={() => setStep(index)}>
+            <span className="proposal-step-number">{index + 1}<span className="proposal-sr-only">.</span></span>{" "}
+            <span className="proposal-step-name">{title}</span>
+          </button>;
+        })}
+
       </nav>
       {hasPendingCommercialEdit && <p className="notice warning" role="status">Есть неприменённые правки текста или условий. Они остаются в полях, но пока не входят в сохранение и выгрузку. Примените или отмените их в документе.</p>}
       {Boolean(sourceQuestions.length) && <details id="proposal-sourceQuestions" tabIndex={-1} className="notice warning proposal-source-questions" open={!data!.commercialDocument}><summary>Дополнительные вопросы источника ({sourceQuestions.length})</summary><p>Это частные вопросы по условиям источника, а не подтверждённые решения. Они сохраняются с черновиком и не включаются в клиентский файл.</p>{sourceQuestions.map((question) => <div key={question.id}><p>{question.message}</p><details><summary>Показать в источнике</summary>{question.evidence.map((proof, index) => <div key={index}><small>{proof.sourceName} · {proof.locator}</small><blockquote style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{proof.quote}</blockquote></div>)}</details></div>)}</details>}
-      <div className={`proposal-workarea${documentForm ? " proposal-document-form" : ""}`} aria-busy={Boolean(busy)}
+      <div key={session.writeId} className={`proposal-workarea${documentForm ? " proposal-document-form" : ""}`} aria-busy={Boolean(busy)}
         data-template-layout={design?.pagination} data-template-title={design?.titleAlign} data-template-pricing={design?.pricing} data-template-paper={design?.paper}
         style={documentForm ? { "--proposal-document-accent": data!.template.accentColor,
           ...(formLayout && { "--proposal-template-font": `${formLayout.fontSize}pt` }) } as CSSProperties : undefined}>
@@ -1082,11 +1159,14 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
                 if (value.companyId !== data!.recipient.companyId) setSession((current) => current ? { ...current, data: { ...current.data, addressee: emptyContact() } } : current);
               }} disabled={fieldsDisabled} companies={companies} scope="external" documentForm={documentForm} nameOnCover={Boolean(design?.cover)}/>
             </div>
+            <details className="proposal-more-fields" key={session.writeId + "-addressee"}>
+              <summary>Адресат{data!.addressee.fullName && <span>{data!.addressee.fullName}</span>}</summary>
             <label>Адресат из справочника<select disabled={fieldsDisabled} value="" onChange={(event) => {
               const person = recipient?.decisionMakers.find((entry) => entry.id === event.target.value);
               if (person) update("addressee", { fullName: person.fullName, position: person.position, phone: person.phone, email: person.email });
             }}><option value="">Ввести вручную / выбрать контакт</option>{recipient?.decisionMakers.map((person) => <option value={person.id} key={person.id}>{person.fullName} · {person.position}</option>)}</select></label>
             <ProposalContactFields label="Адресат" value={data!.addressee} onChange={(value) => update("addressee", value)} disabled={fieldsDisabled}/>
+            </details>
             {documentForm && <label className="proposal-document-field"><span>Вступление</span><textarea id="proposal-introduction" rows={2} disabled={fieldsDisabled} placeholder="Введите текст письма" value={data!.introduction} onChange={(event) => update("introduction", event.target.value)}/></label>}
           </div>
           {design && (design.pagination === "specification" || design.pagination === "slides") && <div className="proposal-template-section-heading">
@@ -1094,33 +1174,52 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
             <h3>{design.paper === "landscape" ? "Стоимость и сроки выполнения работ" : design.pricing === "plain" ? "Коммерческие условия" : "Спецификация"}</h3>
           </div>}
         </>}
-        {(step === 1 || documentForm) && <><ProposalSourcePricingReview key={JSON.stringify([session.writeId, data!.familyId, data!.sourceFinancials?.candidates.map((entry) => entry.id)])} data={data!} disabled={fieldsDisabled} onChange={(value) => setSession((current) => current && current.data === data ? { ...current, data: value } : current)} /><ProposalLinesEditor documentForm={documentForm} lines={data!.lines} onChange={(value) => update("lines", value)} disabled={fieldsDisabled} scopeInDocument={proposalHasStructuredScopePriceReference(data!)}/>{documentForm && pricing && <div className="proposal-document-total"><span>НДС: {formatMoneyMinor(pricing.totals.vatMinor)}</span><strong>Итого к оплате: {formatMoneyMinor(pricing.totals.grossMinor)}</strong></div>}{!documentForm && <p className="help-text">Цена до 4 знаков, количество до 6. Итоги округляются до копеек по каждой строке; «Без НДС» и «НДС 0%» — разные режимы.</p>}</>}
+        {(step === 1 || documentForm) && <><ProposalSourcePricingReview key={JSON.stringify([session.writeId, data!.familyId, data!.sourceFinancials?.candidates.map((entry) => entry.id)])} data={data!} disabled={fieldsDisabled} onChange={(value) => setSession((current) => current && current.data === data ? { ...current, data: value } : current)} /><ProposalLinesEditor documentForm={documentForm} lines={data!.lines} onChange={(value) => update("lines", value)} disabled={fieldsDisabled} scopeInDocument={proposalHasStructuredScopePriceReference(data!)}/>{documentForm && pricing && <div className="proposal-document-total"><span>НДС: {formatMoneyMinor(pricing.totals.vatMinor)}</span><strong>Итого к оплате: {formatMoneyMinor(pricing.totals.grossMinor)}</strong></div>}{!documentForm && <p className="help-text">До 4 знаков после запятой для цены и до 6 для количества. Округление по строкам.</p>}</>}
         {(step === 2 || documentForm) && <>
           {documentForm && data!.starterForm && <ProposalStarterFields value={data!.starterForm} template={data!.template} disabled={fieldsDisabled} onChange={(value) => update("starterForm", value)}/>}
           {!data!.commercialDocument && <div className={documentForm ? "proposal-document-terms" : "proposal-fields-grid"}>{([['introduction', 'Вступление'], ['deliveryTerms', 'Условия выполнения / поставки'], ['paymentTerms', 'Условия оплаты'], ['conclusion', 'Заключение']] as const).filter(([key]) => !documentForm || key !== "introduction").map(([key, label]) => <label className={documentForm ? "proposal-document-field" : undefined} key={key}><span>{label}</span><textarea id={`proposal-${key}`} disabled={fieldsDisabled} value={data![key]} onChange={(event) => update(key, event.target.value)}/></label>)}</div>}
           {documentForm && <div className="proposal-document-validity">{field("Действительно до", "validUntil", "date")}</div>}
+          <details className="proposal-more-fields" key={session.writeId + "-contact"}>
+            <summary>Контакт исполнителя{data!.contact.fullName && <span>{data!.contact.fullName}</span>}</summary>
           <ProposalContactFields label="Контакт исполнителя" value={data!.contact} onChange={(value) => update("contact", value)} disabled={fieldsDisabled}/>
+          </details>
           <label>Подписант<select disabled={fieldsDisabled} value={data!.signer?.sourceSignerId || ""} onChange={(event) => { const person = issuer?.authorizedSigners.find((entry) => entry.id === event.target.value); update("signer", person ? { ...emptyContact(), fullName: person.fullName, position: person.position, sourceSignerId: person.id, basis: `Доверенность № ${person.powerOfAttorneyNumber}`, issuedAt: person.issuedAt, expiresAt: person.expiresAt } : { ...emptyContact(), basis: "", issuedAt: "", expiresAt: "" }); }}><option value="">Руководитель / ручной ввод</option>{issuer?.authorizedSigners.map((person) => <option key={person.id} value={person.id}>{person.fullName} · доверенность № {person.powerOfAttorneyNumber} · до {person.expiresAt || "дата не указана"}</option>)}</select></label>
           <ProposalContactFields label="Подписант КП" value={data!.signer || emptyContact()} disabled={fieldsDisabled} onChange={(value) => update("signer", { basis: "", issuedAt: "", expiresAt: "", ...data!.signer, ...value })}/>
+          <details className="proposal-more-fields" key={session.writeId + "-authority"}>
+            <summary>Основание полномочий и доверенность{data!.signer?.basis && <span>{data!.signer.basis}</span>}</summary>
           <div className="proposal-fields-grid">{([['basis', 'Основание полномочий', 'text'], ['issuedAt', 'Доверенность выдана', 'date'], ['expiresAt', 'Действует до', 'date']] as const).map(([key, label, type]) => <label key={key}>{label}<input id={`proposal-signer.${key}`} type={type} disabled={fieldsDisabled} value={data!.signer?.[key] || ""} onChange={(event) => update("signer", { ...emptyContact(), basis: "", issuedAt: "", expiresAt: "", ...data!.signer, [key]: event.target.value })}/></label>)}</div>
+          </details>
           {validSignerAttachment && <label className="proposal-check"><input type="checkbox" disabled={fieldsDisabled} checked={data!.attachments.some((entry) => entry.relativePath === validSignerAttachment.relativePath)} onChange={(event) => update("attachments", event.target.checked ? [...data!.attachments.filter((entry) => entry.relativePath !== validSignerAttachment.relativePath), validSignerAttachment] : data!.attachments.filter((entry) => entry.relativePath !== validSignerAttachment.relativePath))}/>Приложить доверенность: {validSignerAttachment.fileName} ({validSignerAttachment.sizeBytes.toLocaleString("ru-RU")} байт)</label>}
-          {!documentForm && <label>Внутренняя заметка — никогда не экспортируется<textarea disabled={fieldsDisabled} value={data!.internalNote} onChange={(event) => update("internalNote", event.target.value)}/></label>}
+          {!documentForm && <details className="proposal-more-fields"><summary>Внутренняя заметка</summary><label>Не входит в экспорт<textarea disabled={fieldsDisabled} value={data!.internalNote} onChange={(event) => update("internalNote", event.target.value)}/></label></details>}
           {design?.footer && <div className="proposal-template-footer-art" data-footer-design={design.footer} aria-hidden="true">
             {design.footerArt && <img src={starterDesignImage(design.footerArt)} alt="" />}
           </div>}
           {formLayout && data!.template.footer && <div className="proposal-template-text-footer">{data!.template.footer}</div>}
         </>}
         {step === 3 && <>{documentMode ? <p className="help-text">Цвет, логотип и реквизиты выбранного бланка</p> : <><label>Шаблон оформления<select disabled={fieldsDisabled} value={templates.some((template) => template.id === data!.template.id) ? data!.template.id : "snapshot"} onChange={(event) => { const template = templates.find((entry) => entry.id === event.target.value); if (template)
-            setSession((current) => current ? { ...current, data: { ...current.data, template: structuredClone(template), ...(!current.data.commercialDocument ? { introduction: template.introduction, conclusion: template.conclusion, deliveryTerms: template.deliveryTerms || "", paymentTerms: template.paymentTerms || "" } : {}) } } : current); }}><option value="snapshot" disabled>Сохранённый снимок шаблона</option>{templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}</select></label><p className="help-text">{data!.commercialDocument ? "Выбор шаблона заменяет оформление, логотип, колонтитул и настройки показа реквизитов. Текст документа и его условия остаются без изменений. В сохранённом КП остаётся отдельный снимок оформления." : "Выбор шаблона заменяет оформление, вступление, заключение и типовые условия. Стороны и цены не меняются. В сохранённом КП остаётся отдельный снимок оформления."}</p></>}<label>Акцентный цвет<input type="color" disabled={fieldsDisabled} value={data!.template.accentColor} onChange={(event) => update("template", { ...data!.template, accentColor: event.target.value })}/></label><div className="proposal-checks">{([['address', 'Адреса'], ['requisites', 'Реквизиты'], ['contact', 'Контакт'], ['signer', 'Подписант']] as const).map(([key, label]) => <label className="proposal-check" key={key}><input type="checkbox" disabled={fieldsDisabled} checked={data!.template.show[key]} onChange={(event) => update("template", { ...data!.template, show: { ...data!.template.show, [key]: event.target.checked } })}/>{label}</label>)}</div><label>Текст нижнего колонтитула<input disabled={fieldsDisabled} value={data!.template.footer} onChange={(event) => update("template", { ...data!.template, footer: event.target.value })}/></label><div className="button-row"><button className="secondary" type="button" disabled={fieldsDisabled || session.local} onClick={() => addFile(true)}>Добавить логотип</button>{data!.template.logo && <><span>{data!.template.logo.fileName}</span><button type="button" className="link-button" disabled={fieldsDisabled} onClick={() => update("template", { ...data!.template, logo: undefined })}>Убрать логотип</button></>}<button className="secondary" type="button" disabled={fieldsDisabled || session.local} onClick={() => setTemplateName(`${data!.template.name} — копия`)}>Сохранить как шаблон</button></div></>}
+            setSession((current) => current ? { ...current, data: { ...current.data, template: structuredClone(template), ...(!current.data.commercialDocument ? { introduction: template.introduction, conclusion: template.conclusion, deliveryTerms: template.deliveryTerms || "", paymentTerms: template.paymentTerms || "" } : {}) } } : current); }}><option value="snapshot" disabled>Сохранённый снимок шаблона</option>{templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}</select></label><p className="help-text">{data!.commercialDocument ? "Текст документа и его условия остаются без изменений." : "Шаблон заменит оформление, вступление, заключение и типовые условия. Цены и стороны сохранятся."}</p></>}<label>Акцентный цвет<input id="proposal-template.accentColor" type="color" disabled={fieldsDisabled} value={data!.template.accentColor} onChange={(event) => update("template", { ...data!.template, accentColor: event.target.value })}/></label><div className="proposal-checks">{([['address', 'Адреса'], ['requisites', 'Реквизиты'], ['contact', 'Контакт'], ['signer', 'Подписант']] as const).map(([key, label]) => <label className="proposal-check" key={key}><input type="checkbox" disabled={fieldsDisabled} checked={data!.template.show[key]} onChange={(event) => update("template", { ...data!.template, show: { ...data!.template.show, [key]: event.target.checked } })}/>{label}</label>)}</div><label>Текст нижнего колонтитула<input id="proposal-template.footer" disabled={fieldsDisabled} value={data!.template.footer} onChange={(event) => update("template", { ...data!.template, footer: event.target.value })}/></label><div className="button-row"><button className="secondary" id="proposal-template.logo" type="button" disabled={fieldsDisabled || session.local} onClick={() => addFile(true)}>Добавить логотип</button>{data!.template.logo && <><span>{data!.template.logo.fileName}</span><button type="button" className="link-button" disabled={fieldsDisabled} onClick={() => update("template", { ...data!.template, logo: undefined })}>Убрать логотип</button></>}<button className="secondary" type="button" disabled={fieldsDisabled || session.local} onClick={() => setTemplateName(`${data!.template.name} — копия`)}>Сохранить как шаблон</button></div></>}
         {step === 4 && <>
-          <h2>Проверьте перед отправкой</h2><p>Экспорт содержит клиентские реквизиты, позиции и условия. Внутренние заметки, источники, себестоимость и история не включаются.</p>
+          <h2>Проверьте перед отправкой</h2><p>Внутренние заметки, источники, себестоимость и история в файл не попадут.</p>
           {proposalHasFullWidthScope(data!) && <p className="help-text">Подробный состав комплекса услуг будет выведен целиком в полноширинном разделе «Состав работ и результаты». В ценовой таблице останутся одна позиция и ссылка на этот раздел; цена и условия не изменятся.</p>}
-          {issues.length ? <ul className="proposal-issues">{issues.map((issue, index) => <li key={`${issue.field}-${index}`} className={issue.severity}><button type="button" onClick={() => goToIssue(issue)}>{issue.severity === "error" ? "Исправить" : "Проверить"}: {issue.message}</button></li>)}</ul> : <p className={data!.commercialDocument ? "notice" : "notice success"}>{data!.commercialDocument ? "Обязательные реквизиты и расчёты заполнены. Вопросы документа проверяются отдельно ниже." : "Обязательные данные заполнены."}</p>}
+          {issues.length ? <div className="proposal-validation">
+            {(["error", "warning"] as const).map(severity => {
+              const group = issues.filter(issue => issue.severity === severity);
+              const action = severity === "error" ? "Исправить" : "Проверить";
+              return group.length > 0 && <section key={severity} className={`proposal-issues is-${severity}`}>
+                <h3>{action} <span>{group.length}</span></h3>
+                <ul>{group.map((issue, index) => <li key={`${issue.field}-${index}`}>
+                  <button type="button" onClick={() => goToIssue(issue)}>
+                    <span><span className="proposal-sr-only">{action}: </span>{issue.message}</span>
+                    <ToolIcon name="chevron-right" />
+                  </button>
+                </li>)}</ul>
+              </section>;
+            })}
+          </div> : <p className={data!.commercialDocument ? "notice" : "notice success"}>{data!.commercialDocument ? "Обязательные реквизиты и расчёты заполнены. Вопросы документа проверяются отдельно ниже." : "Обязательные данные заполнены."}</p>}
           {data!.commercialDocument && <ProposalFinalReview key={session.writeId} sessionKey={session.writeId} value={data!} proposalIssueCount={issues.length} onOpenQuestion={(id) => goToCommercial(id)} onOpenSection={(id) => goToCommercial(undefined, id)} onOpenIssue={goToIssue}/>}
           {pricing?.totals.grossMinor === "0" && <label className="proposal-check"><input type="checkbox" checked={allowZero} onChange={(event) => setAllowZero(event.target.checked)}/>Подтверждаю предложение с нулевой итоговой ценой.</label>}
-          <h3>Приложения к ZIP: {data!.attachments.length}</h3><p className="help-text">Не прикрепляются к отдельным DOCX/PDF. В ZIP включаются только перечисленные здесь файлы.</p>
+          <div className="proposal-files-heading"><h3>Приложения к ZIP · {data!.attachments.length}</h3><button id="proposal-attachments" className="secondary small" type="button" disabled={fieldsDisabled || session.local} onClick={() => addFile()}>Добавить приложение</button></div>
           {data!.attachments.map((file) => <div className="proposal-attachment" key={file.relativePath}><span>{file.fileName} · {file.sizeBytes.toLocaleString("ru-RU")} байт</span><button type="button" disabled={fieldsDisabled} onClick={() => update("attachments", data!.attachments.filter((entry) => entry.relativePath !== file.relativePath))}>Исключить</button></div>)}
-          <button className="secondary" type="button" disabled={fieldsDisabled || session.local} onClick={() => addFile()}>Добавить приложение</button>
           <div className="proposal-export-actions">{([['preview', 'Предпросмотр PDF'], ['docx', 'Скачать DOCX'], ['pdf', 'Скачать PDF'], ['zip', 'КП и приложения ZIP']] as const).map(([format, label]) => <button type="button" className={format === "preview" ? "primary" : "secondary"} key={format} disabled={Boolean(busy) || issues.some((issue) => issue.severity === "error") || zeroNeedsConsent} onClick={() => renderDocument(format)}>{label}</button>)}</div>
           {preview && <section className="proposal-preview" aria-label="Страницы настоящего PDF">
             {preview.fingerprint !== snapshot(data!) && <p className="notice warning">Предпросмотр устарел. Обновите его, чтобы увидеть последние изменения.</p>}
@@ -1132,16 +1231,16 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
       </div>
       {documentForm && <details className="proposal-internal-note"><summary>Внутренняя заметка</summary><label>Только для карточки КП<textarea disabled={fieldsDisabled} value={data!.internalNote} onChange={(event) => update("internalNote", event.target.value)}/></label></details>}
       <footer className={`proposal-footer${documentForm ? " proposal-document-footer" : ""}`}>
-        {!documentForm && <div>{pricing ? <><strong>Итого: {formatMoneyMinor(pricing.totals.grossMinor)}</strong><small>Без налога: {formatMoneyMinor(pricing.totals.netMinor)} · НДС: {formatMoneyMinor(pricing.totals.vatMinor)}</small>{pricing.totals.byTax.length > 1 && <small>{pricing.totals.byTax.map((group) => `${taxLabel(group.tax)}: ${formatMoneyMinor(group.vatMinor)}`).join(" · ")}</small>}</> : <span>Заполните корректные количества и цены для расчёта итога.</span>}</div>}
+        {!documentForm && <div>{pricing ? <><strong>Итого: {formatMoneyMinor(pricing.totals.grossMinor)}</strong><small>Без налога: {formatMoneyMinor(pricing.totals.netMinor)} · НДС: {formatMoneyMinor(pricing.totals.vatMinor)}</small>{pricing.totals.byTax.length > 1 && <small>{pricing.totals.byTax.map((group) => `${taxLabel(group.tax)}: ${formatMoneyMinor(group.vatMinor)}`).join(" · ")}</small>}</> : <span>Для итога укажите цену и количество.</span>}</div>}
         <div className="button-row">
           {busy && <span role="status">{busy}</span>}
           {jobId.current && <button type="button" className="secondary" onClick={() => void cancelRender()}>Отменить создание</button>}
-          {!documentForm && <button className="secondary" type="button" disabled={step === 0} onClick={() => setStep((value) => documentMode && value === 3 ? 0 : value - 1)}>Назад</button>}
-          {step < 4 && <button className="secondary" type="button" onClick={() => setStep((value) => documentForm ? 4 : value + 1)}>{documentForm ? "Проверить и выгрузить" : "Далее"}</button>}
+          {!documentForm && step > 0 && <button className="secondary" type="button" onClick={() => setStep((value) => documentMode && value === 3 ? 0 : value - 1)}>Назад</button>}
           {!session.local && !immutable && <>
             <label>Статус<select aria-label="Статус КП" disabled={fieldsDisabled} value={data!.status} onChange={(event) => update("status", event.target.value as ProposalStatus)}>{Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-            <button className="primary" type="button" disabled={Boolean(busy) || hasPendingCommercialEdit || !access.editor || (!dirty && !taskRequiresSave) || (data!.status !== "draft" && (issues.some((issue) => issue.severity === "error") || zeroNeedsConsent))} onClick={() => void run("Сохраняем КП…", saveCurrent)}>Сохранить КП</button>
+            <button className={step === 4 ? "primary" : "secondary"} type="button" disabled={Boolean(busy) || hasPendingCommercialEdit || !access.editor || (!dirty && !taskRequiresSave) || (data!.status !== "draft" && (issues.some((issue) => issue.severity === "error") || zeroNeedsConsent))} onClick={() => void run("Сохраняем КП…", saveCurrent)}>Сохранить КП</button>
           </>}
+          {step < 4 && <button className="primary proposal-next" type="button" onClick={() => setStep((value) => documentForm ? 4 : value + 1)}>{documentForm ? "Проверить и выгрузить" : "Далее"}<ToolIcon name="arrow-right" /></button>}
         </div>
       </footer>
     </>}

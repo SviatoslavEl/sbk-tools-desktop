@@ -1,6 +1,7 @@
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ConfirmDialog, Dialog } from '../../components/Dialog';
+import { ToolIcon } from '../../components/ToolIcon';
 import { chooseOpenPath } from '../../lib/files';
 import { invoke } from '../../lib/networkDiagnostics';
 import { getWorkspaceInfo, type AttachmentInfo } from '../../lib/storage';
@@ -11,8 +12,11 @@ import { getStarterForm, STARTER_APPEARANCES } from './starterForms';
 import { assertCustomForm, defaultTemplateLayout, templateText, TEMPLATE_COLUMN_LIMIT, TEMPLATE_FIELD_LIMIT, TEMPLATE_LABEL_LIMIT, TEMPLATE_ROW_LIMIT,
   type ProposalTemplateLayout, type TemplateField } from './templateDefinition';
 import type { ProposalTemplate, ProposalTemplateData } from './types';
+import './proposal-templates.css';
 
 const titleOf = (field: TemplateField, index: number) => field.label.trim() || `Раздел ${index + 1}`;
+const fieldType = (field: TemplateField) => field.columns ? 'Таблица'
+  : ({ text: 'Текст', short: 'Строка', date: 'Дата', fixed: 'Постоянный текст' })[field.input ?? 'text'];
 const fieldId = () => `f-${crypto.randomUUID()}`;
 const newField = (table = false): TemplateField => table
   ? { id: fieldId(), label: 'Новая таблица', columns: ['Наименование', 'Описание'], maxRows: 24 }
@@ -28,6 +32,29 @@ export function latestProposalTemplates(versions: readonly ProposalTemplateData[
     if ((latest.get(id)?.version ?? 0) < version.version) latest.set(id, version);
   }
   return [...latest.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+}
+
+function catalogEntries(versions: readonly ProposalTemplateData[], search: string) {
+  const query = search.trim().toLocaleLowerCase('ru-RU');
+  const matches = (entry: ProposalTemplate) => {
+    const company = entry.form?.company ?? getStarterForm(entry.id)?.company ?? '';
+    const initials = company.split(/\s+/u).map((part) => part[0]).join('');
+    return `${entry.name} ${company} ${initials}`.toLocaleLowerCase('ru-RU').includes(query);
+  };
+  return {
+    saved: latestProposalTemplates(versions).filter(matches),
+    starters: STARTER_APPEARANCES.filter(matches),
+  };
+}
+
+function StarterLetterhead({ template }: { template: ProposalTemplate }) {
+  const design = getProposalDesign(template.id);
+  return <div className="proposal-template-letterhead" aria-hidden="true">
+    <div data-pricing={design?.pricing} data-align={design?.titleAlign}>
+      <img src={starterDesignImage(design?.logo)} alt="" />
+      <span />
+    </div>
+  </div>;
 }
 
 function draftFrom(template?: ProposalTemplate, copy = false): ProposalTemplateData {
@@ -71,22 +98,34 @@ export function ProposalTemplateLibrary({ versions, companies, loading, canWrite
   const [discard, setDiscard] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [addedSection, setAddedSection] = useState('');
+  const addedTitle = useRef<HTMLInputElement>(null);
+  const errorNotice = useRef<HTMLParagraphElement>(null);
   const processing = useRef(false);
   const storedLogo = useProposalLogo(draft?.logo);
   const form = draft?.form;
   const layout = form?.layout;
   const companyOptions = companies.filter((entry) => entry.scope === 'internal' && !entry.archived);
-  const visible = latestProposalTemplates(versions).filter((entry) => `${entry.name} ${entry.form?.company ?? ''}`.toLocaleLowerCase('ru-RU').includes(search.trim().toLocaleLowerCase('ru-RU')));
+  const { saved, starters } = useMemo(() => catalogEntries(versions, search), [versions, search]);
   const design = layout && getProposalDesign(undefined, layout);
   const logoUrl = logo?.url || storedLogo || (draft?.logo ? undefined : starterDesignImage(design?.logo));
   const editable = canWrite && !busy && !loading;
+  useEffect(() => {
+    if (addedSection) {
+      addedTitle.current?.focus();
+      addedTitle.current?.select();
+    }
+  }, [addedSection]);
+  useEffect(() => {
+    if (error) errorNotice.current?.scrollIntoView({ block: 'center' });
+  }, [error]);
 
   const begin = (template?: ProposalTemplate, copy = false) => {
     if (processing.current) return;
     const next = draftFrom(template, copy);
     setDraft(next); setInitial(JSON.stringify(next)); setLogo(undefined); setPanel('sections'); setError(''); setNotice('');
   };
-  const back = () => { setDraft(undefined); setLogo(undefined); setError(''); setDiscard(false); };
+  const back = () => { setDraft(undefined); setLogo(undefined); setError(''); setAddedSection(''); setDiscard(false); };
   const close = () => {
     if (processing.current) return;
     if (!draft) onClose();
@@ -99,6 +138,10 @@ export function ProposalTemplateLibrary({ versions, companies, loading, canWrite
   };
   const updateLayout = (patch: Partial<ProposalTemplateLayout>) => { if (layout) updateForm({ layout: { ...layout, ...patch } }); };
   const replaceField = (index: number, field: TemplateField) => updateForm({ fields: form!.fields.map((current, position) => position === index ? field : current) });
+  const insertField = (field: TemplateField, index = form!.fields.length) => {
+    updateForm({ fields: [...form!.fields.slice(0, index), field, ...form!.fields.slice(index)] });
+    setAddedSection(field.id);
+  };
   const moveField = (index: number, delta: number) => {
     const next = [...form!.fields];
     [next[index], next[index + delta]] = [next[index + delta], next[index]];
@@ -134,41 +177,64 @@ export function ProposalTemplateLibrary({ versions, companies, loading, canWrite
         if (!templateText(value ?? '', 20_000)) throw new Error('Типовой текст или колонтитул содержит недопустимые символы.');
       }
       await onSave({ ...draft, name: draft.name.trim() }, logo?.path);
-      back(); setNotice('Новая редакция шаблона сохранена.');
+      back(); setSearch(''); setNotice('Редакция сохранена.');
     } catch (reason) { setError(describeError(reason)); }
     finally { processing.current = false; setBusy(false); }
   };
 
   return <>
-    <Dialog title={draft ? 'Редактор шаблона КП' : 'Шаблоны коммерческих предложений'} width="1180px" onClose={close} closeDisabled={busy}>
-      <div className="dialog-body proposal-template-editor" aria-busy={busy}>
-        {error && <p className="notice error" role="alert">{error}</p>}
+    <Dialog title={draft ? 'Редактор шаблона КП' : 'Шаблоны КП'} width="1180px" onClose={close} closeDisabled={busy}>
+      <div className={`dialog-body proposal-template-editor${draft ? '' : ' proposal-template-catalog'}`} aria-busy={busy}>
+        {error && <p ref={errorNotice} className="notice error" role="alert">{error}</p>}
         {notice && <p className="notice success" role="status">{notice}</p>}
         {!draft || !form || !layout ? <>
-          <div className="proposal-template-library-tools"><label>Поиск шаблонов<input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-            <button type="button" className="primary" disabled={!editable} onClick={() => begin()}>Новый шаблон</button></div>
-          <h3>Пользовательские шаблоны</h3>
+          <div className="proposal-template-library-tools">
+            <label><ToolIcon name="search" width="17" height="17" />
+              <input type="search" aria-label="Поиск шаблонов" placeholder="Название или компания" value={search} onChange={(event) => setSearch(event.target.value)} />
+            </label>
+            {canWrite && <button type="button" className="secondary" disabled={!editable} onClick={() => begin()}>
+              <ToolIcon name="proposals" width="16" height="16" />Новый шаблон
+            </button>}
+          </div>
           {loading && <p role="status">Загружаем шаблоны…</p>}
-          {!loading && !visible.length && <p className="empty-inline">{search ? 'Шаблоны по этому запросу не найдены.' : 'Создайте шаблон или возьмите за основу фирменный бланк.'}</p>}
-          {visible.map((template) => <article className="proposal-template-library-card" key={template.id}>
-            <div><strong>{template.name}</strong><small>{[template.form?.company, `Редакция ${template.version}`].filter(Boolean).join(' · ')}</small></div>
-            <div className="button-row">
-              <button type="button" className="secondary" onClick={() => begin(template)}>{canWrite ? 'Редактировать' : 'Открыть шаблон'}</button>
-              <button type="button" className="secondary" disabled={!editable} onClick={() => begin(template, true)}>Копировать</button>
-              <button type="button" className="primary" onClick={() => onUse(template)}>Создать КП</button>
-            </div>
-            {versions.some((entry) => templateFamily(entry) === templateFamily(template) && entry.id !== template.id) && <details>
-              <summary>Предыдущие редакции</summary>
-              {versions.filter((entry) => templateFamily(entry) === templateFamily(template) && entry.id !== template.id).sort((a, b) => b.version - a.version)
-                .map((entry) => <div className="proposal-template-revision" key={entry.id}><span>{entry.name} · редакция {entry.version}</span>
-                  <button type="button" className="secondary small" onClick={() => begin(entry)}>{canWrite ? 'Открыть для новой редакции' : 'Открыть'}</button></div>)}
-            </details>}
-          </article>)}
-          <h3>Фирменные бланки</h3>
-          <div className="proposal-template-starter-list">{STARTER_APPEARANCES.map((template) => <article className="proposal-template-library-card" key={template.id}>
-            <strong>{template.name}</strong><div className="button-row"><button type="button" className="secondary" disabled={!editable} onClick={() => begin(template, true)}>Взять за основу</button>
-              <button type="button" className="secondary" onClick={() => onUse(template)}>Создать КП</button></div>
-          </article>)}</div>
+          {!loading && !saved.length && !starters.length && <p className="empty-inline" role="status">
+            Шаблоны не найдены. <button type="button" className="link-button" onClick={() => setSearch('')}>Сбросить поиск</button>
+          </p>}
+          {saved.length > 0 && <section>
+            <h3>Сохранённые шаблоны</h3>
+            {saved.map((template) => {
+              const previous = versions.filter((entry) => templateFamily(entry) === templateFamily(template) && entry.id !== template.id)
+                .sort((a, b) => b.version - a.version);
+              return <article className="proposal-template-library-card proposal-saved-template" key={template.id} aria-label={template.name}
+                style={{ '--template-swatch-color': template.accentColor } as CSSProperties}>
+                <div><strong>{template.name}</strong><small>{[template.form?.company, `Редакция ${template.version}`].filter(Boolean).join(' · ')}</small></div>
+                <div className="button-row">
+                  <button type="button" className="primary" onClick={() => onUse(template)}>Создать КП</button>
+                  <button type="button" className="secondary" onClick={() => begin(template)}>{canWrite ? 'Редактировать' : 'Открыть шаблон'}</button>
+                  {canWrite && <button type="button" className="secondary" disabled={!editable} onClick={() => begin(template, true)}>Копировать</button>}
+                </div>
+                {previous.length > 0 && <details>
+                  <summary>Предыдущие редакции</summary>
+                  {previous.map((entry) => <div className="proposal-template-revision" key={entry.id}><span>{entry.name} · редакция {entry.version}</span>
+                    <button type="button" className="secondary small" onClick={() => begin(entry)}>{canWrite ? 'Открыть для новой редакции' : 'Открыть'}</button></div>)}
+                </details>}
+              </article>;
+            })}
+          </section>}
+          {starters.length > 0 && <section>
+            <h3>Фирменные бланки</h3>
+            <div className="proposal-template-starter-list">{starters.map((template) =>
+              <article className="proposal-template-library-card" key={template.id} aria-label={template.name}
+                style={{ '--template-swatch-color': template.accentColor } as CSSProperties}>
+                <StarterLetterhead template={template} />
+                <strong>{template.name}</strong>
+                <div className="button-row">
+                  <button type="button" className="primary" onClick={() => onUse(template)}>Создать КП</button>
+                  {canWrite && <button type="button" className="secondary" disabled={!editable} onClick={() => begin(template, true)}>Взять за основу</button>}
+                </div>
+              </article>
+            )}</div>
+          </section>}
         </> : <>
           <fieldset className="proposal-template-name-row" disabled={!editable}>
             <label>Название шаблона<input maxLength={TEMPLATE_LABEL_LIMIT} value={draft.name} onChange={(event) => update({ name: event.target.value })} /></label>
@@ -185,16 +251,24 @@ export function ProposalTemplateLibrary({ versions, companies, loading, canWrite
           </nav>
           <fieldset className="proposal-template-pane" disabled={!editable}>
             {panel === 'sections' && <div className="proposal-template-sheet" style={{ '--template-editor-accent': draft.accentColor } as CSSProperties}>
-              {logoUrl && <img className="proposal-template-logo" src={logoUrl} alt="Логотип шаблона" />}
-              <h3>{layout.heading}</h3>
-              <p className="help-text">Реквизиты, адресат, цены и подпись заполняются в каждом КП. Дополнительные разделы появятся ниже таблицы цен.</p>
-              {form.fields.map((field, index) => <section className="proposal-template-field-card" key={field.id} aria-label={titleOf(field, index)}>
+              <header>
+                {logoUrl && <img className="proposal-template-logo" src={logoUrl} alt="Логотип шаблона" />}
+                <h3>{layout.heading}</h3>
+              </header>
+              <p className="help-text">Разделы после таблицы цен. Реквизиты, адресата, цены и подпись заполните в самом КП.</p>
+              {form.fields.map((field, index) => <details className="proposal-template-section" key={field.id} open={field.id === addedSection}>
+                <summary>
+                  <ToolIcon name="chevron-right" width="16" height="16" />
+                  <strong>{index + 1}. {titleOf(field, index)}</strong>
+                  <span>{fieldType(field)}{field.required ? ' · Обязательно' : ''}</span>
+                </summary>
+                <section className="proposal-template-field-card" aria-label={titleOf(field, index)}>
                 <div className="proposal-template-field-heading">
-                  <label>Заголовок раздела<input maxLength={TEMPLATE_LABEL_LIMIT} aria-label={`Заголовок раздела ${index + 1}`} value={field.label} onChange={(event) => replaceField(index, { ...field, label: event.target.value })} /></label>
+                  <label>Заголовок раздела<input ref={field.id === addedSection ? addedTitle : undefined} maxLength={TEMPLATE_LABEL_LIMIT} aria-label={`Заголовок раздела ${index + 1}`} value={field.label} onChange={(event) => replaceField(index, { ...field, label: event.target.value })} /></label>
                   <div className="button-row">
                     <button type="button" className="secondary small" aria-label={`Поднять раздел ${index + 1}`} disabled={index === 0} onClick={() => moveField(index, -1)}>↑</button>
                     <button type="button" className="secondary small" aria-label={`Опустить раздел ${index + 1}`} disabled={index === form.fields.length - 1} onClick={() => moveField(index, 1)}>↓</button>
-                    <button type="button" className="secondary small" aria-label={`Копировать раздел ${index + 1}`} disabled={form.fields.length >= TEMPLATE_FIELD_LIMIT} onClick={() => updateForm({ fields: [...form.fields.slice(0, index + 1), { ...field, id: fieldId() }, ...form.fields.slice(index + 1)] })}>Копировать</button>
+                    <button type="button" className="secondary small" aria-label={`Копировать раздел ${index + 1}`} disabled={form.fields.length >= TEMPLATE_FIELD_LIMIT} onClick={() => insertField({ ...field, id: fieldId() }, index + 1)}>Копировать</button>
                     <button type="button" className="link-button" aria-label={`Убрать раздел ${index + 1}`} onClick={() => updateForm({ fields: form.fields.filter((entry) => entry.id !== field.id) })}>Убрать</button>
                   </div>
                 </div>
@@ -216,9 +290,10 @@ export function ProposalTemplateLibrary({ versions, companies, loading, canWrite
                       : <textarea rows={3} maxLength={6000} value={field.defaultValue ?? ''} onChange={(event) => replaceField(index, { ...field, defaultValue: event.target.value })} />}
                   </label>
                 </>}
-              </section>)}
-              <div className="button-row"><button type="button" className="secondary" disabled={form.fields.length >= TEMPLATE_FIELD_LIMIT} onClick={() => updateForm({ fields: [...form.fields, newField()] })}>Добавить раздел</button>
-                <button type="button" className="secondary" disabled={form.fields.length >= TEMPLATE_FIELD_LIMIT} onClick={() => updateForm({ fields: [...form.fields, newField(true)] })}>Добавить таблицу</button></div>
+                </section>
+              </details>)}
+              <div className="button-row"><button type="button" className="secondary" disabled={form.fields.length >= TEMPLATE_FIELD_LIMIT} onClick={() => insertField(newField())}>Добавить раздел</button>
+                <button type="button" className="secondary" disabled={form.fields.length >= TEMPLATE_FIELD_LIMIT} onClick={() => insertField(newField(true))}>Добавить таблицу</button></div>
             </div>}
             {panel === 'layout' && <>
               <div className="proposal-template-layout-board">
@@ -251,10 +326,10 @@ export function ProposalTemplateLibrary({ versions, companies, loading, canWrite
           </fieldset>
         </>}
       </div>
-      <footer className="dialog-actions">
-        <button type="button" className="secondary" disabled={busy} onClick={close}>{draft ? 'К шаблонам' : 'Закрыть'}</button>
-        {draft && canWrite && <button type="button" className="primary" disabled={!editable} onClick={() => void save()}>{busy ? 'Подождите…' : 'Сохранить редакцию шаблона'}</button>}
-      </footer>
+      {draft && <footer className="dialog-actions">
+        <button type="button" className="secondary" disabled={busy} onClick={close}>К шаблонам</button>
+        {canWrite && <button type="button" className="primary" disabled={!editable} onClick={() => void save()}>{busy ? 'Подождите…' : 'Сохранить редакцию'}</button>}
+      </footer>}
     </Dialog>
     {discard && <ConfirmDialog title="Закрыть редактор шаблона?" message="Несохранённые правки этой редакции будут потеряны." confirmLabel="Закрыть без сохранения" onClose={() => setDiscard(false)} onConfirm={back} />}
   </>;

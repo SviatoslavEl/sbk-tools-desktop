@@ -24,9 +24,9 @@ export function readRegistryWidths(columns: Column[], value: unknown): Widths {
 
 // Only columns left on automatic sizing share extra space. Hidden columns retain
 // their preferences and the service columns stay wide enough for their controls.
-export function registryLayout(columns: Column[], custom: Widths, viewport: number) {
+export function registryLayout(columns: Column[], custom: Widths, viewport: number, selector = selectionWidth) {
   const widths: Widths = {};
-  let total = selectionWidth + actionsWidth;
+  let total = selector + actionsWidth;
   for (const { key, width } of columns) {
     widths[key] = custom[key] ?? width;
     total += widths[key];
@@ -40,12 +40,12 @@ export function registryLayout(columns: Column[], custom: Widths, viewport: numb
   });
   const first = widths[columns[0].key];
   // Leave room for at least one regular column between pinned edges.
-  const pin = first + selectionWidth + actionsWidth + 144 <= viewport;
+  const pin = first + selector + actionsWidth + 144 <= viewport;
   return { widths, total, pin };
 }
 
 export function useRegistryColumnWidths(
-  name: "contracts" | "staff" | "counterparties", columns: Column[], selected?: string[],
+  name: "contracts" | "staff" | "counterparties" | "procurement", columns: Column[], selected?: string[],
 ) {
   const storageKey = `sbk-registry-widths-${name}-v1`;
   const [custom, setCustom] = useState<Widths>(() => {
@@ -64,8 +64,10 @@ export function useRegistryColumnWidths(
     return () => observer.disconnect();
   }, []);
   const visible = selected ? columns.filter(({ key }) => selected.includes(key)) : columns;
-  const { widths, total, pin } = registryLayout(visible, custom, viewport);
-  const pinActions = viewport >= selectionWidth + actionsWidth + 240;
+  // The procurement list has navigation and actions, no selection column.
+  const selector = name === "procurement" ? 0 : selectionWidth;
+  const { widths, total, pin } = registryLayout(visible, custom, viewport, selector);
+  const pinActions = viewport >= selector + actionsWidth + 240;
   const save = (next: Widths) => {
     setCustom(next);
     try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Memory-only preferences. */ }
@@ -73,11 +75,11 @@ export function useRegistryColumnWidths(
   return {
     scrollProps: {
       ref: scroller,
-      style: { scrollPaddingLeft: selectionWidth + (pin ? widths[visible[0].key] : 0), scrollPaddingRight: pinActions ? actionsWidth : 0 },
+      style: { scrollPaddingLeft: selector + (pin ? widths[visible[0].key] : 0), scrollPaddingRight: pinActions ? actionsWidth : 0 },
     },
     tableProps: { style: { width: total }, "data-pin-identifier": pin, "data-pin-actions": pinActions },
     colgroup: <colgroup>
-      <col style={{ width: selectionWidth }} />
+      {selector > 0 && <col style={{ width: selector }} />}
       {visible.map(({ key }) => <col key={key} style={{ width: widths[key] }} />)}
       <col style={{ width: actionsWidth }} />
     </colgroup>,

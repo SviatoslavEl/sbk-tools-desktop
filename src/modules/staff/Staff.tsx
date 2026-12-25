@@ -1,3 +1,4 @@
+import { RegistryIcon } from "../contracts/RegistryIcon";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useViewState } from "../../hooks/useViewState";
@@ -19,7 +20,7 @@ import {
   replaceImportReviewRow,
   type ImportRequiredField,
 } from "../../lib/importReview";
-import { chooseOpenPath, chooseSavePath, exportText } from "../../lib/files";
+import { chooseOpenPath, chooseSavePath } from "../../lib/files";
 import { compareSortValues, toggleSort, type SortDirection } from "../../lib/tableSort";
 import { staffBasisTone } from "../../lib/statusTone";
 import { VersionHistory } from "../../components/VersionHistory";
@@ -30,6 +31,7 @@ import {
   getWorkspaceInfo,
   importRecordsAtomic,
   updateRecordsAtomic,
+  listRecords, writeTextFile,
   readTextFile,
   readXlsx,
   recordHistory,
@@ -64,7 +66,15 @@ import {
   staffImportFields,
   type StaffImportMapping,
 } from "./import";
-import { matchStaff, matchesStaffAssignmentFilters, type StaffSelectionCriteria } from "./selection";
+import { compileTerms, prepareTerms } from "../search/terms";
+import { CertificateRegistry, TeamBuilder, type StaffFocus } from "./CertificateRegistry";
+import { employerDays, staffingCalendar } from "./team";
+import "./certificateRegistry.css";
+import type { ProcurementData } from "../procurement/types";
+import { watchWorkspaceRead } from "../../lib/workspaceRefresh";
+import { isCredentialLabel, isProfessionalCertificate, documentMatches, staffWarnings, staffSearchText, matchStaff, matchesStaffAssignmentFilters, type StaffSelectionCriteria } from "./selection";
+import { assignmentCheck, calendarDate, filteredAssignments } from "./selection";
+import { editDocument, isExtension, newCertificateVersion, preserveManualRenewals, resetOwnerProofs } from "./certificateVersions";
 import { mergeImportedStaffData } from "./importUpdate";
 import { StaffSelectionDocuments } from "./StaffSelectionDocuments";
 import { pruneStaffDocumentSelection, selectedStaffAttachmentPaths } from "./documentSelection";
@@ -102,6 +112,13 @@ const expiryLabels: Record<ExpiryCategory, string> = {
   unlimited: "Бессрочный",
   missing: "Нет срока",
 };
+const criteriaNames:Record<keyof StaffSelectionCriteria,string>={
+  procurementTitle:"Закупка",keywords:"Слова",legalEntity:"Юрлицо",department:"Отдел",position:"Должность",status:"Статус",
+  minExperienceYears:"Стаж от",maxHourlyRate:"Ставка до",location:"Город",travelRequired:"Командировки",availableFrom:"Доступен с",
+  availableTo:"Доступен до",validDocumentsOnly:"Весь комплект действителен",disclosureOnly:"Для заявки",certificateMode:"Сертификат",
+  certificateQuery:"Название",educationRequired:"С образованием",educationQuery:"Образование",cooperationMode:"Основание",onDate:"Дата",issuer:"Эмитент",
+};
+const valueLabels:Record<string,string>={"in-house":"Штат выбранного юрлица","part-time":"Совместители",any:"Любой",valid:"Действующий"};
 export const normalizeStaffData = (payload: StaffData): StaffData => {
   const source = {
     ...emptyStaff(),
@@ -145,15 +162,15 @@ const requiredStaffImportFields: ImportRequiredField<StaffData>[] = [
 ];
 
 const registryColumns: (RegistryColumn & { key: StaffSortKey; width: number; heading?: string })[] = [
-  { key: "name", label: "ФИО", compact: true, width: 143 },
+  { key: "name", label: "ФИО", compact: true, width: 116 },
   { key: "legalEntity", label: "Юрлицо", compact: false, width: 154 },
   { key: "department", label: "Отдел", compact: false, width: 144 },
-  { key: "position", label: "Должность", heading: "Должность / роль", compact: true, width: 117 },
-  { key: "basis", label: "Основание", compact: true, width: 111 },
+  { key: "position", label: "Должность", heading: "Должность / роль", compact: true, width: 99 },
+  { key: "basis", label: "Основание", compact: true, width: 113 },
   { key: "status", label: "Статус", compact: false, width: 124 },
   { key: "qualification", label: "Квалификация", compact: false, width: 170 },
   { key: "document", label: "Документы", heading: "Самый срочный документ", compact: false, width: 170 },
-  { key: "readiness", label: "Полнота карточки", compact: true, width: 129 },
+  { key: "readiness", label: "Полнота карточки", compact: true, width: 104 },
 ];
 
 export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandoff, onIntelligenceHandoffConsumed }: { openRecordId?: string; onRecordOpened?: () => void; intelligenceHandoff?: Extract<IntelligenceHandoff, { destination: "staff" }>; onIntelligenceHandoffConsumed?: () => void } = {}) {
@@ -178,9 +195,11 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     StoredRecord<StaffData> | "new" | null
   >(null);
   const [viewingCard, setViewingCard] = useState(false);
+  const [focus, setFocus] = useState<StaffFocus>();
   const [intelligenceSeed, setIntelligenceSeed] = useState<{ id: string; data: StaffData } | null>(null);
   const consumedIntelligence = useRef("");
-  const setEditing = (record: StoredRecord<StaffData> | "new" | null) => {
+  const setEditing = (record: StoredRecord<StaffData> | "new" | null, target?:StaffFocus) => {
+    setFocus(target);
     setIntelligenceSeed(null);
     if (record !== null) setViewingCard(readOnly);
     setEditingRecord(record);
@@ -234,8 +253,8 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
   const [selectedDocumentKeys, setSelectedDocumentKeys] = useState<Set<string>>(new Set());
   const selectionZipPending = useRef(false);
   const [selectionZipExporting, setSelectionZipExporting] = useState(false);
-  const [selectionCriteria, setSelectionCriteria] =
-    useState<StaffSelectionCriteria>({
+  const [registryMode, setMode] = useViewState<"people"|"certificates">("staff.mode","people");
+  const defaultCriteria:StaffSelectionCriteria={
       procurementTitle: "",
       keywords: "",
       legalEntity: "",
@@ -248,14 +267,25 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
       travelRequired: false,
       availableFrom: "",
       availableTo: "",
-      validDocumentsOnly: true,
+      validDocumentsOnly: false,
       disclosureOnly: true,
       certificateMode: "",
       certificateQuery: "",
       educationRequired: false,
       educationQuery: "",
       cooperationMode: "",
-    });
+    };
+  const [selectionCriteria, setSelectionCriteria]=useViewState("staff.selection",defaultCriteria);
+  const [exclusions,setExclusions]=useState(false);
+  const [calendar,setCalendar] = useState<StoredRecord<ProcurementData>[] | "failed" | null>(null);
+  useEffect(() => {
+    if (!selectionOpen) { setCalendar(null); return; }
+    return watchWorkspaceRead(() => listRecords<ProcurementData>("procurement"), setCalendar,
+      () => setCalendar("failed"), () => setCalendar(null));
+  }, [selectionOpen]);
+  const start = selectionCriteria.availableFrom || selectionCriteria.availableTo || selectionCriteria.onDate || new Date().toLocaleDateString("sv-SE");
+  const end = selectionCriteria.availableTo || start;
+  const plans = useMemo(() => staffingCalendar(Array.isArray(calendar) ? calendar : [], start, end), [calendar,start,end]);
   const normalizedRecords = useMemo(
     () =>
       store.records.map((record) => ({
@@ -265,30 +295,25 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     [store.records],
   );
 
+  const referenceDate = selectionCriteria.onDate || new Date().toLocaleDateString("sv-SE");
+  const referenceDay = useMemo(()=>calendarDate(referenceDate) ? new Date(referenceDate+"T12:00:00") : new Date(),[referenceDate]);
+  const assignmentFilters=useMemo(()=>({ legalEntity:legalEntityFilter,department:departmentFilter,basis:basisFilter,status:statusFilter }),
+    [legalEntityFilter,departmentFilter,basisFilter,statusFilter]);
+  const visibleAssignment = (item:StaffData) => {
+    const jobs=filteredAssignments(item,assignmentFilters);
+    const current=jobs.filter(j=>assignmentCheck(j,referenceDate).active);
+    return current.find(j=>j.isPrimary)||current[0]||jobs.find(j=>j.isPrimary)||jobs[0]||primaryAssignment(item);
+  };
+  const prepared=useMemo(()=>new Map(normalizedRecords.map(record=>[record.id,prepareTerms(staffSearchText(record.payload))])),[normalizedRecords]);
+  const checkQuery=useMemo(()=>compileTerms(search),[search]);
   const filtered = useMemo(
     () =>
       normalizedRecords
         .filter((record) => {
           const item = record.payload;
-          const assignments = staffAssignments(item);
-          const matches = [
-            item.fullName,
-            item.role,
-            item.grade,
-            item.qualification,
-            ...(item.skills || []),
-            ...assignments.flatMap((entry) => [
-              entry.legalEntity,
-              entry.department,
-              entry.position,
-              entry.engagementType,
-            ]),
-          ]
-            .join(" ")
-            .toLowerCase()
-            .includes(search.toLowerCase());
+          const matches = checkQuery(prepared.get(record.id)!).kind==="exact";
           const categories = item.documents.map((document) =>
-            documentExpiry(document, expiryDays),
+            documentExpiry(document, expiryDays,referenceDay),
           );
           const expiryMatches =
             !expiryFilter ||
@@ -304,9 +329,9 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
         .sort((leftRecord, rightRecord) => {
           const value = (record: StoredRecord<StaffData>) => {
             const item = record.payload;
-            const assignment = primaryAssignment(item);
-            const urgent = urgentDocument(item.documents, expiryDays);
-            const requirements = staffRequirements(item, expiryDays);
+            const assignment = visibleAssignment(item);
+            const urgent = urgentDocument(item.documents, expiryDays,referenceDay);
+            const requirements = staffRequirements(item, expiryDays,referenceDay);
             return {
               name: item.fullName,
               legalEntity: assignment.legalEntity,
@@ -323,7 +348,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
         }),
     [
       normalizedRecords,
-      search,
+      prepared, checkQuery, referenceDay, assignmentFilters,
       legalEntityFilter,
       departmentFilter,
       basisFilter,
@@ -367,24 +392,21 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
         .filter(Boolean),
     ),
   ].sort();
-  const staffMatches = useMemo(
-    () =>
-      normalizedRecords
-        .map((record) => ({
-          record,
-          match: matchStaff(record.payload, selectionCriteria),
-        }))
-        .filter((entry) => entry.match.score > 0)
-        .sort((left, right) => right.match.score - left.match.score),
-    [normalizedRecords, selectionCriteria],
-  );
+  const evaluated=useMemo(()=>normalizedRecords.map(record=>({record,match:matchStaff(record.payload,selectionCriteria)})),[normalizedRecords,selectionCriteria]);
+  const staffMatches=useMemo(()=>evaluated.filter(entry=>entry.match.eligible)
+    .sort((a,b)=>b.match.score-a.match.score),[evaluated]);
+  const excluded=evaluated.filter(entry=>!entry.match.eligible);
+  const limits=new Map<string,number>();
+  for(const entry of excluded)for(const reason of entry.match.reasons)limits.set(reason,(limits.get(reason)??0)+1);
+  const permitted=({payload}:StoredRecord<StaffData>)=>payload.disclosureAllowed===true && !payload.documents?.some(d=>d.disclosureBlocked);
+  const eligible=staffMatches.filter(({record})=>permitted(record));
   useEffect(() => {
-    const visible = new Set(staffMatches.map(({ record }) => record.id));
+    const visible = new Set(eligible.map(({ record }) => record.id));
     setSelectedStaff(
       (current) => new Set([...current].filter((id) => visible.has(id))),
     );
   }, [staffMatches]);
-  const selectedStaffRecords = useMemo(() => staffMatches.filter(({ record }) => selectedStaff.has(record.id)).map(({ record }) => record), [staffMatches, selectedStaff]);
+  const selectedStaffRecords = useMemo(() => staffMatches.filter(({ record }) => permitted(record)&&selectedStaff.has(record.id)).map(({ record }) => record), [staffMatches, selectedStaff]);
   const selectedStaffFiles = selectedStaffAttachmentPaths(selectedStaffRecords, selectedDocumentKeys);
   useEffect(() => {
     setSelectedDocumentKeys((current) => {
@@ -397,7 +419,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     0,
   );
   const expiringCount = normalizedRecords.filter((record) =>
-    Boolean(urgentDocument(record.payload.documents, expiryDays)),
+    Boolean(urgentDocument(record.payload.documents, expiryDays,referenceDay)),
   ).length;
 
   const selectedRegistryRecords = normalizedRecords.filter((record) => selectedRegistryStaff.has(record.id));
@@ -407,12 +429,26 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
       return next.size === current.size ? current : next;
     });
   }, [normalizedRecords]);
+  const currentSelection=async (chosen:StoredRecord<StaffData>[])=>{
+    if(!chosen.length||chosen.some(r=>!permitted(r))) {
+      window.alert("Выбраны карточки или файлы без разрешения на включение в заявку. Снимите отметки.");
+      return false;
+    }
+    const current=new Map((await listRecords<StaffData>("staff")).map(r=>[r.id,r]));
+    if(chosen.some(r=>{
+      const latest=current.get(r.id);
+      return !latest || latest.archived || latest.updatedAt!==r.updatedAt || !permitted(latest);
+    })){
+      window.alert("Карточки или разрешения изменились. Обновите список и проверьте выбор.");
+      return false;
+    }
+    return true;
+  };
   const exportSelection = async () => {
     if (!selectedRegistryRecords.length) return;
-    await exportText(
-      "Экспорт кадров",
-      "кадры.csv",
-      ["csv"],
+    const path=await chooseSavePath("Экспорт кадров","кадры.csv",["csv"]);
+    if (!path || !await currentSelection(selectedRegistryRecords))return;
+    await writeTextFile(path,
       toCsv(
         [
           "ФИО",
@@ -428,10 +464,9 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
           "Email",
           "Стаж",
           "Документов",
-          "Примечания",
         ],
         selectedRegistryRecords.map(({ payload: item }) => {
-          const assignment = primaryAssignment(item);
+          const assignment = visibleAssignment(item);
           return [
             item.fullName,
             assignment.legalEntity,
@@ -444,9 +479,8 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             (item.industries || []).join(", "),
             item.phone,
             item.email,
-            item.experienceYears,
+            item.experienceYears || item.experienceConfirmedZero ? item.experienceYears : "",
             item.documents.length,
-            item.notes,
           ];
         }),
       ),
@@ -457,7 +491,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     const path = await chooseSavePath("Экспорт кадров в Excel", "кадры.xlsx", [
       "xlsx",
     ]);
-    if (!path) return;
+    if (!path || !await currentSelection(selectedRegistryRecords)) return;
     await writeXlsx(path, {
       sheetName: "Кадры",
       rows: [
@@ -474,10 +508,9 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
           "Телефон",
           "Email",
           "Стаж",
-          "Примечания",
         ],
         ...selectedRegistryRecords.map(({ payload: item }) => {
-          const assignment = primaryAssignment(item);
+          const assignment = visibleAssignment(item);
           return [
             item.fullName,
             assignment.legalEntity,
@@ -490,8 +523,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             (item.industries || []).join(", "),
             item.phone,
             item.email,
-            String(item.experienceYears),
-            item.notes,
+            item.experienceYears || item.experienceConfirmedZero ? String(item.experienceYears) : "",
           ];
         }),
       ],
@@ -503,16 +535,8 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
   ) => {
     if (!recordIds.length) return window.alert("Нет сотрудников для экспорта.");
     const selected = new Set(recordIds);
-    const restricted = normalizedRecords.filter(
-      (record) => selected.has(record.id) && !record.payload.disclosureAllowed,
-    ).length;
-    if (
-      restricted &&
-      !window.confirm(
-        `В архив попадут документы сотрудников без разрешения на включение в заявку. Таких сотрудников — ${restricted}. Продолжить экспорт?`,
-      )
-    )
-      return;
+    const chosen=normalizedRecords.filter(r=>selected.has(r.id));
+    if(chosen.length!==selected.size||chosen.some(r=>!permitted(r)))return window.alert("Запрет раскрытия. Снимите отметки с закрытых карточек.");
     const path = await chooseSavePath(
       attachmentPaths ? "Подбор кадров и выбранные файлы" : "Кадры и все документы",
       "кадры-с-документами.zip",
@@ -520,6 +544,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     );
     if (!path) return;
     try {
+      if(!await currentSelection(chosen))return;
       const result = await createRegistryArchive("staff", path, recordIds, attachmentPaths);
       window.alert(`Архив создан: ${result.fileName}`);
     } catch (reason) {
@@ -540,7 +565,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     }
   };
   const exportStaffSelection = async () => {
-    const selected = staffMatches.filter(({ record }) =>
+    const selected = eligible.filter(({ record }) =>
       selectedStaff.has(record.id),
     );
     if (!selected.length)
@@ -550,14 +575,14 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
       "подбор-кадров.xlsx",
       ["xlsx"],
     );
-    if (!path) return;
+    if (!path || !await currentSelection(selected.map(({record})=>record))) return;
     await writeXlsx(path, {
       sheetName: "Подбор кадров",
       rows: [
         [
           "Закупка",
           "ФИО",
-          "Балл",
+          "Релевантность поиска",
           "Юрлицо",
           "Отдел",
           "Должность",
@@ -578,7 +603,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             assignment.legalEntity,
             assignment.department,
             assignment.position,
-            String(item.experienceYears),
+            item.experienceYears || item.experienceConfirmedZero ? String(item.experienceYears) : "",
             item.primarySpecialization || item.qualification,
             match.reasons.join("; "),
           ];
@@ -778,17 +803,24 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
   };
 
   return (
-    <div className="module-stack registry-module">
+    <div className="module-stack registry-module staff-list">
       <div className="stats-row registry-stats-compact">
-        <div className="stat">
+        <div className="staff-controls" role="group" aria-label="Вид кадрового реестра">
+          <button type="button" className={registryMode==="people"?"primary small":"secondary small"} aria-pressed={registryMode==="people"} onClick={()=>setMode("people")}>Люди</button>
+          <button type="button" className={registryMode==="certificates"?"primary small":"secondary small"} aria-pressed={registryMode==="certificates"} onClick={()=>setMode("certificates")}>Сертификаты</button>
+        </div>
+        <div className="stat" data-tone="primary">
+          <RegistryIcon name="people" />
           <span>Людей в реестре</span>
           <strong>{normalizedRecords.length}</strong>
         </div>
-        <div className="stat">
+        <div className="stat" data-tone="blue">
+          <RegistryIcon name="files" />
           <span>Документов</span>
           <strong>{documentCount}</strong>
         </div>
-        <div className="stat">
+        <div className="stat" data-tone="amber">
+          <RegistryIcon name="clock" />
           <span>Скоро истекают</span>
           <strong>{expiringCount}</strong>
         </div>
@@ -800,10 +832,10 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
         </div>
       )}
       <div className="registry-toolbar">
-        <label className="search-box">
+        <label className="search-box"><RegistryIcon name="search" />
           <span>Поиск</span>
           <input
-            placeholder="ФИО, юрлицо, отдел, специализация"
+            title="ФИО, юрлицо, сертификат или номер" placeholder="ФИО, юрлицо, сертификат или номер"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
@@ -832,6 +864,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             ))}
           </select>
         </label>
+        {registryMode==="people"&&<label><span>Назначения на дату</span><input type="date" value={referenceDate} onChange={e=>{const onDate=e.target.value; setSelectionCriteria(c=>({...c,onDate}));}}/></label>}
         <details className="registry-extra-filters"><summary>Ещё фильтры ({[basisFilter, statusFilter, expiryFilter].filter(Boolean).length})</summary><div className="form-grid">
         <label>
           <span>Основание</span>
@@ -888,6 +921,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             type="button"
             onClick={() => {
               setSelectedStaff(new Set());
+              if(legalEntityFilter) setSelectionCriteria(c=>({...c,legalEntity:legalEntityFilter}));
               setSelectionOpen(true);
             }}
           >
@@ -901,7 +935,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
               type="button"
               onClick={() => setEditing("new")}
             >
-              Добавить человека
+              <RegistryIcon name="plus" />Добавить человека
             </button>
           )}
         </div>
@@ -915,7 +949,14 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
           <button className="secondary" type="button" disabled={store.loading} onClick={() => void store.reload()}>Повторить чтение</button>
         </div>
       )}
-      <div className="surface table-surface registry-overview-surface">
+      {(search||legalEntityFilter||basisFilter||statusFilter||departmentFilter||expiryFilter)&&<div className="staff-controls">
+        {[[search,setSearch],[legalEntityFilter,setLegalEntityFilter],[basisFilter,setBasisFilter],[statusFilter,setStatusFilter],[departmentFilter,setDepartmentFilter],
+          [expiryFilter,()=>setExpiryFilter("")]].map(([label,clear],i)=>typeof label==="string"&&label&&typeof clear==="function"?
+          <button type="button" key={i} className="secondary small" onClick={()=>clear("")}>{i===5?label==="no-document"?"Нет документов":expiryLabels[label as ExpiryCategory]:label} ×</button>:null)}
+        <button type="button" className="secondary small" onClick={()=>{setSearch("");setBasisFilter("");setStatusFilter("");setLegalEntityFilter("");setDepartmentFilter("");setExpiryFilter("");}}>Сбросить всё</button>
+      </div>}
+      {registryMode==="certificates"?<CertificateRegistry records={filtered} legalEntity={legalEntityFilter} query={search} onOpen={setEditing}
+        filters={assignmentFilters} expiryFilter={expiryFilter} expiryDays={expiryDays} day={referenceDate} onDay={onDate=>setSelectionCriteria(c=>({...c,onDate}))}/>:<div className="surface table-surface registry-overview-surface">
         <RegistryTableView count={filtered.length} cacheNotice={store.cacheNotice} columns={registryColumns} selected={tableColumns.selected} onChange={tableColumns.update} resetWidths={sizing.resetButton} />
         <RegistryScrollHint resizable id="staff-scroll-hint" />
         <div {...sizing.scrollProps} className="table-scroll registry-overview-scroll" role="region" aria-label="Кадровый реестр" aria-describedby="staff-scroll-hint" tabIndex={0}>
@@ -936,15 +977,16 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             <tbody>
               {filtered.map((record, index) => {
                 const item = record.payload;
-                const assignment = primaryAssignment(item);
+                const assignment = visibleAssignment(item);
+                const jobCheck = assignmentCheck(assignment,referenceDate);
                 const department = assignment.department || "Без отдела";
                 const previousDepartment =
                   index > 0
-                    ? primaryAssignment(filtered[index - 1].payload)
+                    ? visibleAssignment(filtered[index - 1].payload)
                         .department || "Без отдела"
                     : "";
-                const urgent = urgentDocument(item.documents, expiryDays);
-                const requirements = staffRequirements(item, expiryDays);
+                const urgent = urgentDocument(item.documents, expiryDays,referenceDay);
+                const requirements = staffRequirements(item, expiryDays,referenceDay);
                 const attachmentSummary = staffAttachmentSummary(requirements.files);
                 return (
                   <Fragment key={record.id}>
@@ -966,12 +1008,17 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                             type="button"
                             onClick={() => setEditing(record)}
                           >
-                            <strong>{item.fullName}</strong>
-                            <small>
-                              {item.birthDate
-                                ? `р. ${date(item.birthDate)}`
-                                : ""}
-                            </small>
+                            <span className="person-initials" aria-hidden="true">{(item.fullName || "").trim().split(/\s+/).slice(0, 2).map(part => part.charAt(0)).join("").toUpperCase()}</span>
+                            <span>
+                              <strong>{item.fullName}</strong>
+                              {isCredentialLabel(search) && !item.documents.some(d=>isProfessionalCertificate(d) && documentMatches(d,search))
+                                && <small className="staff-gap">Упоминание · проверьте сертификат</small>}
+                              <small>
+                                {item.birthDate
+                                  ? `р. ${date(item.birthDate)}`
+                                  : ""}
+                              </small>
+                            </span>
                           </button>
                         )}
                       </td>
@@ -989,7 +1036,9 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                             : ""}
                         </span>
                       </td>}
-                      {tableColumns.visible("status") && <td>{assignment.status}</td>}
+                      {tableColumns.visible("status") && <td>{assignment.status}<small>{jobCheck.reason} · {date(referenceDate)}</small>
+                        {!jobCheck.active&&<button type="button" className="link-button" onClick={()=>setEditing(record,{tab:"work",id:assignment.id,field:jobCheck.field})}>Проверить назначение</button>}
+                      </td>}
                       {tableColumns.visible("qualification") && <td>
                         <RegistryCellText text={item.primarySpecialization || item.qualification || "—"} />
                       </td>}
@@ -1037,7 +1086,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                             aria-label={`Архивировать ${item.fullName}`}
                             onClick={() => setArchiving(record)}
                           >
-                            ×
+                            <RegistryIcon name="archive" />
                           </button>}
                         </div>
                       </td>
@@ -1074,9 +1123,10 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             )}
           </div>
         )}
-      </div>
+      </div>}
       {editing && viewingCard && editing !== "new" ? <StaffReadCard record={{ ...editing, payload: normalizeStaffData(editing.payload) }} onClose={() => setEditing(null)} /> : editing && (
         <StaffEditor
+          focus={focus}
           key={intelligenceSeed?.id || (editing === "new" ? "new" : editing.id)}
           record={editing === "new" ? undefined : editing}
           initialValue={editing === "new" ? intelligenceSeed?.data : undefined}
@@ -1106,8 +1156,8 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
           onClose={() => setSelectionOpen(false)}
           width="1180px"
         >
-          <div className="dialog-body">
-            <div className="form-grid selection-filters">
+          <div className="dialog-body staff-picker" data-workspace-viewer-allowed>
+            <div className="staff-picker-head"><div className="form-grid selection-filters">
               <label className="wide">
                 Название закупки
                 <input
@@ -1133,6 +1183,17 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                   placeholder="аудит, информационная безопасность, ISO 27001…"
                 />
               </label>
+            </div>
+            <div className="staff-controls">
+              <small>По умолчанию в подборе только разрешённые для заявки. Строгая проверка всего комплекта выключена.</small>
+              <button type="button" className="secondary small" onClick={()=>setSelectionCriteria(defaultCriteria)}>Сбросить всё</button>
+            </div></div>
+            <div className="staff-picker-options">
+            <div className="staff-filter-chips">
+              {(Object.keys(selectionCriteria) as (keyof StaffSelectionCriteria)[]).filter(key=>selectionCriteria[key]).map(key=>
+                <button className="secondary small" type="button" key={key} onClick={()=>setSelectionCriteria({...selectionCriteria,[key]:typeof selectionCriteria[key]==="boolean"?false:typeof selectionCriteria[key]==="number"?0:""})}>
+                  {criteriaNames[key]}{typeof selectionCriteria[key]==="boolean"?"":" · "+(valueLabels[String(selectionCriteria[key])]??selectionCriteria[key])} ×
+                </button>)}
             </div>
             <details className="registry-extra-filters"><summary>Дополнительные условия ({Object.entries(selectionCriteria).filter(([key, value]) => !["procurementTitle", "keywords"].includes(key) && Boolean(value)).length}) · найдено: {staffMatches.length}</summary>
             <p className="help-text">Применяются все заданные ограничения одновременно. Совпадение не заменяет проверку документов и требований закупки.</p>
@@ -1299,7 +1360,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                     })
                   }
                 />{" "}
-                Только без просроченных документов
+                Строгий режим · действителен весь комплект
               </label>
               <label className="checkbox-row">
                 <input
@@ -1353,7 +1414,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                 />
               </label>
               <label>
-                Совместительство
+                Основание сотрудничества
                 <select
                   value={selectionCriteria.cooperationMode}
                   onChange={(event) => setSelectionCriteria({
@@ -1362,46 +1423,62 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                   })}
                 >
                   <option value="">Не учитывать</option>
+                  <option value="in-house">Штат выбранного юрлица</option>
+                  <option value="ГПХ">ГПХ</option>
                   <option value="part-time">Любое совместительство</option>
                   <option value="Внутреннее совместительство">Внутреннее</option>
                   <option value="Внешнее совместительство">Внешнее</option>
                 </select>
               </label>
+              <label>Проверить на дату<input type="date" value={selectionCriteria.onDate??""} onChange={e=>setSelectionCriteria({...selectionCriteria,onDate:e.target.value})}/></label>
+              <label>Эмитент<input value={selectionCriteria.issuer??""} onChange={e=>setSelectionCriteria({...selectionCriteria,issuer:e.target.value})}/></label>
             </div>
             </details>
+            <TeamBuilder records={normalizedRecords} legalEntity={selectionCriteria.legalEntity} date={referenceDate}
+              workFrom={selectionCriteria.availableFrom} workTo={selectionCriteria.availableTo}
+              onPeriod={(onDate,availableFrom,availableTo)=>setSelectionCriteria(c=>({...c,onDate,availableFrom,availableTo}))}/>
+            {excluded.length>0&&<div className="staff-omissions">
+              <button className="secondary small" type="button" aria-expanded={exclusions} onClick={()=>setExclusions(!exclusions)}>Разобрать исключения ({excluded.length})</button>
+              <small>{Array.from(limits).map(([reason,n])=>reason+" · "+n).join(" / ")}</small>
+              {exclusions&&<ul>{excluded.map(({record,match})=><li key={record.id}><strong>{record.title}</strong> · {match.reasons.join(" · ")}</li>)}</ul>}
+            </div>}
+            </div>
             <div className="import-summary">
               <strong>
-                Найдено: {staffMatches.length} · выбрано: {selectedStaff.size}
+                Поиск по карточкам · {staffMatches.length} · можно раскрывать · {eligible.length} · выбрано · {selectedStaffRecords.length}
               </strong>
               <button
                 className="secondary small"
                 type="button"
-                disabled={!staffMatches.length}
+                disabled={!eligible.length}
                 onClick={() =>
                   setSelectedStaff(
-                    new Set(staffMatches.map(({ record }) => record.id)),
+                    new Set(eligible.map(({ record }) => record.id)),
                   )
                 }
               >
-                Выбрать всех найденных
+                Выбрать разрешённых
               </button>
             </div>
-            <div className="table-scroll">
+            <div className="staff-picker-results"><div className="table-scroll">
               <table>
                 <thead>
                   <tr>
                     <th />
-                    <th>Балл</th>
+                    <th>Релевантность поиска</th>
                     <th>Сотрудник</th>
                     <th>Юрлицо</th>
                     <th>Должность</th>
                     <th>Стаж</th>
-                    <th>Почему подходит</th>
+                    <th>Сертификат и файл</th>
+                    <th>Доступность</th>
+                    <th>Основания и ограничения</th>
                   </tr>
                 </thead>
                 <tbody>
                   {staffMatches.map(({ record, match }) => {
                     const item = record.payload;
+                    const load = plans.get(record.id);
                     const assignment =
                       staffAssignments(item).find(
                         (entry) => entry.id === match.assignmentId,
@@ -1412,7 +1489,8 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                           <input
                             type="checkbox"
                             aria-label={`Выбрать ${item.fullName}`}
-                            checked={selectedStaff.has(record.id)}
+                            disabled={!permitted(record)}
+                            checked={permitted(record)&&selectedStaff.has(record.id)}
                             onChange={(event) =>
                               setSelectedStaff((current) => {
                                 const next = new Set(current);
@@ -1432,11 +1510,19 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                             {item.primarySpecialization || item.qualification}
                           </small>
                         </td>
-                        <td>{assignment.legalEntity}</td>
+                        <td>{assignment.legalEntity||"Не указано"}<small>{assignment.engagementType}</small></td>
                         <td>{assignment.position || item.role}</td>
-                        <td>{item.experienceYears} лет</td>
+                        <td>{item.experienceYears||item.experienceConfirmedZero?item.experienceYears+" лет":"Уточнить"}</td>
+                        <td>{match.certificate?<>{match.certificate.name||match.certificate.type}<small>{match.certificate.unlimited?"Бессрочный":date(match.certificate.expiresDate)} · {match.certificate.relativePath?"С файлом":"Нет файла"}</small></>:"Нет подтверждения"}</td>
+                        <td>{item.availableFrom&&item.availableTo?date(item.availableFrom)+" – "+date(item.availableTo):"Нужно уточнить"}<small>{item.hourlyRate||item.rateConfirmedZero?item.hourlyRate+" ₽/ч":"Ставка не указана"}</small>
+                          <small>Командировки · {item.travelReadiness||"Нужно уточнить"}</small>
+                          {calendar===null ? <small>Проверяем занятость…</small> : calendar==="failed" ? <small>Календарь недоступен</small> :
+                            load ? <details><summary className={load.peak>=100?"staff-gap":undefined}>Занято до {load.peak}%{load.peak>100?" · конфликт":""}</summary>
+                              {load.labels.map((label,i)=><small key={i}>{label}</small>)}</details> : <small>В плане нет назначений на период</small>}
+                        </td>
                         <td>
                           <small>{match.reasons.join(" · ")}</small>
+                          <small className="staff-gap">{match.warnings?.join(" · ")}{item.documents.some(d=>d.disclosureBlocked)?" · Есть закрытые файлы":""}</small>
                         </td>
                       </tr>
                     );
@@ -1450,7 +1536,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                 снимите часть ограничений.
               </div>
             )}
-            <StaffSelectionDocuments records={selectedStaffRecords} selected={selectedDocumentKeys} onChange={setSelectedDocumentKeys} />
+            <StaffSelectionDocuments records={selectedStaffRecords} selected={selectedDocumentKeys} onChange={setSelectedDocumentKeys} /></div>
           </div>
           <footer className="dialog-actions">
             <button
@@ -1470,9 +1556,9 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             </button>
             <button
               className="primary"
-              disabled={!selectedStaff.size}
+              disabled={!selectedStaffRecords.length}
               type="button"
-              onClick={() => void exportStaffSelection()}
+              onClick={() => void exportStaffSelection().catch(reason=>window.alert("Выгрузка не выполнена. "+String(reason)))}
             >
               Excel
             </button>
@@ -1493,7 +1579,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
           width="880px"
         >
           <div className="dialog-body">
-            {importMode === "update" && <div className="notice warning"><strong>Обновление без удаления документов</strong><span>Пустые ячейки оставляют прежние значения. Одноимённые документы сохраняют ID, файлы, номера, издателей и комментарии; новые добавляются. Срок сертификата меняется только по явно указанному распознанному значению. Чтобы очистить поле или удалить документ, сделайте это явно в карточке.</span></div>}
+            {importMode === "update" && <div className="notice warning"><strong>Обновление без удаления документов</strong><span>Пустые ячейки оставляют прежние значения. При продлении прежний документ сохраняется. Новая версия требует своего файла, проверки и разрешения на передачу. Чтобы очистить поле или удалить документ, сделайте это явно в карточке.</span></div>}
             <div className="form-grid">
               <label>
                 Быстрый шаблон юрлица — необязательно
@@ -1855,12 +1941,14 @@ type StaffTab =
   | "notes";
 
 export function StaffEditor({
+  focus,
   record,
   initialValue,
   importMode = false,
   onSave,
   onClose,
 }: {
+  focus?:StaffFocus;
   record?: StoredRecord<StaffData>;
   initialValue?: StaffData;
   importMode?: boolean;
@@ -1873,7 +1961,8 @@ export function StaffEditor({
     normalizeStaffData(record?.payload || initialValue || emptyStaff()),
   );
   const [savedSnapshot, setSavedSnapshot] = useState(() => initialValue && !record && !importMode ? "" : JSON.stringify(item));
-  const [tab, setTab] = useState<StaffTab>("general");
+  const [tab, setTab] = useState<StaffTab>(focus?.tab||"general");
+  const [expanded,expand]=useState(false);
   const [error, setError] = useState("");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [saving, setSaving] = useState(false);
@@ -1894,7 +1983,8 @@ export function StaffEditor({
     [recordId],
   );
   const update = <K extends keyof StaffData>(key: K, value: StaffData[K]) =>
-    setItem((current) => ({ ...current, [key]: value }));
+    setItem((current) => ({ ...current, [key]: value,
+      ...((key==="fullName"||key==="birthDate")&&value!==current[key]&&record ? {documents:resetOwnerProofs(current)}:{}) }));
   const save = async () => {
     if (saveInFlight.current) return;
     if (!editorAccess.editor) { setError("Режим редактора завершён. Введённые поля сохранены в открытом окне, но запись в общую базу запрещена."); return; }
@@ -1940,6 +2030,7 @@ export function StaffEditor({
     await onSave(
       {
         ...item,
+        documents:preserveManualRenewals(record?.payload,item),
         organizationalAssignments: assignments.map((entry) => ({
           ...entry,
           isPrimary: entry.id === primary.id,
@@ -1995,7 +2086,7 @@ export function StaffEditor({
   return (<>
     <DrawerBackdrop onClose={requestClose}>
     <aside
-      className="detail-drawer wide-drawer"
+      className={"detail-drawer wide-drawer"+(expanded?" staff-expanded":"")}
       role="dialog"
       aria-modal="true"
       aria-label="Карточка человека"
@@ -2013,6 +2104,7 @@ export function StaffEditor({
               : "Карточка и подтверждающие документы"}
           </p>
         </div>
+        <button type="button" className="secondary small" aria-pressed={expanded} onClick={()=>expand(!expanded)}>{expanded?"Свернуть":"Развернуть"}</button>
         <button
           className="icon-button"
           type="button"
@@ -2177,6 +2269,7 @@ export function StaffEditor({
         )}
         {tab === "work" && (
           <OrganizationalAssignmentsEditor
+            focus={focus}
             assignments={item.organizationalAssignments}
             validationAttempt={assignmentValidationAttempt}
             onChange={(assignments) =>
@@ -2196,6 +2289,8 @@ export function StaffEditor({
         )}
         {tab === "certificates" && (
           <DocumentsEditor
+            focus={focus}
+            previous={record?.payload.documents}
             title="Сертификаты, удостоверения и допуски"
             categories={["certificate", "permit"]}
             recordId={recordId}
@@ -2217,6 +2312,8 @@ export function StaffEditor({
         {tab === "experience" && (
           <>
             <h3>Стаж, опыт и доступность</h3>
+            {staffWarnings(item).map(message=><p className="staff-gap" key={message}>{message}</p>)}
+            {Array.from(new Set(staffAssignments(item).map(a=>a.legalEntity).filter(Boolean))).map(company=><p key={company}>{company} · стаж по периодам без пересечений, дней — {employerDays(item,company,new Date().toLocaleDateString("sv-SE"))??"Нужно уточнить"}</p>)}
             <div className="form-grid">
               <label>
                 Стаж, лет
@@ -2225,7 +2322,7 @@ export function StaffEditor({
                   step="0.5"
                   value={item.experienceYears}
                   onValueChange={(numberText) =>
-                    update("experienceYears", Number(numberText))
+                    setItem(old=>({...old,experienceYears:Number(numberText),experienceConfirmedZero:false}))
                   }
                 />
               </label>
@@ -2235,10 +2332,14 @@ export function StaffEditor({
                   min="0"
                   value={item.hourlyRate}
                   onValueChange={(numberText) =>
-                    update("hourlyRate", Number(numberText))
+                    setItem(old=>({...old,hourlyRate:Number(numberText),rateConfirmedZero:false}))
                   }
                 />
               </label>
+              {item.experienceYears===0&&<label className="checkbox-row"><input type="checkbox" checked={!!item.experienceConfirmedZero} onChange={e=>update("experienceConfirmedZero",e.target.checked)}/>Подтверждён нулевой стаж</label>}
+              {item.hourlyRate===0&&<label className="checkbox-row"><input type="checkbox" checked={!!item.rateConfirmedZero} onChange={e=>update("rateConfirmedZero",e.target.checked)}/>Подтверждена нулевая ставка</label>}
+              <label>Профильный стаж, лет<input type="number" min={0} step="0.5" value={item.profileYears??""} onChange={e=>update("profileYears",e.target.value?Math.max(0,Number(e.target.value)):undefined)}/></label>
+              <label>Проектный стаж, лет<input type="number" min={0} step="0.5" value={item.projectYears??""} onChange={e=>update("projectYears",e.target.value?Math.max(0,Number(e.target.value)):undefined)}/></label>
               <label>
                 Доступен с
                 <input
@@ -2404,10 +2505,12 @@ export function StaffEditor({
 }
 
 function OrganizationalAssignmentsEditor({
+  focus,
   assignments,
   onChange,
   validationAttempt = 0,
 }: {
+  focus?:StaffFocus;
   assignments: OrganizationalAssignment[];
   onChange: (items: OrganizationalAssignment[]) => void;
   validationAttempt?: number;
@@ -2453,7 +2556,7 @@ function OrganizationalAssignmentsEditor({
           key={assignment.id}
           title={assignment.position.trim() || assignment.legalEntity.trim() || "Новое назначение"}
           summary={[assignment.legalEntity, assignment.department, assignment.isPrimary ? "Основное" : "Дополнительное"].filter(Boolean).join(" · ")}
-          defaultExpanded={!assignment.legalEntity.trim() || !assignment.department.trim() || !assignment.position.trim()}
+          defaultExpanded={(focus?.tab==="work"&&focus.id===assignment.id) || !assignment.legalEntity.trim() || !assignment.department.trim() || !assignment.position.trim()}
           revealKey={!assignment.legalEntity.trim() || !assignment.department.trim() || !assignment.position.trim() || assignment.engagementType === "Не указано" || (assignment.engagementType === "Иное" && !assignment.engagementOther.trim()) ? validationAttempt : 0}
         >
           <div className="document-card-header">
@@ -2484,7 +2587,7 @@ function OrganizationalAssignmentsEditor({
             <label>
               Юрлицо *
               <input
-                value={assignment.legalEntity}
+                data-autofocus={focus?.tab==="work"&&focus.id===assignment.id&&focus.field==="legalEntity"||undefined} onFocus={e=>e.currentTarget.scrollIntoView({block:"nearest"})} value={assignment.legalEntity}
                 onChange={(event) =>
                   update(assignment.id, { legalEntity: event.target.value })
                 }
@@ -2511,7 +2614,7 @@ function OrganizationalAssignmentsEditor({
             <label>
               Основание
               <select
-                value={assignment.engagementType}
+                data-autofocus={focus?.tab==="work"&&focus.id===assignment.id&&focus.field==="engagementType"||undefined} onFocus={e=>e.currentTarget.scrollIntoView({block:"nearest"})} value={assignment.engagementType}
                 onChange={(event) =>
                   update(assignment.id, {
                     engagementType: event.target
@@ -2527,7 +2630,7 @@ function OrganizationalAssignmentsEditor({
             <label>
               Статус
               <select
-                value={assignment.status}
+                data-autofocus={focus?.tab==="work"&&focus.id===assignment.id&&focus.field==="status"||undefined} onFocus={e=>e.currentTarget.scrollIntoView({block:"nearest"})} value={assignment.status}
                 onChange={(event) =>
                   update(assignment.id, {
                     status: event.target
@@ -2567,7 +2670,7 @@ function OrganizationalAssignmentsEditor({
               Дата начала
               <input
                 type="date"
-                value={assignment.startDate}
+                data-autofocus={focus?.tab==="work"&&focus.id===assignment.id&&focus.field==="startDate"||undefined} onFocus={e=>e.currentTarget.scrollIntoView({block:"nearest"})} value={assignment.startDate}
                 onChange={(event) =>
                   update(assignment.id, { startDate: event.target.value })
                 }
@@ -2577,7 +2680,7 @@ function OrganizationalAssignmentsEditor({
               Дата окончания
               <input
                 type="date"
-                value={assignment.endDate}
+                data-autofocus={focus?.tab==="work"&&focus.id===assignment.id&&focus.field==="endDate"||undefined} onFocus={e=>e.currentTarget.scrollIntoView({block:"nearest"})} value={assignment.endDate}
                 onChange={(event) =>
                   update(assignment.id, { endDate: event.target.value })
                 }
@@ -2601,6 +2704,8 @@ function OrganizationalAssignmentsEditor({
 }
 
 function DocumentsEditor({
+  focus,
+  previous,
   title,
   categories,
   recordId,
@@ -2608,6 +2713,8 @@ function DocumentsEditor({
   onChange,
   disabled = false,
 }: {
+  focus?:StaffFocus;
+  previous?:StaffDocument[];
   title: string;
   categories: StaffDocument["category"][];
   recordId: string;
@@ -2620,7 +2727,7 @@ function DocumentsEditor({
   );
   const update = (id: string, patch: Partial<StaffDocument>) =>
     onChange(
-      documents.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+      documents.map((item) => (item.id === id ? editDocument(item,patch) : item)),
     );
   const addFile = async (doc: StaffDocument) => {
     const path = await chooseOpenPath("Выберите подтверждающий документ", [
@@ -2634,6 +2741,7 @@ function DocumentsEditor({
     if (!path) return;
     const attachment = await copyAttachment(path, "staff", recordId);
     update(doc.id, {
+      verifiedOn: "", verificationSource:"",
       relativePath: attachment.relativePath,
       fileName: attachment.fileName,
       sizeBytes: attachment.sizeBytes,
@@ -2683,7 +2791,7 @@ function DocumentsEditor({
           key={doc.id}
           title={doc.name.trim() || doc.type.trim() || doc.fileName || "Новый документ"}
           summary={[categoryLabels[doc.category], doc.seriesNumber && `№ ${doc.seriesNumber}`, doc.fileName ? "Файл прикреплён" : "Без файла"].filter(Boolean).join(" · ")}
-          defaultExpanded={!doc.name.trim() && !doc.type.trim() && !doc.fileName}
+          defaultExpanded={(focus?.tab==="certificates"&&focus.id===doc.id)||(!doc.name.trim() && !doc.type.trim() && !doc.fileName)}
         >
           <div className="document-card-header">
             <select
@@ -2724,7 +2832,7 @@ function DocumentsEditor({
             <label>
               Название
               <input
-                value={doc.name}
+                data-autofocus={focus?.tab==="certificates"&&focus.id===doc.id||undefined} onFocus={e=>e.currentTarget.scrollIntoView({block:"nearest"})} value={doc.name}
                 onChange={(event) =>
                   update(doc.id, { name: event.target.value })
                 }
@@ -2754,7 +2862,19 @@ function DocumentsEditor({
               disabled={disabled}
               onChange={(value) => update(doc.id, { issuedDate: value })}
             />
-            {doc.category === "certificate" && <>
+            <label>Вид подтверждения<select value={doc.evidenceKind||""} onChange={e=>update(doc.id,{evidenceKind:e.target.value as StaffDocument["evidenceKind"]})}>
+              <option value="">По категории и названию</option><option value="professional">Профессиональный сертификат</option><option value="course">Курс</option>
+              <option value="training">Повышение квалификации</option><option value="degree">Диплом</option><option value="qualification">Аттестат</option>
+              <option value="employment">Трудовые отношения</option><option value="project">Проектный опыт</option><option value="other">Другое</option>
+            </select></label>
+            <label className="checkbox-row"><input type="checkbox" checked={!!doc.disclosureBlocked} onChange={e=>update(doc.id,{disclosureBlocked:e.target.checked})}/>Запретить передачу документа</label>
+            {doc.category==="certificate"&&previous?.some(old=>old.id===doc.id&&isExtension(old,doc))&&
+              <p className="notice warning wide">Продление сохранится как новая версия. Прежний файл и проверка останутся в истории. Подтвердите новый экземпляр и разрешение в отдельной версии.</p>}
+            {doc.renewalOf&&<small>Продление · предыдущий документ {documents.find(d=>d.id===doc.renewalOf)?.seriesNumber||"в истории"}</small>}
+            <label>Проверено<input type="date" max={new Date().toLocaleDateString("sv-SE")} value={doc.verifiedOn||""} onChange={e=>update(doc.id,{verifiedOn:e.target.value})}/></label>
+              <label>Источник проверки<input value={doc.verificationSource||""} onChange={e=>update(doc.id,{verificationSource:e.target.value})}/></label>
+              {doc.category==="certificate"&&<>
+              <button className="secondary small" type="button" onClick={()=>onChange([...documents,newCertificateVersion(doc)])}>Добавить продление с новым файлом</button>
               <StaffOptionalDateField
                 label="Дата экзамена"
                 value={doc.examDate || ""}

@@ -22,6 +22,12 @@ function renderCharts(input: CalculatorData, active: "structure" | "scenario" | 
 }
 
 describe("calculator chart validation state", () => {
+  it("offers a PDF of the open chart only for a valid result", () => {
+    expect(renderCharts(data())).toContain("В PDF");
+    expect(renderCharts(data(), "scenario", false)).not.toContain("В PDF");
+    expect(renderCharts(data({targetValue:100}))).not.toContain("В PDF");
+  });
+
   it("shows a loss against net price without adding the loss to the cost base", () => {
     const input = data({ mode: "price-to-margin", priceVatRate: 22, proposedPrice: 1_220_000, cost: 1_100_000 });
     const html = renderCharts(input).replace(/\u00a0/g, " ");

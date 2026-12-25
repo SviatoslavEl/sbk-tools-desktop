@@ -26,7 +26,11 @@ export function ChatHistory({
   return <aside className={`iw-chat-history${open ? " is-open" : ""}`} aria-label="История чатов">
     <button type="button" className="secondary iw-chat-new" disabled={disabled} onClick={onNewChat}>＋ Новый чат</button>
     <nav className="iw-chat-folders" aria-label="Папки и архив">
-      <button type="button" disabled={disabled} aria-current={view === "recent" ? "page" : undefined} onClick={() => onView("recent")}>Чаты</button>
+      <button type="button" disabled={disabled} aria-current={view === "recent" ? "page" : undefined} onClick={() => onView("recent")}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 1-2ZM8 9h9m-9 4h5" strokeLinejoin="round" />
+        </svg>Чаты
+      </button>
       {library.projects.map((project) => <div key={project.id} className="iw-chat-history-row">
         <button type="button" title={project.name} disabled={disabled}
           aria-current={typeof view === "object" && view.projectId === project.id ? "page" : undefined}

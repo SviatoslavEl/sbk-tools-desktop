@@ -32,10 +32,7 @@ export function ProposalStarterPicker({ issuer, value, template, customTemplates
         )}</optgroup>}
       </select>
     </label>
-    <p className="help-text">{locked
-      ? 'В документе заполнены поля шаблона. Чтобы сменить шаблон, сначала очистите эти поля.'
-      : value ? 'Заполните поля прямо в документе ниже.'
-        : 'Выберите исполнителя из справочника или введите его название, чтобы увидеть подходящие шаблоны.'}</p>
+    {locked && <p className="help-text">Чтобы сменить шаблон, сначала очистите его поля.</p>}
   </div>;
 }
 

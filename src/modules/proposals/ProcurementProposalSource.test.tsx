@@ -68,3 +68,28 @@ describe("procurement price source actual UI confirmation", () => {
     ui.create().onClick!(); expect(ui.onCreate).not.toHaveBeenCalled(); expect(text(ui.render())).toContain("Выберите существующий сценарий");
   });
 });
+
+describe("test.98 #18 · исправление источника из окна КП", () => {
+  it.each([true, false])("показывает каждый черновик и не выбирает взамен другую цену, есть готовый вариант %s", hasReady => {
+    const data = { ...emptyProcurement(), name:"Синтетическая", subject:"Обучение", participationScenarios:[
+      { ...emptyScenario(), id:"draft", name:"Не завершён", selected:true, hours:10 },
+      { ...emptyScenario(), id:"next", name:"Следующий", customerPriceGross:1_220_000, directCosts:hasReady ? 900_000 : 0 },
+    ] };
+    const onCreate=vi.fn(), onReview=vi.fn();
+    const render=()=>{hooks.index=0;return ProcurementProposalSource({data,recordId:"qa",onClose:vi.fn(),onCreate,onReview});};
+    const create=()=>find(render(),(type,props)=>type==="button"&&text(props.children)==="Создать черновик КП")!;
+    expect(text(render())).toContain("часовую ставку");
+    expect(create().disabled).toBe(true);
+    create().onClick!();
+    expect(onCreate).not.toHaveBeenCalled();
+    find(render(),(type,props)=>type==="button"&&text(props.children).includes("Не завершён"))!.onClick!();
+    expect(onReview).toHaveBeenCalledWith("scenario:draft","rate");
+    if (hasReady) {
+      find(render(),type=>type==="select")!.onChange!(event("scenario:next"));
+      expect(create().disabled).toBe(false); create().onClick!();
+      expect(onCreate.mock.calls[0][0].lines[0].unitPrice).toBe("1220000.00");
+    } else {
+      expect(text(render())).toContain("Себестоимость не подтверждена");
+    }
+  });
+});

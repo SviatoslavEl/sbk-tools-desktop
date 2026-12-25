@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Dashboard } from "./Dashboard";
+import { moveBlock, standardLayout } from "./layout";
 import { emptyProcurement } from "../procurement/types";
 import { scheduledWorkspaceRefresh } from "../../lib/workspaceRefresh";
 
@@ -34,6 +35,35 @@ describe("dashboard overview", () => {
       expect(state.workspace).toHaveBeenCalledTimes(6);
       clearInterval(timer);
     } finally { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+  });
+  it("shows only the selected sections and tiles in their saved order", () => {
+    const html = renderToStaticMarkup(<Dashboard onNavigate={vi.fn()} calendar={<section>Мой календарь</section>} layout={{
+      ...moveBlock(standardLayout, "calendar", 0),
+      hidden: ["tasks", "payments", "storage"],
+      items: { ...standardLayout.items, registries: ["staff"], shortcuts: ["proposals"], alerts: ["requirements"] },
+    }} />);
+    expect(html).toContain("Мой календарь");
+    expect(html.indexOf("Мой календарь")).toBeLessThan(html.indexOf('aria-label="Открыть: Сотрудники"'));
+    expect(html).toContain("Подготовить КП по шаблону");
+    expect(html).toContain("Открытые требования");
+    expect(html).toContain("Без событий: 1 из 1");
+    expect(html).not.toMatch(/Рабочая очередь|Контроль оплат|Подобрать команду|Черновик расчёта|Открыть: Договоры|Хранилище/);
+  });
+  it("skips a hidden calendar and does not poll hidden storage or drafts", () => {
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { setInterval, clearInterval }));
+    state.workspace.mockReset().mockResolvedValue(null);
+    state.draft.mockReset().mockResolvedValue(null);
+    const cleanup: Array<() => void> = [];
+    try {
+      const html = renderToStaticMarkup(<Dashboard onNavigate={vi.fn()} calendar={<section>Мой календарь</section>}
+        layout={{...standardLayout, hidden: standardLayout.order.filter(id => id !== "shortcuts")}} />);
+      for (const effect of state.effects) { const stop = effect(); if (stop) cleanup.push(stop); }
+      window.dispatchEvent(scheduledWorkspaceRefresh());
+      expect(state.workspace).not.toHaveBeenCalled();
+      expect(state.draft).not.toHaveBeenCalled();
+      expect(html).not.toContain("Мой календарь");
+      expect(html).toContain("Быстрые действия");
+    } finally { cleanup.forEach(stop => stop()); vi.unstubAllGlobals(); }
   });
   it("offers real navigation actions with accessible text", () => {
     const html = renderToStaticMarkup(<Dashboard onNavigate={vi.fn()} />);

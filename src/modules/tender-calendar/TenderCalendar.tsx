@@ -9,7 +9,7 @@ import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import type { ProcurementData } from "../procurement/types";
 import type { StaffData } from "../staff/types";
 import {
-  complexityHours,
+  complexityHours, allocatedHours,
   daysTo,
   recommendStaff,
   scheduleRisks,
@@ -26,6 +26,8 @@ import {
 } from "./types";
 
 type View = "calendar" | "distribution" | "load";
+
+import { calendarDate } from "../procurement/deadlines";
 
 const monthLabel = (value: Date) =>
   value.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
@@ -83,7 +85,8 @@ export function TenderCalendar() {
   >(null);
   const [archiving, setArchiving] =
     useState<StoredRecord<TenderScheduleData> | null>(null);
-  const values = schedules.records.map((record) => record.payload);
+  const zones = new Map(procurements.records.map(r=>[r.id,r.payload.timeZone]));
+  const values = schedules.records.map(({payload:s}) => s.timeZone || !s.procurementId ? s : {...s,timeZone:zones.get(s.procurementId)});
   const staffName = (id: string) =>
     staff.records.find((record) => record.id === id)?.payload.fullName ||
     "Не назначен";
@@ -91,7 +94,7 @@ export function TenderCalendar() {
     (item) => !["Подана", "Приостановлена"].includes(item.status),
   );
   const urgent = active.filter((item) => {
-    const days = daysTo(item.internalDeadline || item.submissionDeadline);
+    const days = daysTo(item.internalDeadline || item.submissionDeadline, new Date(), item.timeZone);
     return days != null && days <= 5;
   });
   const rangeStart = dateKey(
@@ -290,12 +293,9 @@ export function TenderCalendar() {
                 </tr>
               </thead>
               <tbody>
-                {schedules.records.map((record) => {
-                  const item = record.payload;
-                  const planned = item.assignments.reduce(
-                    (sum, entry) => sum + entry.plannedHours,
-                    0,
-                  );
+                {schedules.records.map((record,index) => {
+                  const item = values[index];
+                  const planned = allocatedHours(item);
                   const risks = scheduleRisks(item, values);
                   return (
                     <tr key={record.id}>
@@ -534,6 +534,7 @@ export function ScheduleEditor({
       procurementId: id,
       procurementTitle: source.payload.name,
       customer: source.payload.customer,
+      timeZone: source.payload.timeZone,
       submissionDeadline: deadline,
       internalDeadline: deadline
         ? plusDays(deadline, -2)
@@ -561,7 +562,7 @@ export function ScheduleEditor({
       return setError("Эта закупка уже добавлена в календарь.");
     if (!item.submissionDeadline) return setError("Укажите срок подачи.");
     const preparationStart =
-      item.preparationStart || new Date().toISOString().slice(0, 10);
+      item.preparationStart || calendarDate(new Date(),item.timeZone);
     const ready = {
       ...item,
       preparationStart,
@@ -893,6 +894,11 @@ export function ScheduleEditor({
                     ))}
                   </select>
                 </label>
+                <label className="checkbox-row">
+                  <input type="checkbox" checked={!!assignment.allowWeekends}
+                    onChange={e=>update("assignments",item.assignments.map(a=>a.id===assignment.id ? {...a, allowWeekends:e.target.checked} : a))}/>
+                  Разрешить работу в выходные
+                </label>
                 <label>
                   Часы
                   <GroupedNumberInput
@@ -1097,7 +1103,7 @@ export function ScheduleEditor({
       <footer>
         <span className="drawer-completeness">
           Распределено{" "}
-          {item.assignments.reduce((sum, entry) => sum + entry.plannedHours, 0)}{" "}
+          {allocatedHours(item)}{" "}
           из {item.estimatedHours} ч.
         </span>
         <button className="secondary" type="button" onClick={requestClose}>

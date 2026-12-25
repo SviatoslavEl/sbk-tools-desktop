@@ -90,9 +90,10 @@ describe("MeshCentral origin", () => {
 });
 
 describe("MeshCentral portal controls", () => {
-  it("offers SBK Remote first while retaining both operators and discussion", () => {
+  it("shows RustDesk and discussion in settings without MeshCentral or SBK Remote", () => {
     const html = renderToStaticMarkup(createElement(DeviceHub));
-    expect(html).toMatch(/aria-pressed="true"[^>]*>.*СБК Remote.*aria-pressed="false"[^>]*>.*MeshCentral.*aria-pressed="false"[^>]*>.*RustDesk.*Совместная работа/);
+    expect(html).toMatch(/aria-pressed="true"[^>]*>.*RustDesk.*Совместная работа/);
+    expect(html).not.toMatch(/MeshCentral|СБК\s*Remote|SBK\s*Remote/i);
     expect(renderToStaticMarkup(createElement(MeshCentral))).toContain("настольном приложении");
     expect(nativeInvoke).not.toHaveBeenCalled();
   });

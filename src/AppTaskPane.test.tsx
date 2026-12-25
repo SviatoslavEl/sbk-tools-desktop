@@ -98,6 +98,36 @@ beforeEach(() => {
 });
 afterEach(() => { for (const slot of runtime.slots) slot.cleanup?.(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
+describe("Workspace navigation", () => {
+  it("keeps the bid workflow, directories and contract controls together in the sidebar and chat", async () => {
+    render(); await flush();
+    const sidebar = () => nodes().find((node) => node.type === "aside")!;
+    const items = (group: ReactNode) => nodes(group).filter((node) => node.type === "button");
+    const groups = nodes(sidebar()).filter((node) => node.props.role === "group");
+    expect(groups.map((group) => [group.props["aria-label"], items(group).map((button) => text(button))])).toEqual([
+      ["Обзор", ["Главная", "ИИ-помощник"]],
+      ["Подготовка заявки", ["Закупки", "Калькулятор", "Коммерческие предложения", "Сканер документов"]],
+      ["Справочники", ["Контрагенты", "Кадры"]],
+      ["Исполнение", ["Реестр договоров", "Контроль оплат"]],
+    ]);
+    const service = nodes(sidebar()).find((node) => node.props.className === "settings-nav")!;
+    expect(items(service).map((button) => text(button))).toEqual(["Центр состояния", "Архив", "Настройки", "О программе"]);
+    const tools = [...groups, service].flatMap(items);
+    for (const button of tools) {
+      expect(button.props.title).toBe(text(button));
+      expect(button.props["aria-label"]).toBe(text(button));
+    }
+    const names = tools.map((button) => text(button));
+    expect(new Set(names).size).toBe(14);
+    expect(workbench().props.chat?.tools.map(({ label }) => label)).toEqual(names.filter((label) => label !== "ИИ-помощник"));
+    items(sidebar()).find((button) => button.props["aria-label"] === "Свернуть навигацию")!.props.onClick!();
+    await flush();
+    await navigate("Реестр договоров");
+    expect(items(sidebar()).filter((button) => button.props["aria-current"] === "page").map((button) => button.props.title)).toEqual(["Реестр договоров"]);
+    expect(localStorage.getItem("sbk-tools:sidebar-collapsed")).toBe("true");
+  });
+});
+
 describe("App settings navigation", () => {
   it.each(["devices", "settings:devices"])("restores %s inside settings with its own help and no separate sidebar button", async (saved) => {
     localStorage.setItem("sbk-tools:last-tool", saved);
@@ -110,6 +140,9 @@ describe("App settings navigation", () => {
     expect(nodes(sidebar).find((node) => node.props["aria-current"] === "page")?.props["aria-label"]).toBe("Настройки");
     const help = await openHelp("Настройки");
     expect(text(help.props.children)).toContain("RustDesk");
+    expect(text(help.props.children)).toContain("EnotDesk");
+    expect(text(help.props.children)).toContain("Совместная работа");
+    expect(text(help.props.children)).not.toMatch(/MeshCentral|(?:СБК|SBK)\s*Remote/i);
     help.props.onClose(); await flush();
     settings().props.onSectionChange!("backups"); await flush();
     expect(localStorage.getItem("sbk-tools:last-tool")).toBe("settings");
@@ -145,11 +178,11 @@ describe("App task document routing", () => {
   });
 
   it("opens an origin-bound proposal inside AI, with one stable receiver and no invented acceptance", async () => {
-    expect(pageTitles()).toEqual(["Рабочее окно ИИ"]);
+    expect(pageTitles()).toEqual(["ИИ-помощник"]);
     const initialWorkbench = workbench(); const request = handoff(); initialWorkbench.props.onTransfer(request); await flush();
     expect(pageTitles()).toEqual(["Коммерческое предложение"]); expect(pageSubtitle()).toEqual(["Документ текущей задачи"]);
     expect(nodes().find((node) => node.type === "main")?.props.className).toBe("workspace is-task-document");
-    expect(nodes().some((node) => node.type === "button" && text(node.props.children) === "Рабочее окно ИИ")).toBe(true);
+    expect(nodes().some((node) => node.type === "button" && text(node.props.children) === "ИИ-помощник")).toBe(true);
     expect(nodes().filter((node) => node.type === Proposals)).toHaveLength(1);
     expect(proposal().props.handoff?.taskOrigin).toEqual(request.taskOrigin);
     expect(proposal().props.presentation).toBe("ai-task"); expect(proposal().props.active).toBe(true);
@@ -163,7 +196,7 @@ describe("App task document routing", () => {
     expect(text(tree)).not.toContain("Открываем выбранный результат задачи");
     expect(workbench().props.taskDocumentSessions).toHaveLength(1);
     proposal().props.onReturnToTask!(); await flush();
-    expect(pageTitles()).toEqual(["Рабочее окно ИИ"]); expect(pageSubtitle()).toEqual(["Документы, анализ и подготовка карточек для всех разделов"]);
+    expect(pageTitles()).toEqual(["ИИ-помощник"]); expect(pageSubtitle()).toEqual(["Документы, анализ и подготовка карточек для всех разделов"]);
     expect(nodes().find((node) => node.type === "main")?.props.className).toBe("workspace");
     expect(workbench().props.active).toBe(true); expect(proposal().props.active).toBe(false);
     expect(wrapper(Proposals).key).toBe(receiverKey); expect(nodes().filter((node) => node.type === Proposals)).toHaveLength(1);
@@ -174,7 +207,7 @@ describe("App task document routing", () => {
     const request = handoff(); workbench().props.onTransfer(request); await flush();
     proposal().props.onTaskSessionChange!(accepted(request)); await flush(); const receiverKey = wrapper(Proposals).key;
     await navigate("Кадры"); expect(proposal().props.active).toBe(false); expect(pageTitles()).toEqual(["Кадры"]);
-    await navigate("Рабочее окно ИИ"); expect(proposal().props.presentation).toBe("ai-task"); expect(proposal().props.active).toBe(true);
+    await navigate("ИИ-помощник"); expect(proposal().props.presentation).toBe("ai-task"); expect(proposal().props.active).toBe(true);
     expect(pageTitles()).toEqual(["Коммерческое предложение"]); expect(pageSubtitle()).toEqual(["Документ текущей задачи"]);
     expect(wrapper(Proposals).key).toBe(receiverKey); expect(workbench().props.taskDocumentSessions).toHaveLength(1);
     proposal().props.onReturnToTask!(); await flush(); workbench().props.onTransfer(request); await flush();
@@ -183,8 +216,8 @@ describe("App task document routing", () => {
   });
 
   it("uses the visible document context for help and restores workbench help after returning", async () => {
-    const initial = await openHelp("Рабочее окно ИИ");
-    expect(initial.props.title).toBe("Справка: Рабочее окно ИИ"); expect(text(initial.props.children)).toContain("Добавьте материал и задачу");
+    const initial = await openHelp("ИИ-помощник");
+    expect(initial.props.title).toBe("Справка: ИИ-помощник"); expect(text(initial.props.children)).toContain("Добавьте материал и задачу");
     initial.props.onClose(); await flush();
     const request = handoff(); workbench().props.onTransfer(request); await flush();
     const documentHelp = await openHelp("Коммерческое предложение");
@@ -194,8 +227,8 @@ describe("App task document routing", () => {
     expect(workbench().props.taskDocumentSessions).toEqual([]); expect(nodes().filter((node) => node.type === Proposals)).toHaveLength(1);
     documentHelp.props.onClose(); await flush(); proposal().props.onTaskSessionChange!(accepted(request)); await flush();
     proposal().props.onReturnToTask!(); await flush();
-    const returned = await openHelp("Рабочее окно ИИ");
-    expect(returned.props.title).toBe("Справка: Рабочее окно ИИ"); expect(text(returned.props.children)).toContain("Добавьте материал и задачу");
+    const returned = await openHelp("ИИ-помощник");
+    expect(returned.props.title).toBe("Справка: ИИ-помощник"); expect(text(returned.props.children)).toContain("Добавьте материал и задачу");
     expect(text(returned.props.children)).not.toContain("Создавайте предложение по шагам");
   });
 
@@ -250,7 +283,7 @@ describe("App task document routing", () => {
   it("keeps legacy calculator and origin-less proposal routes in the ordinary registry", async () => {
     const request = handoff(); delete request.taskOrigin; workbench().props.onTransfer(request); await flush();
     expect(proposal().props.presentation).toBe("registry"); expect(proposal().props.active).toBe(true);
-    await navigate("Тендерный калькулятор"); child<Parameters<typeof Calculator>[0]>(Calculator).props.onCreateProposal!(defaultProposal()); await flush();
+    await navigate("Калькулятор"); child<Parameters<typeof Calculator>[0]>(Calculator).props.onCreateProposal!(defaultProposal()); await flush();
     expect(proposal().props.presentation).toBe("registry"); expect(proposal().props.handoff?.taskOrigin).toBeUndefined();
   });
 
@@ -259,7 +292,7 @@ describe("App task document routing", () => {
     expect(() => workbench().props.onTransfer(wrong)).toThrow(/Происхождение/);
     const request = handoff(); workbench().props.onTransfer(request); await flush(); const late = proposal().props.onTaskSessionChange!;
     await navigate("Настройки"); child<Parameters<typeof Settings>[0]>(Settings).props.onWorkspaceChange(workspace("/other/ProductData")); await flush();
-    late(accepted(request)); await flush(); await navigate("Рабочее окно ИИ");
+    late(accepted(request)); await flush(); await navigate("ИИ-помощник");
     expect(workbench().props.taskDocumentSessions).toEqual([]); expect(proposal().props.active).toBe(false); expect(proposal().props.handoff).toBeUndefined();
   });
 });

@@ -50,7 +50,7 @@
 }
 .sr-card.sj-request { border-left: 4px solid var(--primary); gap: 7px; }
 .sr-card.sj-request strong { font-size: 15px; }
-.sr-bar button + .sr-stop { margin-left: 0; }
+.sj-heading { justify-content: space-between; }
 .sr-bar .sr-peer { flex: 1 1 150px; }
 @container (max-width: 520px) {
   .sr-bar { gap: 6px; padding: 10px; }

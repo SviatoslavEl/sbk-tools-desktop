@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildChatTurns, chatMessageWithFiles, parseChatAnswer, filterChats, deleteChat, readLegacyChatThreads, requestedChatDraft, type ChatExchange } from "./chatModel";
 
-const tools = [{ id: "scanner", label: "Сканирование документов" }];
+const tools = [{ id: "scanner", label: "Сканер документов" }];
 const exchange = (id: string, question: string): ChatExchange => ({
   id, question, answer: "Ответ", truncated: false, actions: [], files: [],
 });

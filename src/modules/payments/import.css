@@ -1,0 +1,113 @@
+.pay-import {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
+  overflow: auto;
+}
+.pay-import summary {
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 600;
+}
+.pay-import-tools,
+.pay-import-mapping {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px 14px;
+  padding: 4px 0;
+}
+.pay-import-tools > * {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  align-self: center;
+}
+.pay-import-tools > label {
+  max-width: min(100%, 360px);
+  align-self: end;
+}
+.pay-import-tools small {
+  flex: 1 1 270px;
+  font-size: 13px;
+}
+.pay-import-mapping {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+}
+.pay-import :is(select, input) {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.pay-import .pay-import-check {
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: center;
+  align-self: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.pay-import .pay-import-check input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+}
+.pay-import-table {
+  overflow: auto;
+  max-height: 46vh;
+  min-height: 80px;
+}
+.pay-import-table table {
+  width: 100%;
+  min-width: 640px;
+  table-layout: fixed;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.pay-import-table :is(td, th) {
+  vertical-align: top;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 9px;
+  line-height: 1.45;
+}
+.pay-import-table th {
+  position: sticky;
+  top: 0;
+  background: #edf2f8;
+  color: #173357;
+  z-index: 1;
+}
+.pay-import-table th:first-child {
+  width: 85px;
+}
+.pay-import-table th:nth-child(2) {
+  width: 24%;
+}
+.pay-import-table :is(.review, .match) {
+  display: block;
+}
+.pay-import-table .match {
+  color: #08785d;
+}
+.pay-import-table .review {
+  color: #9b4e03;
+}
+.pay-import-note {
+  margin-top: 5px;
+  font-size: 12px;
+  opacity: 0.78;
+}
+.pay-import-result {
+  padding: 8px 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow: auto;
+  max-height: 18vh;
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+}

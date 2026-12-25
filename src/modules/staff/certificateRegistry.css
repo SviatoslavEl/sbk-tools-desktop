@@ -1,0 +1,37 @@
+.staff-controls { display:flex; flex-wrap:wrap; align-items:end; gap:6px; min-width:0 }
+.staff-controls label { display:grid; gap:4px; min-width:0; font-size:12px }
+.staff-controls input,.staff-controls select { max-width:100%; min-width:0; border:1px solid var(--line); padding:7px; border-radius:7px; background:var(--surface); color:var(--text); }
+.staff-controls label.checkbox-row { display:flex; align-items:center; gap:6px }
+.staff-controls label:not(.checkbox-row) { flex:1 1 140px }
+.staff-controls small { flex:2 1 280px; color:var(--text-muted); line-height:1.45 }
+.staff-certs { padding:12px; min-height:180px; overflow:auto; flex:1 1 auto !important; display:flex; flex-direction:column; gap:9px }
+.staff-certs .table-scroll { min-height:120px; flex:1 1 auto; }
+.staff-certs table, .staff-picker table { width:100%; table-layout:fixed; min-width:890px }
+.staff-picker th:first-child { width:38px }
+.staff-certs :is(th,td),.staff-picker :is(th,td) { white-space:normal; overflow-wrap:anywhere; vertical-align:top; }
+.staff-certs td button { white-space:normal; overflow-wrap:anywhere; max-width:100% }
+.staff-certs small,.staff-picker td small,.staff-team small { display:block; line-height:1.4; margin-top:3px; color:var(--text-muted) }
+.staff-expanded.detail-drawer.wide-drawer { width:100%; max-width:none; }
+.dialog:has(.staff-picker) { height:calc(100dvh - 52px); display:flex; flex-direction:column; overflow:hidden }
+.staff-picker { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; gap:6px; padding:10px 18px; overflow:auto }
+.staff-picker .selection-filters { gap:8px; margin:0 }
+.staff-picker .staff-picker-head .wide {grid-column:auto}
+.staff-picker .staff-picker-head .selection-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+.staff-picker-head {display:grid;gap:6px}
+.staff-picker-options {max-height:30vh; min-height:36px; overflow:auto}
+.staff-picker .import-summary {margin:0; padding:5px 8px}
+.staff-picker-results { flex:1 1 auto; min-height:100px; overflow:auto }
+.staff-picker-results .table-scroll {max-height:100%;overflow:auto}
+.staff-picker th,.staff-certs th {position:sticky;top:0;background:var(--surface-muted);z-index:1}
+.staff-picker .staff-gap,.staff-gap { color:var(--danger); }
+.staff-omissions,.staff-team {font-size:13px; padding:6px; line-height:1.5}
+.staff-team .staff-controls {padding:8px 0}
+.staff-team summary {cursor:pointer;font-weight:600}
+.staff-omissions small {margin-left:8px; color:var(--text-muted)}
+@media(max-height:700px) {
+  .dialog:has(.staff-picker) :is(.dialog-actions,.dialog-header){padding:6px 12px;min-height:44px}
+  .dialog:has(.staff-picker) .dialog-header p {display:none}
+}
+.staff-filter-chips { display:flex; flex-wrap:wrap; gap:4px; padding-block:4px }
+.staff-filter-chips button { max-width:100%; overflow-wrap:anywhere; white-space: normal; height:auto }
+.staff-picker-results summary { font-size:12px; cursor:pointer }

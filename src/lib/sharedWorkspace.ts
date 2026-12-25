@@ -3,7 +3,9 @@ import { readDraft, saveDraft } from "./storage";
 export interface AccessTimers { refreshSeconds: number; backupHours: number; retentionCount: number; retentionDays: number }
 
 export interface SharedBackupPolicy {
-  version: 1;
+  version: 1 | 2;
+  /** Version 2 makes earlier clients reject protected schedules instead of saving plaintext. */
+  protection?: "session-password";
   backupHours: number;
   retentionCount: number;
   retentionDays: number;
@@ -64,7 +66,9 @@ export function saveAccessTimers(value: AccessTimers, workspaceRoot = "default")
 function validSharedBackupPolicy(value: unknown): SharedBackupPolicy {
   if (!value || typeof value !== "object") throw new Error("Общая политика резервирования повреждена");
   const policy = value as SharedBackupPolicy;
-  if (policy.version !== 1 || !allowedBackup.has(policy.backupHours)
+  const legacy = policy.version === 1 && policy.protection === undefined;
+  const protectedCopies = policy.version === 2 && policy.protection === "session-password";
+  if ((!legacy && !protectedCopies) || !allowedBackup.has(policy.backupHours)
     || !Number.isInteger(policy.retentionCount) || policy.retentionCount < 1 || policy.retentionCount > 100
     || !Number.isInteger(policy.retentionDays) || policy.retentionDays < 1 || policy.retentionDays > 3650
     || !Number.isFinite(policy.lastAttemptAt) || policy.lastAttemptAt < 0
@@ -72,7 +76,7 @@ function validSharedBackupPolicy(value: unknown): SharedBackupPolicy {
     || typeof policy.lastError !== "string" || typeof policy.lastBackupPath !== "string") {
     throw new Error("Общая политика резервирования имеет неподдерживаемую версию или некорректные поля. Настройки не заменены.");
   }
-  return { version: 1, backupHours: policy.backupHours, retentionCount: policy.retentionCount, retentionDays: policy.retentionDays, lastAttemptAt: policy.lastAttemptAt, lastSuccessAt: policy.lastSuccessAt, lastError: policy.lastError.slice(0, 2000), lastBackupPath: policy.lastBackupPath };
+  return { version: policy.version, ...(protectedCopies ? { protection: "session-password" as const } : {}), backupHours: policy.backupHours, retentionCount: policy.retentionCount, retentionDays: policy.retentionDays, lastAttemptAt: policy.lastAttemptAt, lastSuccessAt: policy.lastSuccessAt, lastError: policy.lastError.slice(0, 2000), lastBackupPath: policy.lastBackupPath };
 }
 
 function localBackupTimestamp(key: string, root: string): number {
@@ -100,7 +104,8 @@ export async function saveSharedBackupPolicy(workspaceRoot: string, patch: Parti
   // settings/save-status operations inside this window to avoid stale merges.
   const work = policyWrites.catch(() => undefined).then(async () => {
     const current = await readSharedBackupPolicy(workspaceRoot);
-    const policy = validSharedBackupPolicy({ ...current.policy, ...patch, version: 1 });
+    const updated = { ...current.policy, ...patch };
+    const policy = validSharedBackupPolicy({ ...updated, version: updated.protection === "session-password" ? 2 : 1 });
     await saveDraft("settings", policy, sharedBackupPolicyKey); // Native editor guard remains authoritative.
     window.dispatchEvent(new CustomEvent(sharedBackupPolicyEvent, { detail: { workspaceRoot, policy } }));
     return { source: "shared" as const, policy };

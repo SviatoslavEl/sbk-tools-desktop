@@ -47,7 +47,7 @@ export function ProposalPartyFields({ label, value, onChange, disabled = false, 
     <input id={`proposal-${fieldPrefix}.${field}`} type="text" aria-label={`${label}: ${title}`} value={value[field]} onChange={(event) => update(field, event.target.value)} inputMode={['inn', 'kpp', 'ogrn'].includes(field) ? 'numeric' : undefined} />
   </label>;
   const details = <div className="proposal-fields-grid">
-    {(documentForm ? partyFields.slice(1) : partyFields).map(companyField)}
+    {partyFields.slice(1).map(companyField)}
     <label className="proposal-wide">Адрес<textarea id={`proposal-${fieldPrefix}.address`} aria-label={`${label}: Адрес`} rows={2} value={value.address} onChange={(event) => update('address', event.target.value)} /></label>
     <label className="proposal-wide">Контакты компании<textarea id={`proposal-${fieldPrefix}.contact`} aria-label={`${label}: Контакты компании`} rows={2} value={value.contact} onChange={(event) => update('contact', event.target.value)} /></label>
     <label className="proposal-wide">Платёжные реквизиты<textarea id={`proposal-${fieldPrefix}.paymentDetails`} aria-label={`${label}: Платёжные реквизиты`} rows={3} value={value.paymentDetails} onChange={(event) => update('paymentDetails', event.target.value)} /></label>
@@ -63,10 +63,12 @@ export function ProposalPartyFields({ label, value, onChange, disabled = false, 
         </optgroup>)}
       </select>
     </label>
-    {documentForm ? <>{!nameOnCover && companyField(partyFields[0])}<details className="proposal-document-party-details"><summary>Реквизиты и контакты</summary>{details}</details></> : <>
-      <p className="proposal-field-help">Выбор копирует реквизиты в это КП. Изменения здесь не меняют справочник; последующие изменения справочника не заменяют сохранённый снимок автоматически.</p>
+    {!nameOnCover && companyField(partyFields[0])}
+    <details className="proposal-document-party-details">
+      <summary>Реквизиты и контакты{value.inn && <span>ИНН {value.inn}</span>}</summary>
+      {!documentForm && <p className="proposal-field-help">Правки сохранятся только в КП. Данные из справочника копируются при выборе компании.</p>}
       {details}
-    </>}
+    </details>
   </fieldset>;
 }
 
@@ -119,9 +121,9 @@ else if (rate !== undefined) update(index, { tax: { kind: 'vat', rate } });
       <button type="button" className="secondary small" aria-label={`Копировать: ${prefix}`} disabled={disabled || lines.length >= MAX_PROPOSAL_LINES} onClick={() => copy(index)}>Копия</button>
       <button type="button" className="danger-button small" aria-label={`Удалить: ${prefix}`} onClick={() => { if (!disabled) onChange(lines.filter((_, position) => position !== index)); }}>Удалить</button>
     </div>;
+    let amount = '—';
+    try { amount = formatMoneyMinor(priceProposalLine(line).grossMinor); } catch { /* Partial input. */ }
     if (documentForm) {
-      let amount = '—';
-      try { amount = formatMoneyMinor(priceProposalLine(line).grossMinor); } catch { /* Partial input. */ }
       return <tr key={line.id} aria-label={prefix}>
         <td>{index + 1}</td>
         <td>{controls.title}{controls.description}{!disabled && actions}</td>
@@ -131,15 +133,20 @@ else if (rate !== undefined) update(index, { tax: { kind: 'vat', rate } });
       </tr>;
     }
     return <section className="proposal-line-card" key={line.id} aria-label={prefix}>
-      <header className="proposal-line-header"><strong>{prefix}</strong>{actions}</header>
+      <header className="proposal-line-header"><strong>{prefix}</strong><span className="proposal-line-sum">{amount}</span>{actions}</header>
       <div className="proposal-fields-grid proposal-line-grid">
-        {controls.title}{controls.description}{controls.unit}{controls.quantity}{controls.price}{controls.discount}{controls.tax}{controls.basis}
+        {controls.title}
+        {scopeInDocument ? controls.description : <details className="proposal-line-description proposal-wide">
+          <summary>Описание{line.description.trim() && <span>{line.description}</span>}</summary>
+          {controls.description}
+        </details>}
+        {controls.unit}{controls.quantity}{controls.price}{controls.discount}{controls.tax}{controls.basis}
       </div>
     </section>;
   });
   return <fieldset className={documentForm ? 'proposal-document-block proposal-document-prices' : 'proposal-lines-editor'} disabled={disabled}>
     <legend>Позиции предложения</legend>
-    {!documentForm && <p className="proposal-field-help">Введите цену за единицу и выберите, включает ли она НДС. «Без НДС» и «НДС 0%» — разные варианты. Допускается десятичная запятая или точка.</p>}
+    {!documentForm && <p className="proposal-field-help">Укажите, входит ли НДС в цену. «Без НДС» и «НДС 0%» — разные варианты.</p>}
     {!lines.length && <p className="proposal-empty-lines">Позиции пока не добавлены.</p>}
     {documentForm ? <div className="proposal-document-table-scroll">
       <table className="proposal-document-table">
@@ -147,7 +154,7 @@ else if (rate !== undefined) update(index, { tax: { kind: 'vat', rate } });
         <tbody>{renderedLines}</tbody>
       </table>
     </div> : <div className="proposal-line-list">{renderedLines}</div>}
-    {!documentForm || !disabled ? <button type="button" className="secondary proposal-add-line" disabled={disabled || lines.length >= MAX_PROPOSAL_LINES} onClick={() => { if (!disabled && lines.length < MAX_PROPOSAL_LINES) onChange([...lines, createProposalLine()]); }}>Добавить позицию</button> : null}
+    {!documentForm || !disabled ? <button type="button" id="proposal-lines" className="secondary proposal-add-line" disabled={disabled || lines.length >= MAX_PROPOSAL_LINES} onClick={() => { if (!disabled && lines.length < MAX_PROPOSAL_LINES) onChange([...lines, createProposalLine()]); }}>Добавить позицию</button> : null}
     {lines.length >= MAX_PROPOSAL_LINES && <p className="proposal-field-help">В одном КП допускается не более {MAX_PROPOSAL_LINES} позиций.</p>}
   </fieldset>;
 }

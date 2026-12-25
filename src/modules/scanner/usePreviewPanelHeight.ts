@@ -4,8 +4,7 @@ export function availablePreviewPanelHeight({ viewportHeight, contentTop, conten
   viewportHeight: number; contentTop: number; contentBottom: number; panelTop: number;
   paddingTop: number; paddingBottom: number; stacked: boolean;
 }): number {
-  // On narrow windows the settings column comes before the preview. Reserve a
-  // full workspace-height panel there, rather than measuring it below the fold.
+  // In a stacked layout reserve the workspace height independently of scroll position.
   const top = stacked ? contentTop + paddingTop : Math.max(contentTop + paddingTop, panelTop);
   return Math.max(240, Math.floor(Math.min(viewportHeight, contentBottom) - top - paddingBottom));
 }

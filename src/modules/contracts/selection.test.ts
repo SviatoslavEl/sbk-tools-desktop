@@ -5,7 +5,7 @@ import { contractReportRow, normalizeContractData } from "./Contracts";
 
 describe("подбор опыта по договорам", () => {
   it("ставит выше релевантный выполненный и раскрываемый договор", () => {
-    const contract = { ...emptyContract(), performingLegalEntity: "ООО СБК", subject: "Аудит информационной безопасности", workScope: "Проверка по ГОСТ", amount: 2_000_000, stage: "Выполнен" as const, disclosureAllowed: true, reviewAvailable: true };
+    const contract = { ...emptyContract(), performingLegalEntity: "ООО СБК", subject: "Аудит информационной безопасности", workScope: "Проверка по ГОСТ", amount: 2_000_000, stage: "Выполнен" as const, disclosureAllowed: true, discloseCustomer: true, discloseNumber: true, discloseAmount: true, discloseSubject: true, reviewAvailable: true };
     const match = matchContract(contract, { procurementTitle: "Аудит информационной безопасности", legalEntity: "ООО СБК", keywords: "ГОСТ", minAmount: 1_000_000, completedOnly: true, disclosureOnly: true });
     expect(match.score).toBeGreaterThanOrEqual(80);
     expect(match.reasons.join(" ")).toContain("информационной");
@@ -32,7 +32,7 @@ describe("подбор опыта по договорам", () => {
   });
 
   it("фильтрует по отрасли, услуге, роли, нашей доле, периоду и отзыву", () => {
-    const contract = { ...emptyContract(), subject: "Аудит", industry: "Энергетика", serviceType: "Консалтинг", contractRole: "Генподрядчик", amount: 9_000_000, ourShareAmount: 3_000_000, endDate: "2026-06-30", stage: "Выполнен" as const, disclosureAllowed: true, reviewAvailable: true };
+    const contract = { ...emptyContract(), subject: "Аудит", industry: "Энергетика", serviceType: "Консалтинг", contractRole: "Генподрядчик", amount: 9_000_000, ourShareAmount: 3_000_000, endDate: "2026-06-30", stage: "Выполнен" as const, disclosureAllowed: true, discloseCustomer: true, discloseNumber: true, discloseAmount: true, discloseSubject: true, reviewAvailable: true };
     const criteria = { procurementTitle: "Аудит", legalEntity: "", keywords: "", minAmount: 2_000_000, maxAmount: 4_000_000, amountBasis: "ourShare" as const, industry: "Энергетика", serviceType: "Консалтинг", contractRole: "Генподрядчик", stage: "Выполнен" as const, endDateFrom: "2026-01-01", endDateTo: "2026-12-31", reviewOnly: true, completedOnly: false, disclosureOnly: true };
     expect(matchContract(contract, criteria).score).toBeGreaterThan(0);
     expect(matchContract({ ...contract, industry: "Нефтегаз" }, criteria).score).toBe(0);

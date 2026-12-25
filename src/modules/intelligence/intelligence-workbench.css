@@ -5,13 +5,73 @@
 .iw-current-connection { display: flex; min-width: 0; gap: 4px 12px; flex-wrap: wrap; align-items: baseline; }
 .iw-current-connection strong { overflow-wrap: anywhere; }
 .iw-chat-mode .iw-current-connection strong { min-width: 0; max-width: min(46ch, 100%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.iw-connection .iw-connection-message { margin: 8px 0 0; font-size: 13px; }
-.iw-model-connected { color: var(--success, #166534); font-size: 12px; font-weight: 700; }
-.iw-model-setup { margin: 8px 0 0; }
+.intelligence-workbench .surface.iw-connection {
+  padding: 0;
+  border: none;
+  border-radius: 14px;
+  box-shadow: 0 7px 21px -12px #20347156;
+}
+.iw-connection-banner {
+  padding: 11px 16px;
+  border-radius: inherit;
+  color: white;
+  background:
+    radial-gradient(ellipse 42% 200% at 86% 100%, #7169ec63, transparent 80%),
+    linear-gradient(117deg, #1a284a, #283a70 67%, #3b4091);
+}
+.iw-connection-banner:has(+ .iw-connection-editor) { border-radius: 14px 14px 0 0; }
+.iw-connection-banner .iw-current-connection { align-items: center; }
+.iw-connection-banner .iw-current-connection strong { color: white; font-size: 14px; letter-spacing: -.015em; }
+.iw-connection-banner :is(.help-text, .iw-progress, .iw-connection-message) { color: #dce5ff; font-size: 12px; }
+.iw-connection-banner .iw-current-connection .help-text { margin: 0; }
+.iw-connection-banner :is(.iw-model-setup, .iw-connection-message) { margin: 4px 0 0; line-height: 1.45; color: #dce5ff; }
+.iw-connection-banner .secondary:not([hidden]) {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  justify-content: center;
+  color: white;
+  background: #ffffff19;
+  border-color: #ffffff51;
+}
+.iw-connection-banner .secondary:enabled:hover { background: #ffffff32; color: white; }
+.iw-connection-banner button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.iw-connection-banner .iw-connection-actions { min-width: 0; }
+.iw-connection-banner button { white-space: normal; }
+.iw-connection-banner svg { flex: none; }
+.iw-model-connected {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #a4ffdf;
+  border-radius: 7px;
+  background: #2cfac51c;
+}
+.iw-model-connected::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #56e6af; }
 .iw-task-tools { display: grid; min-width: 0; gap: 16px; }
 .iw-task-tools[hidden], .iw-connection-actions > button[hidden] { display: none; }
 .iw-connection-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.iw-connection-editor { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+.iw-connection-editor {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 14px 14px;
+}
+.iw-connection-editor .iw-profile-row { align-items: end; }
+.iw-connection-editor .iw-profile-row[role="group"] { gap: 8px; }
+.iw-connection-editor .iw-profile-row[role="group"] button {
+  min-height: 30px;
+  padding: 6px 11px;
+  color: #473bc4;
+  border-color: #d8dafe;
+  background: #f3f4ff;
+}
+.iw-connection-editor .iw-profile-row[role="group"] button:enabled:hover { background: #e6e9ff; }
+.iw-connection-editor .iw-form-grid { gap: 11px 16px; }
+.iw-connection-editor label :is(input, select) { margin: 0; }
 .iw-profile-row { margin-bottom: 14px; flex-wrap: wrap; }
 .iw-profile-row > label { flex: 1 1 220px; }
 .iw-form-grid, .iw-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
@@ -20,7 +80,6 @@
 .intelligence-workbench input:not([type="checkbox"]), .intelligence-workbench textarea, .intelligence-workbench select { display: block; width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); font-weight: 400; }
 .intelligence-workbench textarea { resize: vertical; line-height: 1.55; }
 .intelligence-workbench .surface { padding: 20px; min-width: 0; }
-.intelligence-workbench .iw-connection { padding: 12px 16px; }
 .iw-actions { flex-wrap: wrap; margin-top: 12px; }
 .iw-actions > label { flex: 0 1 220px; }
 .iw-connection-message, .iw-source-warning { overflow-wrap: anywhere; color: var(--text-secondary); }

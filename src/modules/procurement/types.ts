@@ -9,7 +9,7 @@ export const decisionStatuses = ["Участвовать", "Участвоват
 export interface SnapshotLink { id: string; sourceModule: "calculator" | "contract-experience" | "staff"; sourceId: string; title: string; capturedAt: string; snapshot: Record<string, unknown>; }
 export interface EvidenceReference { id: string; kind: typeof evidenceKinds[number]; documentId?: string; versionId?: string; sourceSha256?: string; locator?: string; excerpt?: string; sourceEntityId?: string; sourceSnapshot?: Record<string, unknown>; capturedAt: string; capturedBy: string; stale: boolean; }
 export interface RequirementHistoryEntry { id: string; changedAt: string; changedBy: string; fromStatus: typeof complianceStatuses[number]; toStatus: typeof complianceStatuses[number]; comment: string; }
-export interface ProcurementRequirement { id: string; category: string; text: string; mandatory: boolean; evidenceKind: typeof evidenceKinds[number]; evidence: string; status: typeof complianceStatuses[number]; statusBasis: string; source: string; responsible: string; internalDeadline: string; expiresDate: string; question: string; comments: string; evidenceLinks: EvidenceReference[]; history: RequirementHistoryEntry[]; }
+export interface ProcurementRequirement { rule?: import("./assessment").Rule; id: string; category: string; text: string; mandatory: boolean; evidenceKind: typeof evidenceKinds[number]; evidence: string; status: typeof complianceStatuses[number]; statusBasis: string; source: string; responsible: string; internalDeadline: string; expiresDate: string; question: string; comments: string; evidenceLinks: EvidenceReference[]; history: RequirementHistoryEntry[]; }
 
 export interface DocumentTextFragment { id: string; locator: string; text: string; page?: number; section?: string; sheet?: string; cellRange?: string; pdfGrid?: boolean; }
 export interface ProcurementDocumentVersion { documentId: string; versionId: string; fileName: string; mimeType: string; sizeBytes: number; sha256: string; source: string; relativePath?: string; addedAt: string; extractionEngineVersion: string; processingStatus: "Ожидает обработки" | "Обработан" | "С предупреждениями" | "Ошибка"; warnings: string[]; extractedText: string; fragments: DocumentTextFragment[]; supersedesVersionId?: string; }
@@ -29,20 +29,36 @@ export interface SentProcurementPackage {
 export interface GoNoGoCriterion { id: string; code: string; title: string; weight: number; status: typeof goNoGoStatuses[number]; comment: string; source: string; blocking: boolean; }
 export interface GoNoGoDecision { calculated: typeof decisionStatuses[number]; confirmed: typeof decisionStatuses[number]; author: string; decidedAt: string; comment: string; inputRevision: number; requiresReview: boolean; }
 export interface ProcurementPartner { id: string; name: string; role: string; workShare: number; responsibility: string; }
-export interface ChecklistItem { id: string; text: string; done: boolean; responsible: string; dueDate: string; mandatory: boolean; fileVersionId: string; validation: string; approvedBy: string; }
+export interface ChecklistItem { includeInPackage?: boolean; requirementId?: string; documentKind?: string; signing?: string; approvedHash?: string; reviewedRevision?: number; linkedSnapshotId?: string; id: string; text: string; done: boolean; responsible: string; dueDate: string; mandatory: boolean; fileVersionId: string; validation: string; approvedBy: string; }
 export interface PriceRound { id: string; createdAt: string; ourPrice: number; competitorPrice: number; note: string; attachmentRequiresUpdate: boolean; }
 export interface CustomerQuestion { id: string; category: string; text: string; basis: string; status: "Черновик" | "Согласован" | "Отправлен" | "Получен ответ"; publicText: string; }
 export interface ContractRisk { id: string; category: string; severity: "Низкий" | "Средний" | "Высокий" | "Критический"; ruleId: string; match: string; explanation: string; action: string; publicComment: string; accepted: boolean; }
 export interface ResourceAllocation { id: string; staffSnapshotId: string; title: string; role: string; startDate: string; endDate: string; loadPercent: number; availabilityConfirmed: boolean; }
 
 export type ParticipationModel = "Самостоятельно" | "Через партнёра" | "Субподряд" | "Консорциум" | "Агентская модель";
-export interface ParticipationScenario { id: string; name: string; model: ParticipationModel; customerPriceGross: number; vatRate: number; directCosts: number; overheadCosts: number; financingCosts: number; partnerShare: number; minimumPrice: number; selected: boolean; }
+export interface ParticipationScenario { customerPriceNet?: number; zeroConfirmed?: boolean; hours?: number; rate?: number; travel?: number; securityCost?: number; agentFee?: number; targetMargin?: number; id: string; name: string; model: ParticipationModel; customerPriceGross: number; vatRate: number; directCosts: number; overheadCosts: number; financingCosts: number; partnerShare: number; minimumPrice: number; selected: boolean; }
 export interface CashFlowEvent { id: string; date: string; title: string; category: "Аванс" | "Платёж заказчика" | "Подрядчик" | "Налог" | "Гарантия" | "Факторинг" | "Прочее"; amount: number; confirmed: boolean; }
 export interface ProcedureResult { outcome: "Не завершена" | "Победа" | "Проигрыш" | "Отмена" | "Отказ от участия"; initialPrice: number; finalPrice: number; bestKnownPrice: number; reason: string; actualCosts: number; actualProfit: number; actualMargin: number; scopeChange: string; delaysAndIssues: string; forecastDifference: string; lessons: string; confirmed: boolean; }
 
 export interface ProcurementData {
+  previousSnapshots?:SnapshotLink[];
+  intakeIssues?: string[];
+  submissionTime?: string;
+  timeZone?: string;
+  procedureId?: string;
+  lot?: string;
+  sourceUrl?: string;
+  organizer?: string;
+  invitation?: import("./sources").Invitation;
+  correspondence?: import("./sources").Invitation[];
+  reviewStage?: import("./sources").Invitation["stage"];
+  responseDraft?: string;
+  decisionHistory?: GoNoGoDecision[];
+  applicantId?: string;
+  applicantName?: string;
   schemaVersion: 2; revision: number; name: string; customer: string; subject: string; nmc: number; platform: string; publishedDate: string; questionDeadline: string; submissionDeadline: string; executionStartDate: string; executionEndDate: string; responsible: string; status: typeof procurementStatuses[number];
   nmcNotRequired?: boolean;
+  nmcCurrency?: string;
   sentPackages?: SentProcurementPackage[];
   participationCoverage?: ParticipationCoverage;
   requirements: ProcurementRequirement[]; calculations: SnapshotLink[]; experience: SnapshotLink[]; team: SnapshotLink[]; licenses: string[]; documents: string[]; documentVersions: ProcurementDocumentVersion[]; partners: ProcurementPartner[]; checklist: ChecklistItem[]; priceHistory: PriceRound[];

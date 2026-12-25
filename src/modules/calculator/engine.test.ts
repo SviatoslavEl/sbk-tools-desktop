@@ -250,7 +250,7 @@ describe("financing and compatibility", () => {
   it("uses staged payments and validates their total share", () => {
     const staged = calculate(data({ mode: "price-to-margin", proposedPrice: 1_000, priceAmountType: "without-vat", priceVatRate: 0, cost: 0, financingEnabled: true, annualFinancingRate: 12, paymentStages: [{ id: "1", name: "Аванс", sharePercent: 50, delayDays: 0, plannedDate: "2026-01-01" }, { id: "2", name: "Финал", sharePercent: 50, delayDays: 365, plannedDate: "2027-01-01" }] }));
     expect(staged.financingCost).toBeCloseTo(60, 8);
-    expect(calculate(data({ paymentStages: [{ id: "1", name: "Не всё", sharePercent: 80, delayDays: 0, plannedDate: "" }] })).valid).toBe(false);
+    expect(calculate(data({ financingEnabled: true, paymentStages: [{ id: "1", name: "Не всё", sharePercent: 80, delayDays: 0, plannedDate: "" }] })).valid).toBe(false);
   });
 
   it("converts an offline currency component at the user supplied rate", () => {

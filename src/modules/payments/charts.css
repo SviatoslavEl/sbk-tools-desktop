@@ -1,0 +1,191 @@
+.payviz-filter-toggle,
+.payviz-head,
+.payviz-controls,
+.payviz-types,
+.payviz-keys,
+.payviz-caption,
+.payviz-pages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+.payviz-filter-toggle small {
+  flex: 1 1 190px;
+}
+.pay-area .payviz.pay-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 16px 19px 12px;
+}
+.payviz-head,
+.payviz-caption {
+  justify-content: space-between;
+}
+.pay-area .payviz-controls select,
+.pay-area .pay-export select {
+  border: 1px solid var(--line-strong);
+  color: var(--text);
+  background-color: var(--surface);
+}
+.payviz-controls select {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  cursor: pointer;
+}
+.payviz-controls h3 {
+  max-width: 100%;
+}
+.pay-area .payviz-controls h3 select {
+  border-color: transparent;
+  margin-left: -5px;
+  padding: 3px 8px 3px 4px;
+  font-weight: 700;
+  letter-spacing: normal;
+  font-size: 16px;
+  width: 12.7em;
+}
+.pay-area .payviz-controls h3 select:hover {
+  background-color: var(--surface-muted);
+}
+.payviz-types {
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+.pay-root .payviz-types button:not(.primary),
+.pay-root .payviz-keys button:not(.primary) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 31px;
+  padding: 5px 9px;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-weight: 550;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.pay-root .payviz-types button[aria-pressed="true"] {
+  color: var(--primary-hover);
+  background: var(--surface);
+  box-shadow: 0 1px 4px #3443721f;
+  border-color: var(--line);
+}
+.payviz-caption {
+  margin-top: -6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.payviz-pages {
+  flex: none;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.pay-root .payviz-pages button:not(.primary) {
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  font-size: 20px;
+  line-height: 1;
+  height: 26px;
+  width: 28px;
+  text-align: center;
+}
+.payviz-keys {
+  align-items: stretch;
+  gap: 6px;
+}
+.pay-root .payviz-keys button:not(.primary) {
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
+  padding: 7px 12px;
+  gap: 3px;
+  border-radius: 10px;
+  border-color: var(--line);
+  line-height: 1.25;
+}
+.pay-root .payviz-keys button[aria-pressed="true"] {
+  color: var(--text);
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--series-color) 25%, var(--surface));
+  background: linear-gradient(125deg, color-mix(in srgb, var(--series-color) 8%, var(--surface)), var(--surface));
+}
+.pay-root .payviz-keys button:disabled {
+  cursor: default;
+}
+.pay-root .payviz-keys button:enabled:hover {
+  border-color: var(--series-color);
+  color: var(--text);
+}
+.payviz-keys button span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.payviz-keys button i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+}
+.payviz-keys button[aria-pressed="true"] i {
+  background: var(--series-color);
+  border-color: transparent;
+}
+.payviz-keys button strong {
+  font-size: clamp(14px, 1.55cqi, 18px);
+  font-weight: 680;
+  letter-spacing: -0.015em;
+  word-spacing: 0.045em;
+}
+.payviz-empty {
+  padding: clamp(20px, 7vh, 65px) 15px;
+  text-align: center;
+  color: var(--text-muted);
+}
+.payviz .pay-scroll {
+  margin-top: 0;
+}
+@container (max-width: 1080px) {
+  .pay-root:has(.payviz) > .pay-heading {
+    justify-content: flex-start;
+  }
+  .pay-root:has(.payviz) > .pay-heading .pay-export {
+    margin-inline-start: auto;
+  }
+  .payviz-types button[aria-pressed="false"] span {
+    display: none;
+  }
+  .pay-root .payviz-types button:not(.primary) {
+    padding: 5px 7px;
+  }
+  .pay-root .payviz-keys button:not(.primary) {
+    padding: 6px 9px;
+  }
+}
+@container (max-width: 820px) {
+  .payviz-types button[aria-pressed="true"] span {
+    display: none;
+  }
+  .pay-area .payviz-controls h3 select {
+    font-size: 15px;
+  }
+  .pay-area .payviz.pay-box {
+    padding: 11px;
+    gap: 9px;
+  }
+}
+@container (max-width: 720px) {
+  .payviz-types button[aria-pressed="true"] span {
+    display: inline;
+  }
+  .payviz-caption {
+    margin-top: 0;
+  }
+}

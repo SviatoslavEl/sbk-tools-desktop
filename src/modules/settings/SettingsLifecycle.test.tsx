@@ -14,7 +14,7 @@ const hooks = vi.hoisted(() => ({
   slots: [] as Array<{ value?: unknown; deps?: readonly unknown[]; cleanup?: () => void }>,
   effects: [] as Array<() => void>,
   chooseOpenPath: vi.fn(), restore: vi.fn(), verifyEncrypted: vi.fn(),
-  list: vi.fn(), verify: vi.fn(), backup: vi.fn(), intelligence: vi.fn(), save: vi.fn(), reload: vi.fn(),
+  session: vi.fn(), list: vi.fn(), verify: vi.fn(), backup: vi.fn(), intelligence: vi.fn(), save: vi.fn(), reload: vi.fn(),
   readPolicy: vi.fn(), savePolicy: vi.fn(), saveTimers: vi.fn(), editor: true,
   loading: false, error: null as string | null,
   timers: { refreshSeconds: 30, backupHours: 0, retentionCount: 10, retentionDays: 180 },
@@ -37,11 +37,11 @@ vi.mock("react", async (original) => ({
 vi.mock("../../hooks/useRecords", () => ({ useRecords: () => ({ records: [], loading: hooks.loading, error: hooks.error, save: hooks.save, reload: hooks.reload }) }));
 vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: hooks.editor, message: "Редактор" }) }));
 vi.mock("../../lib/files", () => ({ chooseOpenPath: hooks.chooseOpenPath, chooseDirectory: vi.fn() }));
-vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), listBackups: hooks.list, restoreBackup: hooks.restore, verifyEncryptedBackup: hooks.verifyEncrypted, verifyBackup: hooks.verify, createBackup: hooks.backup }));
+vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), setBackupSessionPassword: hooks.session, listBackups: hooks.list, restoreBackup: hooks.restore, verifyEncryptedBackup: hooks.verifyEncrypted, verifyBackup: hooks.verify, createBackup: hooks.backup }));
 vi.mock("../intelligence/api", () => ({ getIntelligenceProviderStatus: hooks.intelligence }));
 vi.mock("../../lib/sharedWorkspace", () => ({ readAccessTimers: () => hooks.timers, saveAccessTimers: hooks.saveTimers, readSharedBackupPolicy: hooks.readPolicy, saveSharedBackupPolicy: hooks.savePolicy }));
 
-type Props = { children?: ReactNode; hidden?: boolean; disabled?: boolean; readOnly?: boolean; open?: boolean; className?: string; onClick?: () => unknown; role?: string; onChange?: (event: { target: { value: string } }) => void; value?: unknown; expanded?: boolean; onExpandedChange?: (value: boolean) => void; "aria-controls"?: string; "data-workspace-viewer-allowed"?: boolean };
+type Props = { children?: ReactNode; hidden?: boolean; disabled?: boolean; readOnly?: boolean; open?: boolean; className?: string; onClick?: () => unknown; role?: string; onChange?: (event: { target: { value: string; checked?: boolean } }) => void; value?: unknown; expanded?: boolean; onExpandedChange?: (value: boolean) => void; "aria-controls"?: string; "data-workspace-viewer-allowed"?: boolean };
 let tree: ReactNode;
 let showAbout = false;
 const workspace: WorkspaceInfo = { root: "/tmp/sbk-settings-test", portable: false, configured: true, writable: true, editor: true, editorBusy: false, accessControlled: false, accessMessage: "Редактор", schemaVersion: 1, freeSpaceBytes: 1_000_000 };
@@ -67,7 +67,7 @@ beforeEach(() => {
   hooks.editor = true;
   showAbout = false;
   currentWorkspace = workspace;
-  for (const fn of [hooks.chooseOpenPath, hooks.restore, hooks.verifyEncrypted, hooks.list, hooks.verify, hooks.backup, hooks.intelligence, hooks.save, hooks.reload, hooks.readPolicy, hooks.savePolicy, hooks.saveTimers]) fn.mockReset();
+  for (const fn of [hooks.chooseOpenPath, hooks.restore, hooks.verifyEncrypted, hooks.session, hooks.list, hooks.verify, hooks.backup, hooks.intelligence, hooks.save, hooks.reload, hooks.readPolicy, hooks.savePolicy, hooks.saveTimers]) fn.mockReset();
   hooks.list.mockResolvedValue([]); hooks.intelligence.mockResolvedValue(null); hooks.save.mockResolvedValue(undefined);
   hooks.verify.mockResolvedValue({ files: 3, unpackedBytes: 1024, sha256: "synthetic" });
   hooks.backup.mockResolvedValue(copy);
@@ -159,7 +159,7 @@ describe("settings navigation and backup confidence", () => {
     expect(devices()).toBeUndefined();
     const tab = button("Мои устройства");
     expect(tab.props.disabled).not.toBe(true);
-    expect(tab.props).toMatchObject({ "aria-pressed": false, title: "СБК Remote, MeshCentral, RustDesk и совместная работа" });
+    expect(tab.props).toMatchObject({ "aria-pressed": false, title: "RustDesk, EnotDesk и совместная работа" });
     tab.props.onClick?.(); await flush();
     expect(button("Мои устройства").props).toMatchObject({ "aria-pressed": true });
     expect(devices()).toBeDefined();
@@ -296,4 +296,25 @@ describe("settings navigation and backup confidence", () => {
     expect(hooks.save).not.toHaveBeenCalled();
     expect(hooks.savePolicy).not.toHaveBeenCalled();
   });
+});
+
+it("validates the session password locally and saves no secret in the shared policy", async () => {
+  render(); await flush();
+  const field = (label: string) => {
+    const row = nodes().find((node) => node.type === "label" && text(node).includes(label));
+    if (!row) throw new Error(label);
+    return nodes(row).find((node) => node.type === "input")!;
+  };
+  field("Защитить расписание").props.onChange?.({ target: { checked: true, value: "" } }); await flush();
+  const key = "synthetic-password";
+  field("Пароль этого сеанса").props.onChange?.({target:{ value:key }}); await flush();
+  button("Сохранить общую политику").props.onClick?.(); await flush();
+  expect(hooks.session).not.toHaveBeenCalled();
+  expect(hooks.savePolicy).not.toHaveBeenCalled();
+  field("Повторите пароль").props.onChange?.({target:{ value:key }}); await flush();
+  button("Сохранить общую политику").props.onClick?.(); await flush();
+  expect(hooks.session).toHaveBeenCalledExactlyOnceWith(key, "");
+  expect(hooks.savePolicy.mock.calls[0][1].protection).toBe("session-password");
+  expect(JSON.stringify(hooks.savePolicy.mock.calls)).not.toContain(key);
+  expect(field("Пароль этого сеанса").props.value).toBe("");
 });

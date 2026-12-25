@@ -14,7 +14,7 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("../../hooks/useRecords", () => ({ useRecords: (module: string) => ({ records: module === "staff" ? hooks.records : [], loading: false, error: "", reload: vi.fn() }) }));
 vi.mock("../../lib/workspaceAccess", async (original) => ({ ...await original<typeof import("../../lib/workspaceAccess")>(), useWorkspaceAccess: () => ({ editor: true, message: "" }) }));
-vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), createRegistryArchive: hooks.archive }));
+vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), createRegistryArchive: hooks.archive, listRecords: async () => hooks.records }));
 vi.mock("../../lib/files", async (original) => ({ ...await original<typeof import("../../lib/files")>(), chooseSavePath: hooks.savePath }));
 
 const document = (id: string, category: StaffDocument["category"], path?: string): StaffDocument => ({ ...emptyStaffDocument(category), id, name: `Название ${id}`, seriesNumber: `№-${id}`, unlimited: true, relativePath: path, fileName: path ? `${id}.pdf` : undefined });
@@ -109,14 +109,23 @@ describe("staff selection ZIP actual export boundary", () => {
     select(); button("ZIP").onClick!();
     await vi.waitFor(() => expect(hooks.archive).toHaveBeenCalledExactlyOnceWith("staff", "/tmp/staff-picked.zip", ["A"], ["attachments/staff/A/cert1.pdf", "attachments/staff/A/contract.pdf"]));
   });
-  it("shows disclosure warning and cancellation prevents exporting", () => {
+  it("never permits disclosure through bulk selection even with the filter off", () => {
     hooks.records[0].payload.disclosureAllowed = false;
     button("Подбор под закупку").onClick!();
     const label = find(render(), (type, props) => type === "label" && text(props.children).includes("Только разрешённые для заявки"))!;
     find(label.children, (type) => type === "input")!.onChange!({ target: { checked: false, value: "" } });
-    hooks.confirm.mockReturnValue(false); select(); button("ZIP").onClick!();
-    expect(hooks.confirm).toHaveBeenCalledWith(expect.stringContaining("без разрешения на включение в заявку"));
+    expect(find(render(), (type, p)=>type==="input"&&p["aria-label"]==="Выбрать Сотрудник A")!.disabled).toBe(true);
+    button("Выбрать разрешённых").onClick!();
+    expect(picker().records?.map(r=>r.id)).toEqual(["B"]);
+    button("ZIP").onClick!();
+    expect(hooks.confirm).not.toHaveBeenCalled();
     expect(hooks.savePath).not.toHaveBeenCalled(); expect(hooks.archive).not.toHaveBeenCalled();
+  });
+  it("rechecks the live permission after choosing the ZIP destination", async()=>{
+    select();hooks.savePath.mockImplementationOnce(async()=>{hooks.records[0].payload.disclosureAllowed=false;return "/tmp/qa.zip";});
+    button("ZIP").onClick!();
+    await vi.waitFor(()=>expect(hooks.alert).toHaveBeenCalledWith(expect.stringContaining("разрешения изменились")));
+    expect(hooks.archive).not.toHaveBeenCalled();
   });
   it("blocks export when selected staff no longer match, even before pruning effects", () => {
     select(); hooks.records[0].payload.disclosureAllowed = false;

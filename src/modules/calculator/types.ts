@@ -40,7 +40,12 @@ export interface Competitor {
   adjustmentPercent: number;
 }
 
-export interface PaymentStage { id: string; name: string; sharePercent: number; delayDays: number; plannedDate: string; }
+export interface PaymentStage {
+  /** Absent on legacy schedules. Do not infer this from label or date. */
+  kind?: "advance" | "payment";
+  chargeInterest?: boolean;
+  chargeCommission?: boolean;
+  id: string; name: string; sharePercent: number; delayDays: number; plannedDate: string; }
 export type ForeignCurrency = "USD" | "EUR" | "CNY";
 
 export interface CalculatorData {
@@ -59,6 +64,8 @@ export interface CalculatorData {
   priceVatRate: VatRate;
   priceAmountType: AmountType;
   expenses: Expense[];
+  /** Share of positive profit after all other charges, before this one. */
+  overheadPercent: number;
   hasAgent: boolean;
   agentType: "fixed" | "percent";
   agentValue: number;
@@ -104,6 +111,7 @@ export interface CostBreakdown {
 export interface ExpenseResult extends Expense, CostBreakdown {
   amount: number;
   explanation: string;
+  baseAmount?: number;
 }
 
 export interface CalculationIssue {
@@ -133,8 +141,12 @@ export interface CalculationResult {
   directCosts: number;
   expensesTotal: number;
   additionalCosts: number;
+  profitBeforeOverhead: number;
+  overheadBase: number;
+  overheadCost: number;
   agentCommission: number;
   financingCost: number;
+  financing: import("./financing").FinancingDetails;
   currencyCost: number;
   fullCosts: number;
   totalCost: number;
@@ -207,6 +219,7 @@ export const initialCalculatorData: CalculatorData = {
   proposedPrice: 1_500_000,
   priceVatRate: 22,
   priceAmountType: "with-vat",
+  overheadPercent: 0,
   expenses: [
     { ...newExpense("Банковская гарантия"), category: "Финансы", value: 45_000 },
     { ...newExpense("Логистика"), category: "Логистика", value: 30_000 },
@@ -266,6 +279,10 @@ function migrateExpense(value: unknown, strict: boolean): Expense {
   };
 }
 
+export const overheadRangeMessage = "Укажите долю косвенных расходов от 0 до 100% прибыли.";
+export const validOverhead = (rate: unknown): rate is number =>
+  typeof rate === "number" && Number.isFinite(rate) && rate >= 0 && rate <= 100;
+
 export function migrateCalculatorData(value: unknown, strict = false): CalculatorData {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new CalculatorImportError("Файл расчёта не содержит объекта данных.");
@@ -283,6 +300,8 @@ export function migrateCalculatorData(value: unknown, strict = false): Calculato
   if (strict && source.paymentStages != null && !Array.isArray(source.paymentStages)) {
     throw new CalculatorImportError("График платежей повреждён.");
   }
+  const overheadPercent = source.overheadPercent === undefined ? 0 : source.overheadPercent;
+  if (strict && !validOverhead(overheadPercent)) throw new CalculatorImportError(overheadRangeMessage);
   const legacyPaymentRiskEnabled = source.paymentRiskEnabled === true;
   const legacyPaymentRiskPercent = Math.max(0, finite(source.paymentRiskPercent, 0));
   return {
@@ -301,6 +320,7 @@ export function migrateCalculatorData(value: unknown, strict = false): Calculato
     proposedPrice: finite(source.proposedPrice, initialCalculatorData.proposedPrice),
     priceVatRate: vatRates.includes(source.priceVatRate as VatRate) ? source.priceVatRate as VatRate : initialCalculatorData.priceVatRate,
     priceAmountType: enumValue(source.priceAmountType, amountTypes, initialCalculatorData.priceAmountType, "формат цены", strict),
+    overheadPercent: finite(overheadPercent, 0),
     expenses: Array.isArray(source.expenses) ? source.expenses.map((item) => migrateExpense(item, strict)) : initialCalculatorData.expenses.map((item) => ({ ...item, id: crypto.randomUUID() })),
     hasAgent: source.hasAgent === true,
     agentType: enumValue(source.agentType, ["fixed", "percent"] as const, initialCalculatorData.agentType, "тип комиссии агента", strict),
@@ -352,7 +372,11 @@ export function migrateCalculatorData(value: unknown, strict = false): Calculato
     costGrowthReservePercent: finite(source.costGrowthReservePercent, 0),
     paymentStages: Array.isArray(source.paymentStages) ? source.paymentStages.map((item) => {
       const entry = item && typeof item === "object" ? item as Record<string, unknown> : {};
-      return { id: typeof entry.id === "string" ? entry.id : crypto.randomUUID(), name: typeof entry.name === "string" ? entry.name : "Платёж", sharePercent: finite(entry.sharePercent, 0), delayDays: finite(entry.delayDays, 0), plannedDate: typeof entry.plannedDate === "string" ? entry.plannedDate : "" };
+      return {
+        ...(entry.kind === "advance" || entry.kind === "payment" ? { kind: entry.kind as PaymentStage["kind"] } : {}),
+        ...(typeof entry.chargeInterest === "boolean" ? { chargeInterest: entry.chargeInterest } : {}),
+        ...(typeof entry.chargeCommission === "boolean" ? { chargeCommission: entry.chargeCommission } : {}),
+        id: typeof entry.id === "string" ? entry.id : crypto.randomUUID(), name: typeof entry.name === "string" ? entry.name : "Платёж", sharePercent: finite(entry.sharePercent, 0), delayDays: finite(entry.delayDays, 0), plannedDate: typeof entry.plannedDate === "string" ? entry.plannedDate : "" };
     }) : [],
     currencyComponentEnabled: source.currencyComponentEnabled === true,
     foreignCurrency: enumValue(source.foreignCurrency, ["USD", "EUR", "CNY"] as const, "USD", "валюта", strict),

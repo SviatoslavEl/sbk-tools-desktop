@@ -1,3 +1,6 @@
+import { ScannerPrintButton } from "./ScannerPrintButton";
+import { ScannerSymbol } from "./ScannerArtwork";
+import { ToolIcon } from "../../components/ToolIcon";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { trackedOperation } from "../../lib/activity";
@@ -103,6 +106,7 @@ export function ScannerConverter({ active, blocked, busy, onBusyChange, dropHand
   return <div className="scanner-converter" role="tabpanel" id="scanner-converter" aria-labelledby="scanner-converter-tab" hidden={!active}>
     <form onSubmit={convert} className="scanner-converter-form">
       <div className="scanner-converter-intro">
+        <ScannerSymbol mode="convert" />
         <div><h2>Конвертер файлов</h2><p>{`Перетащите сюда файлы или выберите на компьютере. Доступны ${converterSourceFormats}.`}</p></div>
         <button type="button" className="secondary" onClick={() => void selectFiles()} disabled={blocked || busy}>Добавить файлы</button>
       </div>
@@ -113,7 +117,9 @@ export function ScannerConverter({ active, blocked, busy, onBusyChange, dropHand
           {outcome?.error && <small className="scanner-converter-error">{outcome.error}</small>}
           {outcome?.paths && <small>{outcome.paths.length === 1 ? displayName(outcome.paths[0]) : `Сохранено файлов: ${outcome.paths.length}`}</small>}
           {!!outcome?.warnings?.length && <small>{outcome.warnings.join(" ")}</small>}
-        </div><button type="button" className="secondary small" aria-label={`Убрать ${displayName(path)}`} disabled={busy} onClick={() => {
+        </div>
+        {format === "pdf" && outcome?.paths && <ScannerPrintButton paths={outcome.paths} disabled={busy || blocked} />}
+        <button type="button" className="secondary small" aria-label={`Убрать ${displayName(path)}`} disabled={busy} onClick={() => {
           setPaths((previous) => previous.filter((item) => item !== path));
           setOutcomes(({ [path]: removed, ...rest }) => rest);
         }}>Убрать</button></li>;
@@ -128,7 +134,7 @@ export function ScannerConverter({ active, blocked, busy, onBusyChange, dropHand
       </div>
       {format === "pdf" ? <p className="help-text">Страницы TIFF и кадры анимации сохраняются в одном PDF.</p>
         : <p className="help-text">Каждая страница или кадр сохраняется отдельным изображением. DPI применяется к PDF и DOCX.</p>}
-      <div className="scanner-converter-directory"><div><strong>Папка сохранения</strong><small title={directory}>{directory || "Папка не выбрана"}</small></div>
+      <div className="scanner-converter-directory"><ToolIcon name="folder" /><div><strong>Папка сохранения</strong><small title={directory}>{directory || "Папка не выбрана"}</small></div>
         <button type="button" className="secondary" disabled={blocked || busy} onClick={() => void selectDirectory()}>Выбрать папку</button>
       </div>
       {error && <p className="notice error" role="alert">{error}</p>}

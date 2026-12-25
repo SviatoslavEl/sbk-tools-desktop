@@ -42,7 +42,12 @@ VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
 
 Var StartMenuFolder
 
-!ifdef BUNDLE_MESHCENTRAL_ASSISTANT
+!ifdef BUNDLE_ENOTDESK
+!ifndef BUNDLE_MESHCENTRAL_ASSISTANT
+!error "BUNDLE_ENOTDESK requires BUNDLE_MESHCENTRAL_ASSISTANT"
+!endif
+!define MUI_WELCOMEPAGE_TEXT "Вместе с СБК устанавливаются EnotDesk и MeshCentral Assistant для разовой удалённой помощи.$\r$\n$\r$\nЗапуск вручную. В окне EnotDesk вы подтверждаете доступ к экрану, мыши, клавиатуре и файлам. Установщик не включает службу и автозапуск.$\r$\n$\r$\nЛицензии программ и исходники EnotDesk находятся в папках компонентов."
+!else ifdef BUNDLE_MESHCENTRAL_ASSISTANT
 !define MUI_WELCOMEPAGE_TEXT "Вместе с СБК устанавливается MeshCentral Assistant для разовой удалённой помощи. Приложение и лицензия Apache 2.0 будут в отдельной папке «MeshCentral Assistant».$\r$\n$\r$\nАссистент запускается только по вашей команде. Установщик не настраивает сервер, службу или автоматическое подключение."
 !endif
 !insertmacro MUI_PAGE_WELCOME
@@ -50,7 +55,9 @@ Var StartMenuFolder
 !define MUI_DIRECTORYPAGE_TEXT_TOP "Установка не требует прав администратора. Выберите папку, в которую вам разрешено записывать файлы. Рекомендуется папка по умолчанию в профиле пользователя."
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidateInstallDirectory
 !insertmacro MUI_PAGE_DIRECTORY
-!ifdef BUNDLE_MESHCENTRAL_ASSISTANT
+!ifdef BUNDLE_ENOTDESK
+!define MUI_COMPONENTSPAGE_TEXT_TOP "СБК включает EnotDesk (AGPLv3) и MeshCentral Assistant (Apache 2.0) для разовой помощи по вашему запросу."
+!else ifdef BUNDLE_MESHCENTRAL_ASSISTANT
 !define MUI_COMPONENTSPAGE_TEXT_TOP "В состав СБК входит MeshCentral Assistant для разовой удалённой помощи. Для запуска используется отдельная кнопка в «Моих устройствах»."
 !endif
 !insertmacro MUI_PAGE_COMPONENTS
@@ -167,11 +174,16 @@ preflight_ready:
   !ifdef BUNDLE_MESHCENTRAL_ASSISTANT
     DetailPrint "MeshCentral Assistant — разовая помощь по запросу пользователя, без автозапуска"
   !endif
+  !ifdef BUNDLE_ENOTDESK
+    DetailPrint "EnotDesk — отдельное окно подтверждения, ручной запуск, без автозапуска"
+  !endif
   File /oname=payload.tar.zst "payload.tar.zst"
 install_retry:
   Delete "$TEMP\SBK-Tools-Fast-Install-Error.log.message.txt"
   ClearErrors
-  !ifdef BUNDLE_MESHCENTRAL_ASSISTANT
+  !ifdef BUNDLE_ENOTDESK
+    ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" "$PLUGINSDIR\payload.tar.zst" "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log" --with-assistant --with-enotdesk' $0
+  !else ifdef BUNDLE_MESHCENTRAL_ASSISTANT
     ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" "$PLUGINSDIR\payload.tar.zst" "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log" --with-assistant' $0
   !else
     ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" "$PLUGINSDIR\payload.tar.zst" "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log"' $0
@@ -261,6 +273,17 @@ silent_assistant_conflict:
     Quit
 assistant_checked:
   !endif
+  !ifdef BUNDLE_ENOTDESK
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" --check-enotdesk "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log"' $0
+    IfErrors enotdesk_conflict
+    StrCmp $0 "0" enotdesk_checked
+enotdesk_conflict:
+    IfSilent silent_assistant_conflict
+    MessageBox MB_ICONSTOP|MB_OK "Не удалось проверить папку «EnotDesk». Сохраните её в другом месте и повторите удаление."
+    Goto silent_assistant_conflict
+enotdesk_checked:
+  !endif
   StrCpy $0 ""
   IfFileExists "$INSTDIR\ProductData\*.*" 0 remove_program_files
   StrCpy $0 "$INSTDIR.__sbk_product_data"
@@ -272,6 +295,17 @@ remove_program_files:
   ClearErrors
   ; Keep unrelated files in the installation directory. The old 3.1.1
   ; repair uninstaller has no assistant payload and must not remove one.
+  !ifdef BUNDLE_ENOTDESK
+    IfFileExists "$INSTDIR\EnotDesk\EnotDesk-win-x64.exe" 0 enotdesk_removed
+    Delete "$INSTDIR\EnotDesk\EnotDesk-win-x64.exe"
+    IfErrors removal_failure 0
+    Delete "$INSTDIR\EnotDesk\LICENSE"
+    Delete "$INSTDIR\EnotDesk\SOURCE.tar.gz"
+    Delete "$INSTDIR\EnotDesk\NOTICE.txt"
+    RMDir "$INSTDIR\EnotDesk"
+    IfErrors removal_failure 0
+enotdesk_removed:
+  !endif
   !ifdef BUNDLE_MESHCENTRAL_ASSISTANT
     IfFileExists "$INSTDIR\MeshCentral Assistant\MeshCentralAssistant.exe" 0 assistant_removed
     Delete "$INSTDIR\MeshCentral Assistant\MeshCentralAssistant.exe"

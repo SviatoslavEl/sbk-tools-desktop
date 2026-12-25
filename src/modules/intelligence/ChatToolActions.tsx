@@ -137,7 +137,7 @@ export function ChatCalculator({ messages, onClose, onOpenRegular, onUseCalculat
   const update = (patch: Partial<ChatCalculatorValues>) => setValues((before) => ({ ...before, ...patch }));
   const candidate = calculatorInput(values);
   const byPrice = values.mode === "price-to-margin";
-  if (input) return <Dialog title="Тендерный калькулятор" onClose={onClose} closeDisabled={returning} width="1280px"
+  if (input) return <Dialog title="Калькулятор" onClose={onClose} closeDisabled={returning} width="1280px"
     description="Временный расчёт из чата. Сохранённые расчёты и открытый черновик остаются без изменений.">
     <div className="dialog-body"><Calculator chatSession={{ input, onReturn: async (result, vat) => {
       setReturning(true);

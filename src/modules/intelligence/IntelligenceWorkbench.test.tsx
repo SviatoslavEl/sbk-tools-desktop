@@ -1382,7 +1382,7 @@ describe("unified intelligence workflow", () => {
     expect(text()).toContain("Выберите меньше листов"); expect(text()).toContain("Ничего не усечено");
   });
   it("uses the app heading and a single compact connection row, with secondary text entry collapsed", async () => {
-    expect(nodes().filter((node) => node.type === "h2" && text(node) === "Рабочее окно ИИ")).toHaveLength(0);
+    expect(nodes().filter((node) => node.type === "h2" && text(node) === "ИИ-помощник")).toHaveLength(0);
     expect(nodes().filter((node) => node.type === "button" && text(node) === "Новая задача")).toHaveLength(1);
     const entry = nodes().find((node) => node.type === "details" && node.props.className === "iw-text-entry")!;
     expect(entry.props.open).not.toBe(true);
@@ -1472,7 +1472,7 @@ describe("unified intelligence workflow", () => {
     ]);
     await toggle("Передать поле Заказчик результата 1", false);
     await reviewVisibleFindings();
-    for (const label of ["Закупки", "Опыт по договорам", "Кадры", "Контрагенты", "Коммерческие предложения"]) {
+    for (const label of ["Закупки", "Реестр договоров", "Кадры", "Контрагенты", "Коммерческие предложения"]) {
       if (label === "Закупки") await click(`Открыть черновик: ${label}`);
       else { if (label !== "Коммерческие предложения") expect(button(`Открыть черновик: ${label}`).props.disabled).toBe(true); else expect(nodes().some((node) => node.type === "button" && text(node.props.children) === `Открыть черновик: ${label}`)).toBe(false); expect(incompleteButton(label).props.disabled).toBe(false); incompleteButton(label).props.onClick!(); await flush(); await confirm(); }
       render({ ...props, active: false }); render({ ...props, active: true }); await flush();

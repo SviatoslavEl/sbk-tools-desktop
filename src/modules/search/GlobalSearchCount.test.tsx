@@ -24,6 +24,14 @@ vi.mock("../../lib/storage", () => ({ listRecords: vi.fn(), readDraft: vi.fn() }
 beforeEach(() => { state.cursor = 0; state.count = 0; state.entries = undefined; });
 
 describe("chat registry dialog", () => {
+  it("orders the registry selector like the workspace without adding unindexed tools", () => {
+    const html = renderToStaticMarkup(<GlobalSearch onClose={vi.fn()} onNavigate={vi.fn()} />);
+    const options = html.match(/<select[^>]*>(.*?)<\/select>/)?.[1] ?? "";
+    expect([...options.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1])).toEqual([
+      "all", "procurement", "calculator", "proposals", "counterparties", "staff", "contracts",
+    ]);
+  });
+
   it("prefills the registry and offers an explicit draft action only for shareable hits", () => {
     state.entries = ["Иванов", "Петров", "Сидоров"].map((title, i) => recordEntry({
       id: String(i), title, createdAt: "", updatedAt: "", archived: false,

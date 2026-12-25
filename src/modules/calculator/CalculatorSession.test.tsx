@@ -228,6 +228,14 @@ describe("calculator session data safety", () => {
     expect(runtime.clearDraft).not.toHaveBeenCalled();
   });
 
+  it("test.98 #19 · показывает недобор копейки у минимальной маржи, даже если процент округляется до 15%", async () => {
+    runtime.readDraft.mockResolvedValue({ ...payload("Граница"), mode: "price-to-margin", priceAmountType: "with-vat",
+      priceVatRate:22, proposedPrice:1_220_003.66, cost:850_002.56, expenses:[], minMargin:15, warningMargin:20 });
+    render({}); await flush();
+    expect(text()).toContain("До маржи 15% не хватает 0,01");
+    expect(text()).toContain("< 15%");
+  });
+
   it("requires explicit confirmation before handing a loss-making price to КП", async () => {
     const data = { ...payload("Убыточный расчёт"), mode: "price-to-margin" as const, proposedPrice: 500_000, expenses: [] };
     runtime.readDraft.mockResolvedValue(data);

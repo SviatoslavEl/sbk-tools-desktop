@@ -1,3 +1,4 @@
+import { ScannerPrintButton } from "./ScannerPrintButton";
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Dialog } from "../../components/Dialog";
@@ -93,6 +94,7 @@ export function PdfAnonymizationDialog({ inputPath, fingerprint, masks, rotation
         <span>Перед отправкой откройте копию и проверьте закрытие реквизитов, подписей и изображений на страницах.</span>
         <div className="button-row">
           <button type="button" className="secondary" onClick={() => void open(false)}>Открыть копию</button>
+          <ScannerPrintButton key={result.outputPath} paths={[result.outputPath]} />
           <button type="button" className="secondary" onClick={() => void open(true)}>Открыть папку</button>
         </div>
       </div>}

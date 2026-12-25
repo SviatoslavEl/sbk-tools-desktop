@@ -60,7 +60,7 @@ jobs:
       - run: python -m pytest -q
         working-directory: scanner-worker
       - name: Verify packaging, scanner and installer checks
-        run: python -m pytest -q scripts/tests/test_extract_verified_installed_worker.py scripts/tests/test_installed_startup_contract.py scripts/tests/test_worker_package_data.py scripts/tests/test_benchmark_scanner.py scripts/tests/test_smoke_intelligence_extraction.py scripts/tests/test_finalize_macos_manual_bundle.py scripts/tests/test_check_versions.py scripts/tests/test_stage_meshcentral_assistant.py scripts/tests/test_installer_repair.py
+        run: python -m pytest -q scripts/tests/test_extract_verified_installed_worker.py scripts/tests/test_installed_startup_contract.py scripts/tests/test_worker_package_data.py scripts/tests/test_benchmark_scanner.py scripts/tests/test_smoke_intelligence_extraction.py scripts/tests/test_finalize_macos_manual_bundle.py scripts/tests/test_check_versions.py scripts/tests/test_stage_meshcentral_assistant.py scripts/tests/test_stage_enotdesk.py scripts/tests/test_installer_repair.py
       - run: python -m ruff check .
         working-directory: scanner-worker
       - name: Prepare sidecar placeholder for Tauri metadata checks
@@ -320,6 +320,7 @@ jobs:
     env:
       TARGET: x86_64-pc-windows-msvc
       SBK_EXPECT_MESH_ASSISTANT: 'true'
+      SBK_EXPECT_ENOTDESK: 'true'
       ARTIFACT_VERSION: ${{ needs.quality-gate.outputs.artifact_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -474,6 +475,13 @@ jobs:
           # The installer-only repair job also reuses this body with the
           # immutable, earlier 3.1.1 payload. It has no bundled assistant.
           function Assert-ManualAssistant {
+            if ($env:SBK_EXPECT_ENOTDESK -eq 'true') {
+              python scripts/stage_enotdesk.py --root $installDir --verify
+              if ($LASTEXITCODE -ne 0) { throw 'Unexpected EnotDesk payload' }
+              if (Get-Process -Name 'EnotDesk','EnotDesk-win-x64' -ErrorAction SilentlyContinue) {
+                throw 'EnotDesk must never start without explicit user action'
+              }
+            }
             if ($env:SBK_EXPECT_MESH_ASSISTANT -eq 'true') {
               & ./scripts/check_meshcentral_assistant.ps1 -Root $installDir
               if (Get-Process -Name 'MeshCentralAssistant' -ErrorAction SilentlyContinue) {
@@ -597,19 +605,22 @@ jobs:
           $env:SCANDOCUMENT_RESOURCE_ROOT = $runtime
           $env:HTTP_PROXY = 'http://127.0.0.1:9'
           $env:HTTPS_PROXY = 'http://127.0.0.1:9'
-          python scripts/smoke_preview_preparation.py --worker $worker.FullName --runtime $runtime --output-dir scanner-worker/tests/output/preview-preparation-installed
+          python scripts/check_document_engine.py --worker $worker.FullName --runtime $runtime
+          if ($LASTEXITCODE -ne 0) { throw 'Installed document engine extraction mismatch' }
+          $engine = Get-Item -LiteralPath (Join-Path $runtime 'resources/engine/sbk-document-engine.exe') -ErrorAction Stop
+          python scripts/smoke_preview_preparation.py --worker $engine.FullName --runtime $runtime --output-dir scanner-worker/tests/output/preview-preparation-installed
           if ($LASTEXITCODE -ne 0) { throw 'Installed page preparation or changed-source guard failed offline' }
-          & $worker.FullName preview --config scanner-worker/tests/fixtures/preview.json | Out-Host
+          & $engine.FullName preview --config scanner-worker/tests/fixtures/preview.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed PDF processing failed offline' }
-          & $worker.FullName process --config scanner-worker/tests/fixtures/process-docx.json | Out-Host
+          & $engine.FullName process --config scanner-worker/tests/fixtures/process-docx.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed DOCX/LibreOffice processing failed offline' }
-          & $worker.FullName process --config scanner-worker/tests/fixtures/process-ocr.json | Out-Host
+          & $engine.FullName process --config scanner-worker/tests/fixtures/process-ocr.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed OCR processing failed offline' }
-          & $worker.FullName process --config scanner-worker/tests/fixtures/process-facsimile.json | Out-Host
+          & $engine.FullName process --config scanner-worker/tests/fixtures/process-facsimile.json | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Installed facsimile processing failed offline' }
-          python scripts/smoke_proposals.py --worker $worker.FullName --runtime $runtime --output-dir scanner-worker/tests/output/proposals-installed
+          python scripts/smoke_proposals.py --worker $engine.FullName --runtime $runtime --output-dir scanner-worker/tests/output/proposals-installed
           if ($LASTEXITCODE -ne 0) { throw 'Installed proposal DOCX/PDF/preview/ZIP or privacy check failed offline' }
-          python scripts/smoke_intelligence_extraction.py --worker $worker.FullName --runtime $runtime --report scanner-worker/tests/output/intelligence-extraction-installed/report.json
+          python scripts/smoke_intelligence_extraction.py --worker $engine.FullName --runtime $runtime --report scanner-worker/tests/output/intelligence-extraction-installed/report.json
           if ($LASTEXITCODE -ne 0) { throw 'Installed intelligence extraction metadata or corruption guard failed offline' }
           python scripts/verify_runtime_manifest.py --root $runtime --worker $worker.FullName
           if ($LASTEXITCODE -ne 0) { throw 'Installed runtime changed during scanner preparation smoke' }
@@ -766,6 +777,9 @@ jobs:
           $uninstallExitCode = Invoke-InstalledUninstall $uninstaller $installDir
           if ($uninstallExitCode -ne 0) { throw "Uninstaller failed: $uninstallExitCode" }
           if (Test-Path $application) { throw 'Application executable remains after uninstall' }
+          if ($env:SBK_EXPECT_ENOTDESK -eq 'true' -and (Test-Path -LiteralPath (Join-Path $installDir 'EnotDesk'))) {
+            throw 'EnotDesk remained after uninstall'
+          }
           if (Test-Path -LiteralPath (Join-Path $installDir 'MeshCentral Assistant')) {
             throw 'Assistant remained after uninstall'
           }

@@ -28,21 +28,49 @@ pub(crate) fn database_path(root: &Path, module: &str) -> Result<PathBuf, String
     Ok(root.join(validated_module(module)?).join("data.sqlite3"))
 }
 
-fn backup_database_before_migration(path: &Path, module: &str) -> Result<(), String> {
-    if !path.exists() || fs::metadata(path).map_err(|error| error.to_string())?.len() == 0 {
-        return Ok(());
+// A raw file copy can miss committed WAL pages. Let SQLite take the
+// snapshot and check the isolated copy before any schema change.
+fn backup_database_before_migration(
+    connection: &Connection,
+    root: &Path,
+    module: &str,
+    version: i64,
+) -> Result<(), String> {
+    let dir = root.join("backups");
+    let temp = dir.join(format!(".migration-{}.part", uuid::Uuid::new_v4()));
+    let mut partial = crate::PartialBackup {
+        path: temp.clone(),
+        committed: false,
+    };
+    connection
+        .backup(rusqlite::DatabaseName::Main, &temp, None)
+        .map_err(|error| format!("Не удалось сохранить базу перед миграцией. {error}"))?;
+    let snapshot = Connection::open_with_flags(&temp, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| error.to_string())?;
+    let (check, actual): (String,i64) = snapshot.query_row(
+        "SELECT integrity_check, user_version FROM pragma_integrity_check, pragma_user_version LIMIT 1", [],
+        |row| Ok((row.get(0)?,row.get(1)?))).map_err(|error| error.to_string())?;
+    if check != "ok" || actual != version {
+        return Err(format!(
+            "Страховочная копия раздела {module} не прошла проверку"
+        ));
     }
-    let workspace = path
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| "Некорректный путь базы".to_string())?;
-    let destination = workspace.join("backups").join(format!(
-        "before-migration-{}-{}.sqlite3",
+    drop(snapshot);
+    let digest = crate::sha256_file(&temp)?;
+    let destination = dir.join(format!(
+        "before-migration-{}-{}-{}-{}.sqlite3",
         module,
-        Utc::now().format("%Y%m%d-%H%M%S")
+        Utc::now().format("%Y%m%d-%H%M%S"),
+        uuid::Uuid::new_v4(),
+        digest
     ));
-    fs::copy(path, destination)
-        .map_err(|error| format!("Не удалось сохранить базу перед миграцией: {error}"))?;
+    fs::rename(&temp, &destination).map_err(|error| error.to_string())?;
+    partial.committed = true;
+    if crate::sha256_file(&destination)? != digest {
+        return Err(format!(
+            "Контрольная сумма перед миграцией раздела {module} изменилась"
+        ));
+    }
     Ok(())
 }
 
@@ -54,7 +82,7 @@ pub(crate) fn open_database(root: &Path, module: &str) -> Result<Connection, Str
 
 fn open_database_inner(root: &Path, module: &str) -> Result<Connection, String> {
     let path = database_path(root, module)?;
-    let existed = path.exists();
+    let existed = path.try_exists().map_err(|e| e.to_string())?;
     let mut connection = Connection::open(&path)
         .map_err(|error| format!("Не удалось открыть базу раздела {module}: {error}"))?;
     // WAL relies on shared-memory semantics that are unreliable on SMB/NFS.
@@ -81,13 +109,13 @@ fn open_database_inner(root: &Path, module: &str) -> Result<Connection, String> 
         ));
     }
     if existed && current_version < SCHEMA_VERSION {
-        backup_database_before_migration(&path, module)?;
+        backup_database_before_migration(&connection, root, module, current_version)?;
     }
-    if current_version < 1 {
-        let transaction = connection
-            .transaction()
-            .map_err(|error| error.to_string())?;
-        transaction
+    if current_version < SCHEMA_VERSION {
+        // One transaction for the complete upgrade chain, including user_version.
+        let transaction = connection.transaction().map_err(|e| e.to_string())?;
+        if current_version < 1 {
+            transaction
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS records (
                     id TEXT PRIMARY KEY NOT NULL,
@@ -109,30 +137,22 @@ fn open_database_inner(root: &Path, module: &str) -> Result<Connection, String> 
                 PRAGMA user_version = 1;",
             )
             .map_err(|error| format!("Не удалось создать схему раздела {module}: {error}"))?;
-        transaction.commit().map_err(|error| error.to_string())?;
-    }
-    if current_version < 2 {
-        let transaction = connection
-            .transaction()
-            .map_err(|error| error.to_string())?;
-        transaction
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS drafts (
+        }
+        if current_version < 2 {
+            transaction
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS drafts (
                     key TEXT PRIMARY KEY NOT NULL,
                     payload TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
                 PRAGMA user_version = 2;",
-            )
-            .map_err(|error| format!("Не удалось обновить схему раздела {module}: {error}"))?;
-        transaction.commit().map_err(|error| error.to_string())?;
-    }
-    if current_version < 3 {
-        let transaction = connection
-            .transaction()
-            .map_err(|error| error.to_string())?;
-        if module == "procurement" {
-            transaction
+                )
+                .map_err(|error| format!("Не удалось обновить схему раздела {module}: {error}"))?;
+        }
+        if current_version < 3 {
+            if module == "procurement" {
+                transaction
                 .execute_batch(
                     "CREATE TABLE IF NOT EXISTS intelligence_providers (
                         id TEXT PRIMARY KEY NOT NULL,
@@ -241,11 +261,20 @@ fn open_database_inner(root: &Path, module: &str) -> Result<Connection, String> 
                     );",
                 )
                 .map_err(|error| format!("Не удалось создать AI-ready схему закупок: {error}"))?;
+            }
+            transaction
+                .execute_batch("PRAGMA user_version = 3;")
+                .map_err(|error| format!("Не удалось завершить миграцию схемы: {error}"))?;
         }
-        transaction
-            .execute_batch("PRAGMA user_version = 3;")
-            .map_err(|error| format!("Не удалось завершить миграцию схемы: {error}"))?;
-        transaction.commit().map_err(|error| error.to_string())?;
+        let checked: String = transaction
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if checked != "ok" {
+            return Err(format!(
+                "После миграции раздела {module} обнаружена ошибка. Изменения отменены"
+            ));
+        }
+        transaction.commit().map_err(|e| e.to_string())?;
     }
     connection
         .execute_batch("PRAGMA wal_autocheckpoint=1000; PRAGMA busy_timeout=5000;")

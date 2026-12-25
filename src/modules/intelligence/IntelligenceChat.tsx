@@ -36,7 +36,7 @@ interface ChatProps {
 }
 
 const draftActionLabel: Record<IntelligenceDestination, string> = {
-  procurement: "Подготовить закупку", contracts: "Извлечь опыт по договорам",
+  procurement: "Подготовить закупку", contracts: "Извлечь данные договоров",
   staff: "Подготовить карточки сотрудников", counterparties: "Подготовить карточки контрагентов",
   proposals: "Подготовить КП",
 };
@@ -496,7 +496,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
     <div className="iw-chat-main">
       <div className="iw-chat-toolbar">
         <button type="button" className="secondary iw-chat-history-toggle" aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>История</button>
-        <span className="iw-chat-title">{selected ? threadName(selected) : archived ? "Архив чатов" : project?.name || "Новый чат"}</span>
+        <span className="iw-chat-title"><ToolIcon name="intelligence" width={17} height={17} />{selected ? threadName(selected) : archived ? "Архив чатов" : project?.name || "Новый чат"}</span>
         {selected && <button type="button" className="secondary iw-chat-heading-actions" aria-label="Действия с открытым чатом"
           disabled={busy} onClick={() => { setDialogError(""); setActionsId(selected.id); }}>⋯</button>}
       </div>
@@ -506,8 +506,8 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
           <h2>С чего начнём?</h2>
           <p>{modelReady ? "Задайте вопрос, приложите документы или выберите инструмент." : "Напишите первое сообщение. Текст сохранится при подключении модели."}</p>
           {!draft.text && modelReady && <div className="iw-chat-starters">
-            <button type="button" className="secondary" disabled={busy} onClick={() => { updateDraft({ text: "Разбери материалы закупки. Назови сроки, требования и документы для подачи." }); composer.current?.focus(); }}>Разобрать закупку</button>
-            <button type="button" className="secondary" disabled={busy} onClick={() => { updateDraft({ text: "Помоги составить коммерческое предложение. Какие данные ещё нужны?" }); composer.current?.focus(); }}>Составить КП</button>
+            <button type="button" className="secondary" disabled={busy} onClick={() => { updateDraft({ text: "Разбери материалы закупки. Назови сроки, требования и документы для подачи." }); composer.current?.focus(); }}><ToolIcon name="procurement" />Разобрать закупку</button>
+            <button type="button" className="secondary" disabled={busy} onClick={() => { updateDraft({ text: "Помоги составить коммерческое предложение. Какие данные ещё нужны?" }); composer.current?.focus(); }}><ToolIcon name="proposals" />Составить КП</button>
           </div>}
         </div>}
         {archived && !exchanges.length && <p className="iw-chat-empty">{draft.text || (selected ? "Черновик" : "Архив пуст")}</p>}
@@ -517,7 +517,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
               {missingFiles.includes(exchange) && !archived && modelReady && <button type="button" className="secondary iw-chat-restore-files" disabled={busy || !attachmentsAllowed} onClick={() => void restoreLegacy(exchange)}>Подключить исходники</button>}</>}
             {!archived && <div className="iw-chat-utilities"><button type="button" disabled={busy || taskBusy} title="Изменить в копии чата" onClick={() => void branch(index, false)}>Изменить</button></div>}
           </div>
-          <div className="iw-chat-answer"><span className="iw-chat-author">Помощник СБК</span><ChatAnswer text={exchange.answer} />
+          <div className="iw-chat-answer"><span className="iw-chat-author"><ToolIcon name="intelligence" width={16} height={16} />Помощник СБК</span><ChatAnswer text={exchange.answer} />
             {exchange.excerpts && <CitationNotice exchange={exchange} />}
             {exchange.excerpts && <details className="iw-chat-excerpts">
               <summary>Фрагменты из файлов · {exchange.excerpts.length}</summary>
@@ -551,7 +551,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
           <div className="iw-chat-question"><span className="iw-chat-author">Вы</span><div>{pending.question}</div>
             {pending.files.length > 0 && <ul className="iw-chat-file-names">{pending.files.map((file, i) => <li key={i}>{file}</li>)}</ul>}
           </div>
-          <div className="iw-chat-answer"><span className="iw-chat-author">Помощник СБК</span>
+          <div className="iw-chat-answer"><span className="iw-chat-author"><ToolIcon name="intelligence" width={16} height={16} />Помощник СБК</span>
             {pending.answer ? <div className="iw-chat-answer-text">{pending.answer.replace(/\[\[СБК:[^\n]*$/gimu,"")}</div>
               : <Waiting start={pending.start} stage={pending.stage} />}
             {pending.excerpts && <details className="iw-chat-excerpts">

@@ -107,10 +107,11 @@ export function calculationMessage(result: CalculationResult, vat: VatRate) {
   const format = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
   const amount = (n: number) => format.format(n) + " ₽";
   return [
-    "Тендерный калькулятор СБК",
+    "Калькулятор СБК",
     `Цена с НДС ${vat}% — ${amount(result.priceGross)}`,
     `Цена без НДС — ${amount(result.priceNet)}`,
     `Полные затраты — ${amount(result.fullCosts)}`,
+    ...(result.overheadCost > 0 ? [`В том числе косвенные расходы — ${amount(result.overheadCost)}`] : []),
     `Прибыль — ${amount(result.profit)}`,
     `Маржа — ${format.format(result.margin)}%`,
   ].join("\n");

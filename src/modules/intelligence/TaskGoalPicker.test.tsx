@@ -27,13 +27,13 @@ describe("task goal picker presentation", () => {
   it("renders the controlled selected order and offers only missing goals for addition", () => {
     const html = render(["proposals", "contracts"]);
     const selected = html.slice(html.indexOf("<ol"), html.indexOf("</ol>"));
-    expect(selected.indexOf("Коммерческое предложение")).toBeLessThan(selected.indexOf("Опыт по договорам"));
+    expect(selected.indexOf("Коммерческое предложение")).toBeLessThan(selected.indexOf("Реестр договоров"));
     expect(html).toContain("Выбрано результатов: 2");
     expect(html).toContain('aria-label="Убрать результат: Коммерческое предложение"');
-    expect(html).toContain('aria-label="Убрать результат: Опыт по договорам"');
+    expect(html).toContain('aria-label="Убрать результат: Реестр договоров"');
     expect(html).toContain("Заполнить реестр по существующим договорам");
     expect(html).not.toContain('aria-label="Добавить результат: Коммерческое предложение"');
-    expect(html).not.toContain('aria-label="Добавить результат: Опыт по договорам"');
+    expect(html).not.toContain('aria-label="Добавить результат: Реестр договоров"');
     expect(html).toContain('aria-label="Добавить результат: Карточки сотрудников"');
     expect(html).toContain('aria-expanded="false"');
     expect(html).toMatch(/role="group" aria-label="Доступные результаты" hidden=""/);

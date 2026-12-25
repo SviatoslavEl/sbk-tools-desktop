@@ -5,11 +5,56 @@ import type { ProcurementData } from "../procurement/types";
 import type { ProposalData } from "./types";
 import { procurementProposalPrices, proposalFromProcurement } from "./sources";
 
-export function ProcurementProposalSource({ data, recordId, onClose, onCreate }: { data:ProcurementData;recordId:string;onClose:()=>void;onCreate:(proposal:ProposalData)=>void }) {
+interface Props {
+  data: ProcurementData;
+  recordId: string;
+  onClose: () => void;
+  onCreate: (proposal:ProposalData) => void;
+  onReview?: (sourceId:string, field:string) => void;
+}
+
+export function ProcurementProposalSource({ data, recordId, onClose, onCreate, onReview }: Props) {
   const options = procurementProposalPrices(data);
-  const [sourceId, setSourceId] = useState("");
+  const chosen = options.filter(row=>row.selected);
+  const [sourceId, setSourceId] = useState(chosen.length === 1 ? chosen[0].id : "");
   const [error, setError] = useState("");
   const [confirmLoss, setConfirmLoss] = useState(false);
-  const loss = options.find((option) => option.id === sourceId)?.loss;
-  return <Dialog title="Цена для коммерческого предложения" onClose={onClose} width="620px"><div className="dialog-body"><p>Закупка: {data.name}. Выберите источник цены явно. НМЦ и внутренние затраты в КП не переносятся.</p><label>Источник<select value={sourceId} onChange={(event) => { setSourceId(event.target.value); setConfirmLoss(false); }}><option value="">Выберите источник</option>{options.map((option) => <option key={option.id} value={option.id}>{option.label} — {groupNumberText(option.price)} ₽{option.loss ? " · ниже затрат" : ""}</option>)}</select></label>{!options.length && <p>Нет пригодного сценария или снимка расчёта. Добавьте его в закупку либо создайте КП вручную.</p>}{loss && <label className="checkbox-row"><input type="checkbox" checked={confirmLoss} onChange={(event) => setConfirmLoss(event.target.checked)} />Подтверждаю перенос цены ниже рассчитанных затрат в черновик КП.</label>}{error && <p role="alert">{error}</p>}</div><footer className="dialog-actions"><button className="secondary" type="button" onClick={onClose}>Отмена</button><button className="primary" disabled={!sourceId || Boolean(loss && !confirmLoss)} type="button" onClick={() => { if (loss && !confirmLoss) return; try { onCreate(proposalFromProcurement(data,sourceId,recordId)); } catch (reason) { setError(String(reason)); } }}>Создать черновик КП</button></footer></Dialog>;
+  const selected = options.find(option=>option.id === sourceId);
+  const loss = selected?.available && selected.loss;
+  const hasAvailable = options.some(option=>option.available);
+  const create = () => {
+    if (loss && !confirmLoss) return;
+    try { onCreate(proposalFromProcurement(data,sourceId,recordId)); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+  };
+  return <Dialog title="Цена для коммерческого предложения" onClose={onClose} width="620px">
+    <div className="dialog-body">
+      <p>Закупка «{data.name}». Проверьте источник итоговой цены. НМЦ и внутренние затраты в КП не переносятся.</p>
+      <label>Источник
+        <select value={sourceId} disabled={!hasAvailable} onChange={(event) => {
+          setSourceId(event.target.value); setConfirmLoss(false); setError("");
+        }}>
+          <option value="">Выберите источник</option>
+          {options.map(option => <option key={option.id} value={option.id} disabled={!option.available}>
+            {option.label} — {option.available ? groupNumberText(option.gross) + " ₽" + (option.loss ? " · ниже затрат" : "") : "требует проверки"}
+          </option>)}
+        </select>
+      </label>
+      {!hasAvailable && <p>Нет готовых источников цены. Исправьте сценарий или добавьте проверенный расчёт.</p>}
+      {options.map(option => !option.available && <div className="notice warning" key={option.id}>
+        {onReview ? <button className="secondary small" type="button" onClick={()=>onReview(option.id, option.field)}>Открыть · {option.label}</button>
+          : <strong>{option.label}</strong>}
+        <span>{option.issue}</span>
+      </div>)}
+      {loss && <label className="checkbox-row">
+        <input type="checkbox" checked={confirmLoss} onChange={event=>setConfirmLoss(event.target.checked)} />
+        Подтверждаю перенос цены ниже рассчитанных затрат в черновик КП.
+      </label>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+    <footer className="dialog-actions">
+      <button className="secondary" type="button" onClick={onClose}>Отмена</button>
+      <button className="primary" disabled={!selected?.available || Boolean(loss && !confirmLoss)} type="button" onClick={create}>Создать черновик КП</button>
+    </footer>
+  </Dialog>;
 }
