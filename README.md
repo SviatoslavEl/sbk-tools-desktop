@@ -1,8 +1,8 @@
 # СБК Инструменты
 
-Версия проекта **3.2.0** для Windows x64 и macOS на Apple Silicon.
+Версия проекта **3.2.1** для Windows x64 и macOS на Apple Silicon.
 
-[Что изменилось в 3.2.0](docs/releases/v3.2.0.md) · [Как обновиться с 3.0.4](docs/upgrade-3.0.4-to-3.1.0.md) · [Опубликованные версии](https://github.com/SviatoslavEl/sbk-tools-desktop/releases)
+[Что изменилось в 3.2.1](docs/releases/v3.2.1.md) · [Как обновиться с 3.0.4](docs/upgrade-3.0.4-to-3.1.0.md) · [Опубликованные версии](https://github.com/SviatoslavEl/sbk-tools-desktop/releases)
 
 ## Возможности
 

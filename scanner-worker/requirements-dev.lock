@@ -1,6 +1,7 @@
 -e .
 pytest==8.4.0
 ruff==0.11.13
-Nuitka==2.8.10
+Nuitka==2.8.10; sys_platform != "darwin"
+Nuitka==4.4.4; sys_platform == "darwin"
 ordered-set==4.1.0
 zstandard==0.23.0

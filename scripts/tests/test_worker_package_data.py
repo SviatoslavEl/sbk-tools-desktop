@@ -51,6 +51,18 @@ class WorkerPackageDataTests(unittest.TestCase):
             self.assertLess(job.index(build), job.index("python scripts/smoke_intelligence_extraction.py --worker"))
             self.assertEqual(job.count("python scripts/smoke_intelligence_extraction.py --worker"), 2)
 
+    def test_final_mac_checks_use_the_engine_at_the_actual_bundle_path(self) -> None:
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        final = workflow.split("      - name: Test final macOS app scanner runtime", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("СБК Инструменты.app", final)
+        self.assertIn('ENGINE="$RUNTIME/resources/engine/sbk-document-engine"', final)
+        self.assertIn('python scripts/check_document_engine.py --worker "$WORKER" --runtime "$RUNTIME"', final)
+        for script in ("smoke_preview_preparation", "smoke_proposals", "smoke_intelligence_extraction"):
+            self.assertIn(f'python scripts/{script}.py --worker "$ENGINE"', final)
+        for operation in ("preview", "process"):
+            self.assertIn(f'"$ENGINE" {operation} --config', final)
+        self.assertEqual(final.count('verify_runtime_manifest.py --root "$RUNTIME" --worker "$WORKER"'), 2)
+
     def test_fresh_runtime_includes_templates_and_fonts_and_rejects_stale_resources(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             runtime = Path(temporary)
