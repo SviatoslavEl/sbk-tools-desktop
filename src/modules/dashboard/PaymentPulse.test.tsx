@@ -126,4 +126,17 @@ describe("Главная · графики контроля оплат", () => {
     const s = calculatePayments(records, operations, query);
     expect(renderToStaticMarkup(<PaymentPulse receipts={s} loading={false} error={false} />)).toContain("На сверку");
   });
+
+  it("не называет компенсированные операции в один день отсутствием движения", () => {
+    const { records, operations, query } = controlExample();
+    const payment = operations[1];
+    operations.push({ ...payment, id: "refund", refundOf: payment.id, reason: "Излишек",
+      allocations: payment.allocations.map(a => ({ ...a, id: "refund-a" })) });
+    const receipts = calculatePayments(records, operations, query);
+    expect(receipts.totals[0].turnover).toBe(0);
+    expect(detailItems(receipts, { kind: "turnover", title: "" })).toHaveLength(2);
+    const html = renderToStaticMarkup(<PaymentPulse receipts={receipts} loading={false} error={false} />);
+    expect(html).toContain("Поступления равны возвратам");
+    expect(html).not.toContain("Пока нет движения");
+  });
 });

@@ -7,6 +7,10 @@ import { setViewStateWorkspace } from "../../hooks/useViewState";
 import { ConfirmDialog } from "../../components/Dialog";
 
 const hooks = vi.hoisted(() => ({ editor: true, index: 0, values: [] as unknown[], companies: [] as CompanyCard[], archive: vi.fn(), loading: false, error: "" }));
+const excel = vi.hoisted(() => ({ choose: vi.fn(), write: vi.fn(), reveal: vi.fn() }));
+vi.mock("../../lib/files", () => ({ chooseSavePath: excel.choose }));
+vi.mock("../../lib/storage", () => ({ getWorkspaceInfo: async () => ({ editor: hooks.editor }), writeXlsx: excel.write }));
+vi.mock("../../lib/networkDiagnostics", async original => ({ ...await original<typeof import("../../lib/networkDiagnostics")>(), invoke: excel.reveal }));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(), useEffect: vi.fn(), useMemo: (fn: () => unknown) => fn(),
   useRef: (initial: unknown) => { const index = hooks.index++; if (!(index in hooks.values)) hooks.values[index] = { current: initial }; return hooks.values[index]; },
@@ -69,8 +73,72 @@ describe("counterparty batch actions use only explicit checkboxes", () => {
 });
 
 import { CompanyExcelDialog } from "./CompanyExcelDialog";
+import { SortableHeader } from "../../components/SortableHeader";
+import { VersionHistory } from "../../components/VersionHistory";
+import { companyColumnLabels, companyExportSets, defaultCompanyColumns, exportCompanyFile, personalColumns, type CompanyColumn } from "./companyExport";
 describe("Кнопки выбора страниц и выгрузки XLSX",()=>{
   afterEach(()=>{hooks.editor = true; setViewStateWorkspace("");vi.unstubAllGlobals()});
+  it("исключает из отмеченных карточку, которая после обновления больше не попадает в выборку", () => {
+    hooks.values = []; hooks.loading = false; hooks.error = "";
+    setViewStateWorkspace("companies-refresh");
+    hooks.companies = ["Клиент", "Вторая"].map(name => ({ ...emptyCompany(), name }));
+    find(render(), (_, props) => props["aria-label"] === "Выбрать контрагента Клиент")!.onChange!({ target: { checked: true, value: "" } });
+    hooks.companies = [{ ...hooks.companies[0], scope: "internal" }, hooks.companies[1]];
+    expect(text(render())).toContain("выбрано: 0");
+    find(render(), (kind, props) => kind === "button" && text(props.children) === "Выгрузить в Excel")!.onClick!();
+    const dialog = find(render(), kind => kind === CompanyExcelDialog) as unknown as Parameters<typeof CompanyExcelDialog>[0];
+    expect(dialog.sets.selected).toEqual([]);
+    expect(dialog.sets.filtered.map(company => company.name)).toEqual(["Вторая"]);
+  });
+  it.each([true, false])("проверяет первую, среднюю и последнюю строки после отбора и сортировки (редактор %s)", async editor => {
+    hooks.values = []; hooks.loading = false; hooks.error = ""; hooks.editor = editor;
+    setViewStateWorkspace("companies-positions-" + editor);
+    vi.stubGlobal("document", { body: {} });
+    hooks.companies = [4, 1, 6, 3, 5, 2, 7].map(n => ({
+      ...emptyCompany("2028-02-29", "id-" + n), name: "Тест " + n, inn: String(n).padStart(10, "0"),
+      notes: n === 2 || n === 6 ? "" : "Метка",
+    }));
+    const button = (label: string) => find(render(), (kind, props) => kind === "button" && text(props.children) === label)!;
+    const sort = () => {
+      const props = find(render(), kind => kind === SortableHeader) as unknown as Parameters<typeof SortableHeader>[0];
+      find(SortableHeader(props), kind => kind === "button")!.onClick!();
+    };
+    const rows = () => (find(render(), kind => kind === "tbody")!.children as ReactNode[]);
+    for (const [mode, ordered] of [["initial", [1, 2, 3, 4, 5, 6, 7]], ["filtered", [7, 5, 4, 3, 1]]] as const) {
+      if (mode === "filtered") {
+        find(render(), (kind, props) => kind === "input" && !!props.placeholder?.startsWith("Компания"))!.onChange!({ target: { value: "Метка", checked: false } });
+        sort();
+      }
+      expect(rows()).toHaveLength(ordered.length);
+      for (const i of [0, Math.floor(ordered.length / 2), ordered.length - 1]) {
+        const row = rows()[i];
+        const id = "id-" + ordered[i];
+        const history = find(row, kind => kind === VersionHistory) as unknown as Parameters<typeof VersionHistory>[0];
+        expect(history.id).toBe("company:" + id);
+        for (const label of ["Тест " + ordered[i], "Открыть"]) {
+          find(row, (kind, props) => kind === "button" && text(props.children) === label)!.onClick!();
+          const form = find(render(), kind => kind === CompanyEditor) as unknown as Parameters<typeof CompanyEditor>[0];
+          expect(form.company.id).toBe(id);
+          expect(form.readOnly).toBe(!editor);
+          form.onClose();
+        }
+        find(row, kind => kind === "input")!.onChange!({ target: { checked: true, value: "" } });
+      }
+      expect(text(render())).toContain("выбрано: 3");
+      button("Выгрузить в Excel").onClick!();
+      const dialog = find(render(), kind => kind === CompanyExcelDialog) as unknown as Parameters<typeof CompanyExcelDialog>[0];
+      const write = vi.fn();
+      const selected = dialog.sets.selected;
+      const result = await exportCompanyFile({ selected, directory: hooks.companies, columns: ["id", "inn", "createdAt"], editor,
+        choose: async () => "Тестовый справочник.xlsx", fresh: async () => ({ companies: hooks.companies, editor }), write });
+      expect(result?.count).toBe(3);
+      expect(write).toHaveBeenCalledOnce();
+      expect(write.mock.calls[0][1].rows.slice(1)).toEqual((mode === "initial" ? [1, 4, 7] : [7, 4, 1]).map(n => ["id-" + n, String(n).padStart(10, "0"), "2028-02-29"]));
+      dialog.onClose();
+      button("Снять выбор").onClick!();
+      expect(text(render())).toContain("выбрано: 0");
+    }
+  });
   it.each([true, false])("проверяет 75 внешних и 4 внутренних, поиск и открытие в нужном режиме (редактор %s)", editor => {
     hooks.values = []; hooks.loading = false; hooks.error = ""; hooks.editor = editor;
     setViewStateWorkspace("companies-79-" + editor);
@@ -112,5 +180,82 @@ describe("Кнопки выбора страниц и выгрузки XLSX",()=
     expect(dialog.sets.all.map(c=>c.id)).toEqual(["id-0","id-1","id-2","id-3","id-4"]);
     expect(dialog.sets.filtered.map(c=>c.id)).toEqual(["id-0","id-1","id-2"]);
     expect(dialog.sets.selected.map(c=>c.id)).toEqual(["id-0","id-2"]);
+  });
+});
+
+describe("Диалог Excel и смена прав", () => {
+  const cards = Array.from({ length: 7 }, (_, i) => ({
+    ...emptyCompany("2028-02-29", "id-" + i), name: "Компания " + i, inn: String(i).padStart(10, "0"), archived: i === 6,
+  }));
+  const sets = companyExportSets(cards, cards.slice(0, 5), new Set(["id-0", "id-2", "id-4"]), false);
+  const onClose = vi.fn();
+  const path = "Справочник филиалов.xlsx";
+  const view = () => {
+    hooks.index = 0;
+    return CompanyExcelDialog({ companies: cards, sets, archived: false, fresh: async () => cards, onClose });
+  };
+  const input = (label: string) => {
+    const target = find(view(), (kind, props) => kind === "label" && text(props.children) === label)!;
+    return find(target.children, kind => kind === "input")! as Props & { checked: boolean };
+  };
+  const button = (label: string) => find(view(), (kind, props) => kind === "button" && text(props.children) === label)!;
+  const toggle = (label: string, checked: boolean) => input(label).onChange!({ target: { checked, value: "" } });
+  beforeEach(() => {
+    hooks.editor = true; hooks.values = [];
+    excel.choose.mockReset().mockResolvedValue(path);
+    excel.write.mockReset().mockResolvedValue(undefined);
+    excel.reveal.mockReset().mockResolvedValue(undefined);
+    onClose.mockReset();
+  });
+  afterEach(() => { hooks.editor = true; });
+  it.each([["Текущая выборка", 5], ["Весь список", 6], ["Только отмеченные", 3]] as const)("выгружает %s без дубля при двух быстрых нажатиях", async (label, count) => {
+    toggle(label + " (" + count + ")", true);
+    const save = button("Сохранить XLSX");
+    save.onClick!(); save.onClick!();
+    expect(text(view())).toContain("Сохраняем…");
+    await vi.waitFor(() => expect(text(view())).toContain("Выгружено компаний · " + count));
+    expect(excel.choose).toHaveBeenCalledOnce();
+    expect(excel.write).toHaveBeenCalledOnce();
+    const [output, data] = excel.write.mock.calls[0];
+    expect(output).toBe(path);
+    expect(data.rows.slice(1).map((row: string[]) => row[1])).toEqual((count === 3 ? [0,2,4] : Array.from({length:count}, (_, i) => i)).map(n => "Компания " + n));
+    button("Открыть папку").onClick!();
+    expect(excel.reveal).toHaveBeenCalledWith("reveal_exported_xlsx", { path });
+    button("Закрыть").onClick!();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+  it("снимает и возвращает каждую колонку, запрещает пустой набор и проверяет заголовки всех 16 колонок", async () => {
+    const columns = Object.keys(companyColumnLabels) as CompanyColumn[];
+    for (const key of defaultCompanyColumns) toggle(companyColumnLabels[key], false);
+    expect(button("Сохранить XLSX").disabled).toBe(true);
+    for (const key of columns) {
+      const label = companyColumnLabels[key];
+      toggle(label, true); expect(input(label).checked).toBe(true);
+      toggle(label, false); expect(input(label).checked).toBe(false);
+      toggle(label, true);
+    }
+    button("Сохранить XLSX").onClick!();
+    await vi.waitFor(() => expect(excel.write).toHaveBeenCalledOnce());
+    expect(excel.write.mock.calls[0][1].rows[0]).toEqual(Object.values(companyColumnLabels));
+  });
+  it("при переходе в просмотр снимает закрытые поля и позволяет сохранить доступные", async () => {
+    for (const key of personalColumns) toggle(companyColumnLabels[key], true);
+    hooks.editor = false;
+    for (const key of personalColumns) expect(input(companyColumnLabels[key])).toMatchObject({ checked: false, disabled: true });
+    button("Сохранить XLSX").onClick!();
+    await vi.waitFor(() => expect(excel.write).toHaveBeenCalledOnce());
+    expect(excel.write.mock.calls[0][1].rows[0]).toEqual(defaultCompanyColumns.map(key => companyColumnLabels[key]));
+  });
+  it("позволяет отменить выбор пути и исправить неверное расширение без потери набора", async () => {
+    toggle("Только отмеченные (3)", true);
+    excel.choose.mockResolvedValueOnce(null).mockResolvedValueOnce("test.csv");
+    button("Сохранить XLSX").onClick!();
+    await vi.waitFor(() => expect(button("Сохранить XLSX").disabled).toBe(false));
+    button("Сохранить XLSX").onClick!();
+    await vi.waitFor(() => expect(text(view())).toContain("Укажите расширение .xlsx"));
+    expect(excel.write).not.toHaveBeenCalled();
+    expect(input("Только отмеченные (3)").checked).toBe(true);
+    button("Отмена").onClick!();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });

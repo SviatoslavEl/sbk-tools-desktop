@@ -7,11 +7,13 @@ export function TaskBoard({
   tasks,
   loading,
   errors,
+  partialPayments,
   onNavigate,
 }: {
   tasks: DashboardTask[];
   loading: boolean;
   errors: boolean;
+  partialPayments?: boolean;
   onNavigate?: (tool: DashboardTool, id: string) => void;
 }) {
   const [period, choose] = useState<TaskPeriod | "all">("all");
@@ -112,10 +114,12 @@ export function TaskBoard({
       )}
       {!loading && !errors && !items.length && (
         <p className="empty-inline home-tasks-clear" role="status">
-          <ToolIcon name="check" width={17} height={17} />
-          {period === "all"
-            ? "Нет событий с наступившим сроком или сроком в ближайшие 7 дней."
-            : "В этой группе нет задач."}
+          {!partialPayments && <ToolIcon name="check" width={17} height={17} />}
+          {partialPayments
+            ? "По доступным данным задач на этот срок нет."
+            : period === "all"
+              ? "Нет событий с наступившим сроком или сроком в ближайшие 7 дней."
+              : "В этой группе нет задач."}
         </p>
       )}
     </section>

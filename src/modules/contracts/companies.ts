@@ -1,4 +1,5 @@
 import type { AttachmentInfo, StoredRecord } from "../../lib/storage";
+import { validateStaffEmail } from "../staff/emailValidation";
 import { contractContactSummary, type ContractData } from "./types";
 
 export const affiliationTypes = ["Головная компания", "Дочерняя компания", "Филиал", "Компания группы", "Иная связь"] as const;
@@ -473,8 +474,13 @@ export function updateContractCompanyReference(contract: ContractData, previous:
   };
 }
 
-export function companyRelationshipLabel(company: CompanyCard, companies: CompanyCard[]): string[] {
-  const byId = new Map(companies.filter((item) => !item.accessDenied).map((item) => [item.id, item.name]));
+export function companyNamesById(companies: readonly CompanyCard[]) {
+  return new Map(companies.filter(item => !item.accessDenied).map(item => [item.id, item.name]));
+}
+
+export function companyRelationshipLabel(company: CompanyCard, companies: CompanyCard[] | ReadonlyMap<string, string>): string[] {
+  if (!company.affiliations.length) return [];
+  const byId = Array.isArray(companies) ? companyNamesById(companies) : companies;
   return company.affiliations
     .filter((item) => byId.has(item.targetCompanyId))
     .map((item) => `${item.type}: ${byId.get(item.targetCompanyId)}${item.note.trim() ? ` — ${item.note.trim()}` : ""}`);
@@ -486,6 +492,12 @@ export function validateCompany(company: CompanyCard, companies: CompanyCard[]):
   if (company.scope !== "internal" && company.scope !== "external") errors.push("Укажите, относится компания к внутренней группе или к внешним.");
   const innFormat = validateCompanyInn(company, companies);
   if (innFormat.error) errors.push(innFormat.error);
+  const previous = companies.find(item => item.id === company.id);
+  for (const [index, person] of company.decisionMakers.entries()) {
+    const saved = previous?.decisionMakers.find(item => item.id === person.id);
+    const { error } = validateStaffEmail(person.email, saved?.email);
+    if (error) errors.push(`ЛПР № ${index + 1}. ${error}`);
+  }
   const companyInn = normalizeInn(company.inn);
   const sameRegistration = (item:CompanyCard) => !((company.legalType==="branch" || item.legalType==="branch") &&
     /^\d{9}$/.test(company.kpp) && /^\d{9}$/.test(item.kpp) && item.kpp!==company.kpp);

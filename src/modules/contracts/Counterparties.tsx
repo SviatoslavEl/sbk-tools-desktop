@@ -13,7 +13,7 @@ import { useViewState } from "../../hooks/useViewState";
 import type { IntelligenceHandoff } from "../intelligence/workbenchTypes";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import { CompanyEditor, useCompanyDirectory } from "./CompanyDirectory";
-import { visibleRegistration, companyDocumentFields, companyRelationshipLabel, emptyCompany, type CompanyCard } from "./companies";
+import { visibleRegistration, companyDocumentFields, companyNamesById, companyRelationshipLabel, emptyCompany, type CompanyCard } from "./companies";
 import { useRegistryColumnWidths } from "./RegistryColumnWidths";
 import { RegistryScrollHint } from "./RegistryOverviewCells";
 import type { ContractData } from "./types";
@@ -79,11 +79,13 @@ export function CounterpartiesRegistry({ onPayments, openRecordId, onRecordOpene
     }
     return directory.companies.filter(mayReadCompany).sort((a,b)=>compareSortValues(value(a),value(b),sort.direction)||a.id.localeCompare(b.id));
   },[directory.companies,sort]);
+  const namesById = useMemo(() => companyNamesById(directory.companies), [directory.companies]);
   const filtered = useMemo(() => {
     const needle = search.trim().toLocaleLowerCase("ru-RU");
     return all.filter((company) => {
       if (company.archived !== showArchived) return false;
       if (scope !== "all" && company.scope !== scope) return false;
+      if (!needle) return true;
       const registration=visibleRegistration(company);
       const searchable = [
         company.name, company.shortName, registration.inn, registration.kpp, registration.ogrn,
@@ -92,7 +94,7 @@ export function CounterpartiesRegistry({ onPayments, openRecordId, onRecordOpene
         ...company.decisionMakers.flatMap((person) => [person.fullName, person.position, person.department, person.phone, person.email, person.notes]),
         ...company.authorizedSigners.flatMap((person) => [person.fullName, person.position, person.powerOfAttorneyNumber, person.notes, person.document.fileName || ""]),
       ].join(" ").toLocaleLowerCase("ru-RU");
-      return !needle || searchable.includes(needle) || matchTerms(needle,searchable).kind==="exact";
+      return searchable.includes(needle) || matchTerms(needle,searchable).kind==="exact";
     });
   }, [all, search, scope, showArchived]);
   const sets=useMemo(()=>companyExportSets(all,filtered,selected,showArchived),[all,filtered,selected,showArchived]);
@@ -157,7 +159,7 @@ export function CounterpartiesRegistry({ onPayments, openRecordId, onRecordOpene
             <td>{company.decisionMakers.length ? company.decisionMakers.map((person) => <div className="decision-maker-summary" key={person.id}><strong>{person.fullName || "Без имени"}{person.isPrimary ? " ★" : ""}</strong><small>{person.position || person.department || "Должность не указана"}</small></div>) : "—"}</td>
             <td>{company.scope === "internal" && company.authorizedSigners.length ? company.authorizedSigners.map((person) => <div className="decision-maker-summary" key={person.id}><strong>{person.fullName}</strong><small>{person.powerOfAttorneyNumber ? `Доверенность ${person.powerOfAttorneyNumber}` : "Номер не указан"}{person.document.fileName ? ` · ${person.document.fileName}` : ""}</small></div>) : "—"}</td>
             <td>{company.decisionMakers.map((person) => <small className="company-relation" key={person.id}>{[person.phone, person.email].filter(Boolean).join(" · ")}</small>)}{!company.decisionMakers.length && (company.contact || "—")}</td>
-            <td>{companyRelationshipLabel(company, all).map((label) => <small className="company-relation" key={label}>{label}</small>)}</td>
+            <td>{companyRelationshipLabel(company, namesById).map((label) => <small className="company-relation" key={label}>{label}</small>)}</td>
             <td className="registry-row-actions">
               <div className="row-actions">
                 <button className="secondary small" type="button" aria-label={`${access.editor ? "Редактировать" : "Открыть"} контрагента ${company.name}`} onClick={() => setEditing(company)}>Открыть</button>

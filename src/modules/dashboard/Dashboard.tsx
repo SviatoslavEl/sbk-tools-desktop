@@ -3,6 +3,7 @@ import { calculatePayments } from "../payments/engine";
 import { todayIso } from "../payments/calendar";
 import { formatMoney } from "../payments/money";
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { networkAccessIsPaused } from "../../lib/networkDiagnostics";
 import { useRecords } from "../../hooks/useRecords";
 import { getWorkspaceInfo, readDraft, type WorkspaceInfo } from "../../lib/storage";
 import { watchWorkspaceRead } from "../../lib/workspaceRefresh";
@@ -226,8 +227,14 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
   const cards = alerts
     .filter((card) => alertVisible(card.id))
     .map((card) => ({ ...card, title: alertTitles[card.id] }));
-  const loading = [procurements, contracts, staff, calculations].some((store) => store.loading);
+  const stores = [procurements, contracts, staff, calculations];
+  const loading = stores.some((store) => store.loading);
+  const offline = networkAccessIsPaused();
+  const partialPayments = (visible.includes("tasks") || alertVisible("overdue")) &&
+    receipts?.totals.some((total) => total.checked < total.count);
+  const clearCards = cards.filter((card) => !card.count && !(partialPayments && card.id === "overdue"));
   const errors = [
+    offline && stores.some((store) => store.stale) && "Нет связи с рабочей папкой.",
     sources.workspace && workspaceError,
     sources.draft && draftError,
     procurements.error,
@@ -253,11 +260,19 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
         visibleMeasures={layout.items.payments}
         receipts={receipts}
         loading={contracts.loading}
-        error={!!contracts.error}
+        error={!!contracts.error || (offline && contracts.stale)}
         go={onNavigate ? (id) => onNavigate("payments", id) : undefined}
       />
     ),
-    tasks: <TaskBoard tasks={tasks} loading={loading} errors={!!errors.length} onNavigate={onNavigate} />,
+    tasks: (
+      <TaskBoard
+        tasks={tasks}
+        loading={loading}
+        errors={!!errors.length}
+        partialPayments={partialPayments}
+        onNavigate={onNavigate}
+      />
+    ),
     registries: (
       <div className="home-side">
         <h2>
@@ -279,7 +294,7 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
               </span>
               <span>
                 <small>{itemTitles.registries[tool]}</small>
-                <strong>{store.loading || store.error ? "—" : store.records.length}</strong>
+                <strong>{store.loading || store.error || (offline && store.stale) ? "—" : store.records.length}</strong>
               </span>
               <ToolIcon name="arrow-right" />
             </button>
@@ -369,19 +384,14 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
             </div>
           </>
         )}
-        {!loading && !errors.length && cards.some((card) => card.count === 0) && (
+        {!loading && !errors.length && clearCards.length > 0 && (
           <details className="dashboard-clear-summary">
             <summary>
               <ToolIcon name="check" width={15} height={15} />
-              Без событий: {cards.filter((card) => card.count === 0).length} из {cards.length}{" "}
+              Без событий: {clearCards.length} из {cards.length}{" "}
               <ToolIcon name="chevron-right" width={14} height={14} />
             </summary>
-            <p>
-              {cards
-                .filter((card) => card.count === 0)
-                .map((card) => card.title)
-                .join(" · ")}
-            </p>
+            <p>{clearCards.map((card) => card.title).join(" · ")}</p>
           </details>
         )}
       </>
@@ -461,8 +471,13 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
     <div className="module-stack dashboard-module">
       {errors.length > 0 && (
         <div className="notice error" role="alert">
-          {[...new Set(errors)].join(" ")} Показаны последние полученные сведения; отсутствие событий не подтверждено.
+          {[...new Set(errors)].join(" ")} Данные могут быть неполными. Отсутствие событий не подтверждено.
         </div>
+      )}
+      {partialPayments && !loading && !errors.length && (
+        <p className="help-text" role="status">
+          Есть несверенные договоры. Список просроченных платежей может быть неполным.
+        </p>
       )}
       {rows}
     </div>

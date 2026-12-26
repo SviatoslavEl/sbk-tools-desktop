@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Dialog } from "../../components/Dialog";
 import { chooseSavePath } from "../../lib/files";
 import { invoke } from "../../lib/networkDiagnostics";
@@ -14,7 +14,13 @@ export function CompanyExcelDialog({ sets, companies, archived, fresh, onClose }
 }) {
   const {editor}=useWorkspaceAccess();
   const [mode,setMode]=useState<keyof typeof modes>("filtered");
-  const [columns,setColumns]=useState<CompanyColumn[]>([...defaultCompanyColumns]);
+  const [chosen,setColumns]=useState<CompanyColumn[]>([...defaultCompanyColumns]);
+  const columns = editor ? chosen : chosen.filter(key => !personalColumns.includes(key));
+  useEffect(() => {
+    // Permission might return while this dialog remains open. Personal data
+    // must be checked explicitly again after the loss of editor access.
+    if (!editor) setColumns(previous => previous.filter(key => !personalColumns.includes(key)));
+  }, [editor]);
   const [error,setError]=useState("");
   const [receipt,setReceipt]=useState<{path:string;count:number}|null>(null);
   const [busy,setBusy]=useState(false);

@@ -4,6 +4,9 @@ import { invoke as nativeInvoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { applyNetworkAccessStatus, openNetworkDiagnosticsEvent, type DiagnosticStatus, type NetworkAccessStatus } from "../../lib/networkDiagnostics";
 import { NetworkDiagnosticsPanel, NetworkOfflineNotice } from "./NetworkDiagnosticsPanel";
+import { OwnerPanel } from "./OwnerPanel";
+import { OwnerRecoveryDialog } from "./OwnerRecoveryDialog";
+import { ConfirmDialog } from "../../components/Dialog";
 import { useRecords } from "../../hooks/useRecords";
 import type { WorkspaceInfo } from "../../lib/storage";
 // @ts-expect-error Node built-ins are provided by the test runner.
@@ -15,6 +18,7 @@ const hooks = vi.hoisted(() => ({ cursor: 0, changed: false,
 vi.mock("react", async (original) => {
   const same = (a?: readonly unknown[], b?: readonly unknown[]) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
   return { ...await original<typeof import("react")>(),
+    useId: () => "synthetic-panel",
     useState: (initial: unknown) => { const i = hooks.cursor++; if (!hooks.slots[i]) hooks.slots[i] = { value: typeof initial === "function" ? initial() : initial }; return [hooks.slots[i].value, (next: unknown) => { const value = typeof next === "function" ? next(hooks.slots[i].value) : next; if (!Object.is(value, hooks.slots[i].value)) { hooks.slots[i].value = value; hooks.changed = true; } }]; },
     useRef: (initial: unknown) => { const i = hooks.cursor++; if (!hooks.slots[i]) hooks.slots[i] = { value: { current: initial } }; return hooks.slots[i].value; },
     useCallback: (callback: unknown, deps?: readonly unknown[]) => { const i = hooks.cursor++; if (!hooks.slots[i] || !same(hooks.slots[i].deps, deps)) hooks.slots[i] = { value: callback, deps }; return hooks.slots[i].value; },
@@ -40,7 +44,7 @@ const workspace = (patch: Partial<WorkspaceInfo> = {}): WorkspaceInfo => ({ root
 beforeEach(() => {
   vi.useFakeTimers(); hooks.cursor = 0; hooks.changed = false; hooks.slots = []; hooks.effects = [];
   const events = new EventTarget();
-  vi.stubGlobal("window", { __TAURI_INTERNALS__: {}, addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events), setInterval, clearInterval });
+  vi.stubGlobal("window", { __TAURI_INTERNALS__: {}, addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events), setInterval, clearInterval, setTimeout, clearTimeout });
   applyNetworkAccessStatus(net("connected")); vi.mocked(nativeInvoke).mockReset(); vi.mocked(save).mockReset();
   vi.mocked(nativeInvoke).mockImplementation(async (command, args) => {
     if (command === "diagnostic_status") return diagnostic();
@@ -299,6 +303,134 @@ describe("network diagnostics panel real handlers and lifecycle", () => {
     expect(text()).toContain("Папка недоступна");
     expect(text()).toContain("Отключение не завершено");
     expect(text()).not.toContain("Подключение восстановлено");
+  });
+});
+
+describe("owner permissions and stale session handling", () => {
+  const info = (token: string) => ({
+    editorBusy: true,
+    editor: { token, owner: { displayName: "Сеанс " + token, userName: "test", deviceName: "demo", startedAt: "2026-01-01" } },
+    events: [{ id: 1, createdAt: "2026-01-01", actor: "demo", action: "owner-setup", reason: "Журнал для проверки" }],
+  });
+  const input = (label: string) => {
+    const row = nodes().find((node) => node.type === "label" && text(node).startsWith(label));
+    if (!row) throw Error("Missing " + label);
+    return nodes(row).find((node) => node.type === "input" || node.type === "textarea")!;
+  };
+  const typeValue = async (label: string, value: string) => {
+    input(label).props.onChange!({ target: { value } });
+    await flush();
+  };
+  const open = async (patch: Partial<WorkspaceInfo> = {}) => {
+    const current = workspace({ ownerConfigured: true, editorBusy: true, editorOwner: info("A").editor.owner, ...patch });
+    component = () => {
+      const children = nodes(OwnerPanel({ workspace: current, expanded: true }));
+      const content = children.find((node) => typeof node.type === "function" && node.type !== NetworkDiagnosticsPanel)!;
+      return (content.type as (props: Props) => ReactNode)(content.props);
+    };
+    vi.mocked(nativeInvoke).mockResolvedValue(info("A"));
+    render(); await flush();
+  };
+  const login = async () => {
+    await open();
+    await typeValue("Пароль владельца", "synthetic owner credential");
+    const click = button("Войти как владелец").props.onClick!;
+    click(); click(); await flush();
+    expect(text()).toContain("Журнал для проверки");
+  };
+  it("discards the open owner session and never reuses owner credentials after disconnect", async () => {
+    await login();
+    await typeValue("Повторите пароль владельца для отзыва", "synthetic confirmation");
+    button("Восстановить завершённый сеанс…").props.onClick!(); await flush();
+    expect(nodes().some((node) => node.type === OwnerRecoveryDialog)).toBe(true);
+    vi.mocked(nativeInvoke).mockClear();
+    applyNetworkAccessStatus(net("disconnecting")); await flush();
+    applyNetworkAccessStatus(net("connected")); await flush();
+    window.dispatchEvent(new Event("focus")); await flush();
+    expect(text()).not.toContain("Журнал для проверки");
+    expect(nodes().some((node) => node.type === OwnerRecoveryDialog)).toBe(false);
+    expect(input("Пароль владельца").props.value).toBe("");
+    expect(nativeInvoke).not.toHaveBeenCalled();
+  });
+  it("ignores an older owner poll after a manual refresh changed the target and cancels outdated confirmation", async () => {
+    await login();
+    await typeValue("Повторите пароль владельца для отзыва", "synthetic confirmation");
+    await typeValue("Причина запроса", "Завершить проверочный сеанс");
+    button("Отозвать текущего редактора…").props.onClick!(); await flush();
+    expect(nodes().some((node) => node.type === ConfirmDialog)).toBe(true);
+    const old = deferred<ReturnType<typeof info>>();
+    vi.mocked(nativeInvoke).mockReturnValueOnce(old.promise).mockResolvedValue(info("B"));
+    window.dispatchEvent(new Event("focus")); await flush();
+    button("Обновить статус").props.onClick!(); await flush();
+    old.resolve(info("A")); await flush();
+    expect(text()).toContain("Сеанс B");
+    expect(input("Повторите пароль владельца для отзыва").props.value).toBe("");
+    expect(nodes().some((node) => node.type === ConfirmDialog)).toBe(false);
+  });
+  it("rejects a late login reply across a network pause", async () => {
+    await open();
+    const late = deferred<ReturnType<typeof info>>();
+    vi.mocked(nativeInvoke).mockReturnValueOnce(late.promise);
+    await typeValue("Пароль владельца", "synthetic credential");
+    button("Войти как владелец").props.onClick!(); await flush();
+    applyNetworkAccessStatus(net("disconnected")); await flush();
+    late.resolve(info("A")); await flush();
+    applyNetworkAccessStatus(net("connected")); await flush();
+    expect(text()).not.toContain("Журнал для проверки");
+    expect(input("Пароль владельца").props.value).toBe("");
+  });
+  it("expires owner after ten minutes even with a manual refresh pending", async () => {
+    await login();
+    const late = deferred<ReturnType<typeof info>>();
+    vi.mocked(nativeInvoke).mockReturnValueOnce(late.promise);
+    button("Обновить статус").props.onClick!(); await flush();
+    vi.advanceTimersByTime(599_999); await flush();
+    expect(text()).toContain("Журнал для проверки");
+    vi.advanceTimersByTime(1); await flush();
+    late.resolve(info("B")); await flush();
+    expect(text()).not.toContain("Журнал для проверки");
+    expect(text()).toContain("10 минут");
+    expect(input("Пароль владельца").props.value).toBe("");
+  });
+  it("requires a complete and valid owner setup, including the protected folder password", async () => {
+    await open({ ownerConfigured: false, editor: true });
+    const disabled = () => button("Настроить владельца").props.disabled;
+    await typeValue("Подтверждение", "НАЗНАЧИТЬ ВЛАДЕЛЬЦА");
+    await typeValue("Новый пароль владельца", "короткий");
+    await typeValue("Повторите пароль владельца", "короткий");
+    expect(disabled()).toBe(true);
+    await typeValue("Новый пароль владельца", "Тестовый владелец");
+    await typeValue("Повторите пароль владельца", "Тестовый владелец");
+    expect(disabled()).toBe(true);
+    await typeValue("Текущий пароль рабочей папки", "test-only");
+    expect(disabled()).toBe(false);
+    const save = button("Настроить владельца").props.onClick!;
+    save(); save(); await flush();
+    expect(nativeInvoke).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(nativeInvoke).mock.calls[0][0]).toBe("setup_workspace_owner");
+    expect(input("Новый пароль владельца").props.value).toBe("");
+    expect(input("Текущий пароль рабочей папки").props.value).toBe("");
+  });
+  it("sends a request without owner authority and requires confirmation for a single targeted revoke", async () => {
+    await login();
+    vi.mocked(nativeInvoke).mockClear();
+    await typeValue("Причина запроса", "  ");
+    expect(button("Попросить освободить редактора").props.disabled).toBe(true);
+    await typeValue("Причина запроса", "задача");
+    const ask = button("Попросить освободить редактора").props.onClick!;
+    ask(); ask(); await flush();
+    expect(nativeInvoke).toHaveBeenCalledExactlyOnceWith("request_editor_release", { password: null, targetToken: "", reason: "задача", revoke: false });
+    expect(button("Отозвать текущего редактора…").props.disabled).toBe(true);
+    await typeValue("Повторите пароль владельца для отзыва", "test-confirm");
+    button("Отозвать текущего редактора…").props.onClick!(); await flush();
+    expect(nativeInvoke).toHaveBeenCalledTimes(1);
+    const dialog = nodes().find((node) => node.type === ConfirmDialog)!.props as unknown as Parameters<typeof ConfirmDialog>[0];
+    dialog.onConfirm(); dialog.onConfirm(); await flush();
+    expect(nativeInvoke).toHaveBeenCalledTimes(2);
+    expect(nativeInvoke).toHaveBeenLastCalledWith("request_editor_release", { password: "test-confirm", targetToken: "A", reason: "задача", revoke: true });
+    expect(input("Повторите пароль владельца для отзыва").props.value).toBe("");
+    button("Выйти").props.onClick!(); await flush();
+    expect(text()).not.toContain("Журнал для проверки");
   });
 });
 

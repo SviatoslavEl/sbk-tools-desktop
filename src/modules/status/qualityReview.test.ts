@@ -186,3 +186,19 @@ describe("manual quality report", () => {
     expect(empty).toEqual({});
   });
 });
+
+it("reopens a reviewed attachment when its observed availability or size changes without a card edit", () => {
+  const input = sample();
+  const document = input.contracts[0].payload.documents[0];
+  document.sizeBytes = 90;
+  const find = () => analyseQuality(input).find(item => item.tool === "contracts" && item.rule === "evidence")!;
+  const today = "2026-01-01";
+  const missing = applyDecision({}, find(), { kind: "confirmed" }, today);
+  expect(decisionFor(missing, find(), today)).toBeDefined();
+  input.sizes.set(document.relativePath!, 40);
+  expect(find().source).toContain("Размер файла");
+  expect(decisionFor(missing, find(), today)).toBeUndefined();
+  const incomplete = applyDecision(missing, find(), { kind: "confirmed" }, today);
+  input.sizes.set(document.relativePath!, 41);
+  expect(decisionFor(incomplete, find(), today)).toBeUndefined();
+});

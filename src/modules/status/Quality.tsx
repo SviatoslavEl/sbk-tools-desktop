@@ -1,10 +1,13 @@
 import { ToolIcon } from "../../components/ToolIcon";
 import { useEffect, useRef, useState } from "react";
 import type { WorkspaceInfo } from "../../lib/storage";
+import { isScheduledWorkspaceRefresh } from "../../lib/workspaceRefresh";
 import {
   decisionFor,
   filterFindings,
   moduleLabels,
+  reviewChanged,
+  type ReviewLedger,
   type Finding,
   type QualityFilters,
   type QualityTool,
@@ -19,6 +22,7 @@ interface Props {
 }
 interface Edit {
   item: Finding;
+  baseline: ReviewLedger[string] | undefined;
   kind: "confirmed" | "rejected" | "deferred" | "reopen";
   reason: string;
   until: string;
@@ -60,7 +64,9 @@ export function Quality({ workspace, connected, onOpen }: Props) {
   useEffect(() => {
     if (!report) return;
     if (!connected) setStale("Потеряно соединение с папкой.");
-    const refresh = () => setStale("Получен сигнал об обновлении данных.");
+    const refresh = (event: Event) => {
+      if (!isScheduledWorkspaceRefresh(event)) setStale("Получен сигнал об обновлении данных.");
+    };
     window.addEventListener("sbk-workspace-refresh", refresh);
     const timer = window.setTimeout(() => setStale("Прошло пять минут с момента проверки."), 300_000);
     return () => {
@@ -70,7 +76,7 @@ export function Quality({ workspace, connected, onOpen }: Props) {
   }, [report, connected]);
 
   const run = async (change?: Edit) => {
-    if (running.current || !connected) return;
+    if (running.current || !connected || (change && (cannotSave || conflict || !report))) return;
     const controller = new AbortController();
     running.current = controller;
     setError("");
@@ -95,13 +101,7 @@ export function Quality({ workspace, connected, onOpen }: Props) {
         setReport(result.report);
         setStale("");
         if (result.conflict) {
-          const prior = `${item.value} · ${item.source}`;
-          const fresh = result.fresh
-            ? `${result.fresh.value} · ${result.fresh.source}`
-            : "замечание больше не обнаружено";
-          setError(
-            `Изменилась карточка, связанная закупка или предыдущее решение. Было «${prior}». Сейчас «${fresh}». Решение не записано. Ваш ввод сохранён ниже.`,
-          );
+          setError("Решение не записано. Ваш ввод сохранён ниже.");
           return;
         }
         setEdit(null);
@@ -143,15 +143,13 @@ export function Quality({ workspace, connected, onOpen }: Props) {
     bid: [...new Map(items.flatMap((i) => i.bids.map((b) => [b.id, b.name] as const))).entries()],
   };
   const changed = edit && report?.findings.find((f) => f.id === edit.item.id);
-  const conflict =
-    edit &&
-    (!changed ||
-      changed.version !== edit.item.version ||
-      changed.value !== edit.item.value ||
-      changed.source !== edit.item.source);
-  const cannotSave = !workspace.editor || !!progress || !!stale || !connected;
+  const currentDecision = changed ? status(changed) : undefined;
+  const latestDecision = edit ? report?.ledger[edit.item.id] : undefined;
+  const conflict = edit && (!changed || reviewChanged(edit.item, changed, edit.baseline, latestDecision));
+  const readOnly = !workspace.editor || !!progress || !connected;
+  const cannotSave = readOnly || !!stale || (edit?.kind === "reopen" && !currentDecision);
   const showActions = (item: Finding) =>
-    setEdit({ item, kind: status(item) ? "reopen" : "confirmed", reason: "", until: "" });
+    setEdit({ item, baseline: report?.ledger[item.id], kind: status(item) ? "reopen" : "confirmed", reason: "", until: "" });
 
   return (
     <section className="surface quality-report" aria-label="Что проверить">
@@ -208,17 +206,34 @@ export function Quality({ workspace, connected, onOpen }: Props) {
                 Решение относится только к этому замечанию. Исправление данных и разрешение на раскрытие оформляются в
                 карточке.
               </p>
+              {conflict && (
+                <div className="notice warning" role="alert">
+                  {changed ? (
+                    <>
+                      <span>Изменились данные или решение. Сверьте изменения перед сохранением.</span>
+                      {(changed.value !== edit.item.value || changed.source !== edit.item.source) && (
+                        <span>Было «{edit.item.value} · {edit.item.source}». Сейчас «{changed.value} · {changed.source}».</span>
+                      )}
+                      <span>
+                        Текущее решение · {currentDecision ? states[currentDecision.kind] : states.pending}
+                        {currentDecision?.kind === "deferred" && ` до ${currentDecision.until}`}
+                        {currentDecision?.kind === "rejected" && ` · ${currentDecision.reason}`}
+                      </span>
+                    </>
+                  ) : "Замечание больше не обнаружено. Закройте форму кнопкой «Отмена»."}
+                </div>
+              )}
               <label>
                 Решение
                 <select
                   value={edit.kind}
-                  disabled={!!progress}
+                  disabled={readOnly}
                   onChange={(e) => setEdit({ ...edit, kind: e.target.value as Edit["kind"] })}
                 >
                   <option value="confirmed">Подтвердить исправление</option>
                   <option value="rejected">Отклонить с причиной</option>
                   <option value="deferred">Отложить до даты</option>
-                  {status(edit.item) && <option value="reopen">Вернуть на проверку</option>}
+                  {(currentDecision || edit.kind === "reopen") && <option value="reopen">Вернуть на проверку</option>}
                 </select>
               </label>
               {edit.kind === "rejected" && (
@@ -227,7 +242,7 @@ export function Quality({ workspace, connected, onOpen }: Props) {
                   <textarea
                     required
                     maxLength={500}
-                    disabled={!!progress}
+                    disabled={readOnly}
                     value={edit.reason}
                     onChange={(e) => setEdit({ ...edit, reason: e.target.value })}
                   />
@@ -238,7 +253,7 @@ export function Quality({ workspace, connected, onOpen }: Props) {
                   Вернуться к проверке
                   <input
                     type="date"
-                    disabled={!!progress}
+                    disabled={readOnly}
                     required
                     value={edit.until}
                     onChange={(e) => setEdit({ ...edit, until: e.target.value })}
@@ -252,7 +267,7 @@ export function Quality({ workspace, connected, onOpen }: Props) {
                     type="button"
                     disabled={cannotSave}
                     onClick={() => {
-                      setEdit({ ...edit, item: changed });
+                      setEdit({ ...edit, item: changed, baseline: latestDecision });
                       setError("");
                     }}
                   >

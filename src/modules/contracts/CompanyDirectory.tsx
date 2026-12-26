@@ -1,4 +1,5 @@
 import { preservePaymentFields } from "./paymentGuard";
+import { validateStaffEmail } from "../staff/emailValidation";
 import { visibleRegistration } from "./companies";
 import {eligibleLicense} from "./evidence";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -29,6 +30,7 @@ import {
   companyAttachmentsChanged,
   companyContentChanged,
   companyDocumentFields,
+  companyNamesById,
   companyUsedAsPerformer,
   companyRelationshipLabel,
   companyInnFormatHint,
@@ -409,6 +411,7 @@ export function CompanyDirectoryDialog({
   const [filter, setFilter] = useState<"all" | "internal" | "external">("all");
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<CompanyCard | null>(null);
+  const namesById = useMemo(() => companyNamesById(companies), [companies]);
   const filtered = useMemo(
     () =>
       companies
@@ -494,7 +497,7 @@ export function CompanyDirectoryDialog({
                   {filtered.map((company) => {
                     const relationships = companyRelationshipLabel(
                       company,
-                      companies,
+                      namesById,
                     );
                     return (
                       <tr key={company.id}>
@@ -581,7 +584,7 @@ export function CompanyDirectoryDialog({
           </div>
         </div>
         <footer className="dialog-actions">
-          <span className="muted">Всего карточек: {companies.filter(company => !company.accessDenied).length}</span>
+          <span className="muted">Всего карточек: {namesById.size}</span>
           <button className="primary" type="button" onClick={onClose}>
             Закрыть
           </button>
@@ -883,7 +886,10 @@ export function CompanyEditor({
         {item.decisionMakers.length === 0 && (
           <div className="empty-inline">Лица, принимающие решения, не указаны.</div>
         )}
-        {item.decisionMakers.map((person) => (
+        {item.decisionMakers.map((person) => {
+          const saved = previous?.decisionMakers.find(entry => entry.id === person.id);
+          const email = validateStaffEmail(person.email, saved?.email);
+          return (
           <CollapsibleEditorBlock
             key={person.id}
             title={person.fullName?.trim() || person.position?.trim() || "Новый контакт"}
@@ -910,7 +916,8 @@ export function CompanyEditor({
               </label>
               <label>
                 E-mail
-                <input type="email" value={person.email} onChange={(event) => update("decisionMakers", item.decisionMakers.map((entry) => entry.id === person.id ? { ...entry, email: event.target.value } : entry))} />
+                <input type="email" value={person.email} aria-invalid={Boolean(email.error)} onChange={(event) => update("decisionMakers", item.decisionMakers.map((entry) => entry.id === person.id ? { ...entry, email: event.target.value } : entry))} />
+                {(email.error || email.warning) && <small className={email.error ? "field-error" : "notice warning"} role="status">{email.error || email.warning}</small>}
               </label>
               <label className="wide">
                 Примечание
@@ -924,7 +931,7 @@ export function CompanyEditor({
               <button className="secondary small danger" type="button" onClick={() => update("decisionMakers", item.decisionMakers.filter((entry) => entry.id !== person.id))}>Удалить ЛПР</button>
             </div>
           </CollapsibleEditorBlock>
-        ))}
+        ); })}
         <div className="inline-heading">
           <div>
             <h3>Аффилированность</h3>

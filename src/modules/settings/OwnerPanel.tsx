@@ -5,6 +5,7 @@ import type { WorkspaceInfo } from "../../lib/storage";
 import { editorStatus } from "../../lib/editorStatus";
 import { OwnerRecoveryDialog, type RecoveryInput } from "./OwnerRecoveryDialog";
 import { NetworkDiagnosticsPanel } from "./NetworkDiagnosticsPanel";
+import { workspacePasswordError } from "./passwordPolicy";
 
 interface OwnerInfo {
   editor?: { token: string; owner: NonNullable<WorkspaceInfo["editorOwner"]> };
@@ -42,8 +43,32 @@ function OwnerPanelContent({ workspace }: { workspace: WorkspaceInfo | null }) {
   const [recoveryTarget, setRecoveryTarget] = useState<OwnerInfo["editor"]>();
   const [revokePassword, setRevokePassword] = useState("");
   const [authenticatedAt, setAuthenticatedAt] = useState(0);
-  const logout = () => { authenticationGeneration.current += 1; setPassword(""); setRevokePassword(""); setInfo(null); setPending(undefined); setRecoveryTarget(undefined); setAuthenticatedAt(0); setInfoError(""); };
+  const statusRequest = useRef(0);
+  const editorToken = useRef<string | undefined>(undefined);
+  const cancelConfirmation = () => {
+    setRevokePassword(""); setPending(undefined); setRecoveryTarget(undefined);
+  };
+  const showStatus = (next: OwnerInfo) => {
+    if (editorToken.current !== next.editor?.token || next.editorStateMessage) cancelConfirmation();
+    editorToken.current = next.editor?.token;
+    setInfo(next); setInfoError("");
+  };
+  const statusFailed = () => {
+    cancelConfirmation();
+    setInfoError("Не удалось обновить сеанс. Действия недоступны до восстановления связи.");
+  };
+  const logout = () => {
+    authenticationGeneration.current++;
+    statusRequest.current++;
+    editorToken.current = undefined;
+    cancelConfirmation();
+    setPassword(""); setRepeat(""); setWorkspacePassword(""); setConfirmation("");
+    setReason(""); setInfo(null); setAuthenticatedAt(0); setInfoError(""); setMessage("");
+  };
   useEffect(() => () => { authenticationGeneration.current += 1; }, []);
+  useEffect(() => {
+    if (network.phase !== "connected") logout();
+  }, [network.phase]);
   useEffect(() => {
     if (!authenticatedAt) return;
     const timer = window.setTimeout(() => { logout(); setMessage("Вход владельца завершён через 10 минут. Войдите снова."); }, Math.max(0, authenticatedAt + 600_000 - Date.now()));
@@ -56,20 +81,22 @@ function OwnerPanelContent({ workspace }: { workspace: WorkspaceInfo | null }) {
     const refresh = async () => {
       if (refreshing || operation.current || networkAccessIsPaused()) return;
       refreshing = true;
+      const request = ++statusRequest.current;
+      const current = () => !cancelled && request === statusRequest.current && !networkAccessIsPaused();
       try {
         const value = await invoke<OwnerInfo>("workspace_owner_info", { password });
-        if (!cancelled && !networkAccessIsPaused()) { setInfo(value); setInfoError(""); }
+        if (current()) showStatus(value);
       } catch {
-        if (!cancelled) { setInfoError("Не удалось обновить сеанс. Действия недоступны до восстановления связи."); setPending(undefined); }
+        if (current()) statusFailed();
       } finally { refreshing = false; }
     };
-    void refresh();
     const timer = window.setInterval(() => void refresh(), 3000);
     window.addEventListener("focus", refresh);
     return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, [authenticatedAt, password, network.phase]);
   const run = async (action: () => Promise<void>) => {
-    if (operation.current) return;
+    if (operation.current || networkAccessIsPaused()) return;
+    statusRequest.current++;
     operation.current = true;
     setBusy(true); setMessage("");
     try { await action(); } catch (error) { setMessage(String(error)); }
@@ -79,8 +106,7 @@ function OwnerPanelContent({ workspace }: { workspace: WorkspaceInfo | null }) {
     const generation = authenticationGeneration.current;
     const value = await invoke<OwnerInfo>("workspace_owner_info", { password });
     if (generation !== authenticationGeneration.current) return;
-    setInfo(value);
-    setInfoError("");
+    showStatus(value);
     setAuthenticatedAt(Date.now());
   });
   const refreshNow = () => run(async () => {
@@ -88,15 +114,19 @@ function OwnerPanelContent({ workspace }: { workspace: WorkspaceInfo | null }) {
     try {
       const value = await invoke<OwnerInfo>("workspace_owner_info", { password });
       if (generation !== authenticationGeneration.current) return;
-      setInfo(value); setInfoError("");
+      showStatus(value);
     } catch (error) {
       if (generation !== authenticationGeneration.current) return;
-      setInfoError("Не удалось обновить сеанс. Действия недоступны до восстановления связи.");
+      statusFailed();
       throw error;
     }
   });
+  const ownerLength = Array.from(password).length;
+  const validPassword = ownerLength >= 12 && ownerLength <= 128 && password === password.trim() && !/\p{Cc}/u.test(password);
+  const validFolderPassword = !workspace?.accessControlled || !workspacePasswordError(workspacePassword);
+  const setupReady = validPassword && password === repeat && validFolderPassword && confirmation === "НАЗНАЧИТЬ ВЛАДЕЛЬЦА" && workspace?.editor && !workspace.ownerConfigured;
   const setup = () => run(async () => {
-    if (password !== repeat) throw new Error("Пароли владельца не совпадают");
+    if (!setupReady) return;
     await invoke("setup_workspace_owner", { password, workspacePassword, confirmation });
     setPassword(""); setRepeat(""); setWorkspacePassword(""); setConfirmation("");
     setMessage("Владелец настроен. Сохраните пароль в своём менеджере паролей. Теперь войдите в панель.");
@@ -118,10 +148,12 @@ function OwnerPanelContent({ workspace }: { workspace: WorkspaceInfo | null }) {
       } finally { setRevokePassword(""); }
     });
   };
-  const validReason = reason.trim().length >= 3 && reason.trim().length <= 500;
+  const reasonLength = Array.from(reason.trim()).length;
+  const validReason = reasonLength >= 3 && reasonLength <= 500;
   const recover = async (input: RecoveryInput) => {
     if (operation.current) throw new Error("Дождитесь завершения текущей операции");
     const generation = authenticationGeneration.current;
+    statusRequest.current++;
     operation.current = true; setBusy(true); setMessage("");
     try {
       const result = await invoke<{ archiveFileName: string; message: string }>("recover_workspace_editor_session", { ...input });
@@ -131,7 +163,7 @@ function OwnerPanelContent({ workspace }: { workspace: WorkspaceInfo | null }) {
       setMessage(`${result.message} Исходная запись сохранена: ${result.archiveFileName}.`);
       try {
         const next = await invoke<OwnerInfo>("workspace_owner_info", { password });
-        if (generation === authenticationGeneration.current) { setInfo(next); setInfoError(""); }
+        if (generation === authenticationGeneration.current) showStatus(next);
       } catch {
         if (generation === authenticationGeneration.current) setInfoError("Восстановление выполнено, но новый статус не получен. Обновите сведения перед входом редактора.");
       }
@@ -147,11 +179,13 @@ function OwnerPanelContent({ workspace }: { workspace: WorkspaceInfo | null }) {
     {!workspace ? <p role="status">Загружаем сведения об общей папке…</p> : !workspace.ownerConfigured ? <fieldset className="settings-form" disabled={busy || !workspace.editor || status.unknown}>
       <p>Первичную настройку выполняет владелец, находясь в режиме редактора. Повторно назначить владельца этим способом нельзя.</p>
       <label>Новый пароль владельца<input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
-      <small>12–128 символов, без управляющих символов и пробелов по краям. Выберите уникальную длинную фразу; встроенного пароля нет.</small>
+      <small className={password && !validPassword ? "field-error" : "help-text"}>От 12 до 128 символов, без управляющих символов и пробелов по краям.</small>
       <label>Повторите пароль владельца<input type="password" autoComplete="new-password" value={repeat} onChange={(e) => setRepeat(e.target.value)} /></label>
+      {repeat && password !== repeat && <small className="field-error">Пароли владельца не совпадают.</small>}
       {workspace?.accessControlled && <label>Текущий пароль рабочей папки<input type="password" autoComplete="current-password" value={workspacePassword} onChange={(e) => setWorkspacePassword(e.target.value)} /></label>}
+      {workspacePassword && !validFolderPassword && <small className="field-error">{workspacePasswordError(workspacePassword)}</small>}
       <label>Подтверждение: введите НАЗНАЧИТЬ ВЛАДЕЛЬЦА<input value={confirmation} onChange={(e) => setConfirmation(e.target.value)} /></label>
-      <button type="button" className="primary" disabled={busy || !workspace?.editor || confirmation !== "НАЗНАЧИТЬ ВЛАДЕЛЬЦА" || !password || password !== repeat} onClick={() => void setup()}>Настроить владельца</button>
+      <button type="button" className="primary" disabled={busy || !setupReady} onClick={() => void setup()}>Настроить владельца</button>
     </fieldset> : <>
       {!info ? <fieldset className="settings-form" disabled={busy}><label>Пароль владельца<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && password) void login(); }} /></label><button type="button" className="primary" disabled={!password} onClick={() => void login()}>Войти как владелец</button></fieldset> : <>
         <p className="help-text">Вход до {new Date(authenticatedAt + 600_000).toLocaleTimeString("ru-RU")}. Сворачивание панели завершает вход.</p>
@@ -167,7 +201,7 @@ function OwnerPanelContent({ workspace }: { workspace: WorkspaceInfo | null }) {
       {info && <details><summary>Журнал администрирования · последние {info.events.length}</summary><div className="table-scroll"><table><thead><tr><th>Когда</th><th>Кто</th><th>Действие</th><th>Причина</th></tr></thead><tbody>{info.events.map((entry) => <tr key={entry.id}><td>{new Date(entry.createdAt).toLocaleString("ru-RU")}</td><td>{entry.actor}</td><td>{actionLabels[entry.action] || entry.action}</td><td>{entry.reason}</td></tr>)}</tbody></table></div></details>}
     </>}
     <details className="owner-panel-help"><summary>Как устроены права и резервирование</summary><p>Защита действует внутри приложения. Прямые права записи в сетевую папку позволяют менять файлы вне программы. Обновите все рабочие места.</p><p>Отзыв касается только выбранного сеанса. Он не передаёт права автоматически: следующий редактор входит с обычным паролем рабочей папки. Удаления базы здесь нет. Служебное хранилище владельца резервируйте вместе с сетевой папкой при закрытых приложениях.</p></details>
-    {pending && <ConfirmDialog title="Отозвать режим редактора?" message={`Редактор: ${pending.owner.displayName}. Причина: ${reason}. Текущая операция записи должна завершиться, затем поддерживающая эту функцию версия перейдёт в просмотр. Несохранённые изменения не будут автоматически записаны. Подтверждаете?`} confirmLabel="Отозвать этот сеанс" onClose={() => setPending(undefined)} onConfirm={revoke} />}
+    {pending && <ConfirmDialog title="Отозвать режим редактора?" message={`Редактор: ${pending.owner.displayName}. Причина: ${reason}. Текущая операция записи должна завершиться, затем поддерживающая эту функцию версия перейдёт в просмотр. Несохранённые изменения не будут автоматически записаны. Подтверждаете?`} confirmLabel="Отозвать этот сеанс" onClose={cancelConfirmation} onConfirm={revoke} />}
     {recoveryTarget && <OwnerRecoveryDialog target={recoveryTarget} busy={busy} onClose={() => setRecoveryTarget(undefined)} onSubmit={recover} />}
   </div>;
 }

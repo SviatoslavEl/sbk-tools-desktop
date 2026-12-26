@@ -2,19 +2,22 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Dashboard } from "./Dashboard";
 import { moveBlock, standardLayout } from "./layout";
+import { controlExample } from "../payments/fixture";
+import { emptyStaff, emptyStaffDocument } from "../staff/types";
 import { emptyProcurement } from "../procurement/types";
 import { scheduledWorkspaceRefresh } from "../../lib/workspaceRefresh";
 
-const state = vi.hoisted(() => ({ loading: false, error: null as string | null, records: {} as Record<string, unknown[]>,
+const state = vi.hoisted(() => ({ stale: "", loading: false, error: null as string | null, records: {} as Record<string, unknown[]>,
   effects: [] as Array<() => (() => void) | void>, workspace: vi.fn(), draft: vi.fn() }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
   useEffect: (run: () => (() => void) | void) => { state.effects.push(run); },
 }));
+vi.mock("../../lib/networkDiagnostics", () => ({ networkAccessIsPaused: () => !!state.stale }));
 vi.mock("../../lib/storage", () => ({ getWorkspaceInfo: state.workspace, readDraft: state.draft }));
-vi.mock("../../hooks/useRecords", () => ({ useRecords: (module: string) => ({ ...state, records: state.records[module] || [] }) }));
+vi.mock("../../hooks/useRecords", () => ({ useRecords: (module: string) => ({ ...state, stale: state.stale === module, records: state.records[module] || [] }) }));
 
 describe("dashboard overview", () => {
-  beforeEach(() => { state.loading = false; state.error = null; state.records = {}; state.effects = []; });
+  beforeEach(() => { state.stale = ""; state.loading = false; state.error = null; state.records = {}; state.effects = []; });
   it("keeps polling workspace metadata while a slow calculator draft read finishes", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("window", Object.assign(new EventTarget(), { setInterval, clearInterval }));
@@ -96,5 +99,46 @@ describe("dashboard overview", () => {
     expect(html.indexOf('aria-label="Рабочая очередь"')).toBeLessThan(html.indexOf('aria-label="Реестры рабочей папки"'));
     expect(html).not.toContain('class="surface dashboard-card');
     expect(html).toContain("Без событий:");
+  });
+
+  it("не объявляет отсутствие событий и нулевой реестр при недоступном источнике без снимка", () => {
+    state.stale = "contract-experience";
+    const html = renderToStaticMarkup(<Dashboard />);
+    expect(html).toContain("Проверьте доступ к данным");
+    expect(html).toContain("Не удалось получить данные договоров");
+    expect(html).not.toMatch(/Нет событий|Без событий|после добавления договоров/);
+    expect(html).toContain("<small>Договоры</small><strong>—</strong>");
+    expect(html).toContain("<small>Сотрудники</small><strong>0</strong>");
+    state.stale = "";
+    expect(renderToStaticMarkup(<Dashboard />)).toContain("Без событий: 7 из 7");
+  });
+  it("не считает отсутствие просрочек подтверждённым при неполной сверке", () => {
+    const { records } = controlExample();
+    delete records[0].payload.payments;
+    records[0].payload.currency = "";
+    records[0].payload.paymentPlannedDate = "";
+    state.records["contract-experience"] = records;
+    const html = renderToStaticMarkup(<Dashboard layout={{ ...standardLayout, hidden: ["payments"],
+      items: { ...standardLayout.items, alerts: ["overdue"] } }} />);
+    expect(html).not.toMatch(/Без событий|Нет событий/);
+    expect(html).toContain("Есть несверенные договоры");
+  });
+  it("убирает прежний сертификат из очереди и напоминаний после продления, сохраняя исходные документы", () => {
+    const old = { ...emptyStaffDocument(), name: "Исторический", expiresDate: "2020-12-10" };
+    const current = { ...emptyStaffDocument(), name: "Действующий", renewalOf: old.id, expiresDate: "2099-12-10" };
+    const documents = [old];
+    state.records.staff = [{ id: "staff", payload: { ...emptyStaff(), fullName: "Сотрудник", documents } }];
+    const render = () => renderToStaticMarkup(<Dashboard onNavigate={vi.fn()} />);
+    const initial = render();
+    expect(initial).toContain("Обновить документ: Исторический");
+    expect(initial).toContain("Сотрудник: Исторический");
+    documents.push(current);
+    expect(render()).not.toContain("Исторический");
+    current.expiresDate = "2021-12-10";
+    const updated = render();
+    expect(updated).toContain("Обновить документ: Действующий");
+    expect(updated).toContain("Сотрудник: Действующий");
+    expect(updated).not.toContain("Исторический");
+    expect(documents).toHaveLength(2);
   });
 });

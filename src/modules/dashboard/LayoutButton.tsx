@@ -251,8 +251,8 @@ function LayoutEditor({ layout, onApply, close }: Props & { close: () => void })
         })}
       </div>
       <div className="home-editor-info" role="status">
-        {error || warning ? (
-          <strong>{error || warning}</strong>
+        {warning || error ? (
+          <strong>{warning || error}</strong>
         ) : (
           notice || "Настройки сохраняются только в вашем профиле на этом компьютере."
         )}

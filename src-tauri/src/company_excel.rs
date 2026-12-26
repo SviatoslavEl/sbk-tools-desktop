@@ -61,6 +61,101 @@ mod tests {
     use std::io::Read;
 
     #[test]
+    fn company_branches_survive_reopen_conflict_and_selected_export() {
+        use crate::{
+            ImportRecord, import_contract_bundle_transaction, open_database,
+            stored_company_directory, update_contract_bundle_transaction,
+        };
+        use serde_json::{Value, json};
+
+        let root = std::env::temp_dir().join(format!("sbk-branches-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("contract-experience")).unwrap();
+        let open = || open_database(&root, "contract-experience").unwrap();
+        let companies: Vec<Value> = (0..=7)
+            .map(|n| {
+                json!({
+                    "id": Uuid::new_v4().to_string(), "name": "ООО «Маяк»",
+                    "scope": if n == 0 { "internal" } else { "external" },
+                    "legalType": if n == 0 { "domestic" } else { "branch" },
+                    "inn": "0000000012", "kpp": format!("{:09}", 10 + n)
+                })
+            })
+            .collect();
+        let directory = json!({"schemaVersion": 3, "companies": companies});
+        let contract_id = Uuid::new_v4().to_string();
+        let contract = |title: &str| ImportRecord {
+            id: contract_id.clone(),
+            title: title.into(),
+            payload: json!({
+                "number":"QA-C-4", "amount":100000,
+                "customerCompanyId":companies[4]["id"],
+                "performingLegalEntityId":companies[0]["id"]
+            }),
+        };
+        let count =
+            import_contract_bundle_transaction(&mut open(), vec![contract("Исходный")], &directory)
+                .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(stored_company_directory(&open()).unwrap(), directory);
+        let mut conflict = directory.clone();
+        conflict["companies"][4]["kpp"] = companies[1]["kpp"].clone();
+        let result = update_contract_bundle_transaction(
+            &mut open(),
+            vec![contract("Конфликт")],
+            &conflict,
+            100,
+        );
+        assert!(result.is_err());
+        let stored = stored_company_directory(&open()).unwrap();
+        assert_eq!(stored, directory);
+        let (title, payload): (String, String) = open()
+            .query_row(
+                "SELECT title, payload FROM records WHERE id=?1",
+                [&contract_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "Исходный");
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap(),
+            contract("Исходный").payload
+        );
+        let mut rows = vec![json!(["ID карточки", "ИНН", "КПП", "Создана"])];
+        for n in [7, 4, 1] {
+            let company = &stored["companies"][n];
+            rows.push(json!([
+                company["id"],
+                company["inn"],
+                company["kpp"],
+                "2028-02-29"
+            ]));
+        }
+        let sheet = serde_json::from_value(json!({
+            "sheetName":"Контрагенты", "rows":rows, "dateColumns":[3]
+        }))
+        .unwrap();
+        let path = root.join(format!("Филиалы_{}.xlsx", "выборка_".repeat(12)));
+        write_xlsx(path.to_string_lossy().to_string(), sheet).unwrap();
+        let mut book = open_workbook_auto(&path).unwrap();
+        let sheet = book.worksheet_range("Контрагенты").unwrap();
+        assert_eq!((sheet.height(), sheet.width()), (4, 4));
+        for (row, n) in [7, 4, 1].into_iter().enumerate() {
+            assert_eq!(
+                sheet[(row + 1, 0)],
+                Data::String(companies[n]["id"].as_str().unwrap().into())
+            );
+            assert_eq!(sheet[(row + 1, 1)], Data::String("0000000012".into()));
+            assert_eq!(sheet[(row + 1, 2)], Data::String(format!("{:09}", 10 + n)));
+            let Data::DateTime(date) = &sheet[(row + 1, 3)] else {
+                panic!("expected Excel date");
+            };
+            assert_eq!(date.as_datetime().unwrap().date().to_string(), "2028-02-29");
+        }
+        drop(book);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn directory_xlsx_three_sets_reopen_as_typed_data() {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         fs::create_dir(&dir).unwrap();

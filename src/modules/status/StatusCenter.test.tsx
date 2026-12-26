@@ -92,3 +92,57 @@ it("distinguishes the incomplete newest file from the last good copy and a misse
   expect(text(card)).toContain("old.sbkbackup");
   expect(text(section("Автоматическое резервирование"))).toContain("Задание ждёт редактора");
 });
+
+it("waits for new access, backup and policy results after reconnect", async () => {
+  health.editor.ownedByThisInstance = true;
+  render(); await flush();
+  expect(primaryText(section("Редактирование базы"))).toContain("Изменения доступны");
+  runtime.paused = true;
+  render(); await flush();
+  let resolve!: (value: WorkspaceHealth) => void;
+  runtime.health.mockReturnValueOnce(new Promise<WorkspaceHealth>(done => { resolve = done; }));
+  runtime.paused = false;
+  render(); await flush();
+  expect(runtime.health).toHaveBeenCalledTimes(2);
+  expect(primaryText(section("Рабочая папка"))).not.toContain("Доступна для чтения");
+  expect(primaryText(section("Редактирование базы"))).not.toContain("Изменения доступны");
+  expect(primaryText(section("Резервная копия"))).not.toContain("Копий не найдено");
+  expect(primaryText(section("Автоматическое резервирование"))).not.toContain("Каждые 24 ч");
+  resolve({ ...health, editor: { busy: false, ownedByThisInstance: false } });
+  await flush();
+  expect(primaryText(section("Рабочая папка"))).toContain("Доступна для чтения");
+  expect(primaryText(section("Редактирование базы"))).toContain("Редактор свободен");
+  expect(primaryText(section("Автоматическое резервирование"))).toContain("Каждые 24 ч");
+});
+
+it("allows settings from an empty session and coalesces rapid refresh clicks before re-render", async () => {
+  render(); await flush();
+  const button = (label: string) => nodes().find(node => node.type === "button" && text(node) === label)!;
+  expect(text(section("Операции этого сеанса"))).toContain("Зафиксированных операций пока нет");
+  button("Настройки и резервные копии").props.onClick!();
+  expect(settings).toHaveBeenCalledOnce();
+  const refresh = button("Проверить сейчас").props.onClick!;
+  runtime.health.mockRejectedValueOnce(new Error("Проверка прервана"));
+  refresh(); refresh(); await flush();
+  expect(runtime.health).toHaveBeenCalledTimes(2);
+  expect(runtime.policy).toHaveBeenCalledTimes(2);
+  expect(text()).toContain("Проверка прервана");
+  button("Проверить сейчас").props.onClick!();
+  await flush();
+  expect(runtime.health).toHaveBeenCalledTimes(3);
+  expect(text()).not.toContain("Проверка прервана");
+  expect(primaryText(section("Рабочая папка"))).toContain("Доступна для чтения");
+});
+
+it("does not mistake an unreadable backup directory or an unknown lease for empty data", async () => {
+  health.issues = [
+    { code: "editor-state-unknown", severity: "warning", message: "Блокировка не читается" },
+    { code: "backup-list-unavailable", severity: "error", message: "Каталог копий недоступен" },
+  ];
+  render(); await flush();
+  expect(primaryText(tree)).toContain("Блокировка не читается");
+  expect(primaryText(tree)).toContain("Каталог копий недоступен");
+  expect(primaryText(section("Редактирование базы"))).toContain("Состояние неизвестно");
+  expect(primaryText(section("Резервная копия"))).toContain("Состояние неизвестно");
+  expect(text()).not.toContain("Копий не найдено");
+});

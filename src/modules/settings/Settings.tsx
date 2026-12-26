@@ -99,7 +99,7 @@ export function Settings({
     ownerPanelRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
     ownerPanelRef.current?.querySelector<HTMLButtonElement>(".owner-panel-toggle")?.focus({ preventScroll: true });
   };
-  useEffect(() => setOwnerPanelExpanded(false), [workspace.root]);
+  useEffect(() => setOwnerPanelExpanded(false), [workspace.root, section]);
   const [message, setMessage] = useState("");
   const [accessMessage, setAccessMessage] = useState("");
   useEffect(() => {
@@ -324,6 +324,7 @@ export function Settings({
         ...patch,
       },
       existing?.id,
+      existing?.updatedAt,
     );
   };
   const backup = async () => {
@@ -509,7 +510,8 @@ export function Settings({
           <button
             className="secondary"
             type="button"
-            onClick={() => void selectWorkspace()}
+            disabled={accessBusy}
+            onClick={() => void runAccessOperation(selectWorkspace)}
           >
             Подключить папку
           </button>
@@ -570,7 +572,7 @@ export function Settings({
         <div className="surface-title">
           <h2><ToolIcon name="dashboard" className="settings-badge dashboard" />Интерфейс и история</h2>
         </div>
-        <fieldset className="surface-body settings-form settings-interface-fields" disabled={maintenanceBusy || store.loading || Boolean(store.error)}>
+        <fieldset className="surface-body settings-form settings-interface-fields" disabled={!workspaceAccess.editor || maintenanceBusy || store.loading || Boolean(store.error)}>
           <label className="checkbox-row">
             <input
               type="checkbox"

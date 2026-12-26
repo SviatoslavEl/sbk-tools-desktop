@@ -77,3 +77,42 @@ describe("quality review service", () => {
     expect(JSON.stringify(result.report.ledger)).not.toContain("attachments/");
   });
 });
+
+it("stops a write if the editor or root changes during the final verification", async () => {
+  const item = (await read()).findings[0];
+  for (const finalAccess of [{ ...access, editor: false }, { ...access, root: "/different" }]) {
+    vi.mocked(getWorkspaceInfo).mockResolvedValueOnce(access).mockResolvedValueOnce(access).mockResolvedValueOnce(finalAccess);
+    await expect(storeQualityDecision(root, {}, item, { kind: "confirmed" }, abort.signal, vi.fn()))
+      .rejects.toThrow("Доступ к редактированию изменился");
+  }
+  expect(saveDraft).not.toHaveBeenCalled();
+});
+
+it("checks a concurrent decision independently of field order and keeps unrelated decisions", async () => {
+  const item = (await read()).findings[0];
+  const baseline = { [item.id]: { kind: "rejected" as const, reason: "Акт", version: item.version, at: "2025-01-02" } };
+  const approve = () => storeQualityDecision(root, baseline, item, { kind: "confirmed" }, abort.signal, vi.fn());
+  vi.mocked(readDraft).mockResolvedValueOnce({ [item.id]: { ...baseline[item.id], reason: "Смета" } });
+  expect((await approve()).conflict).toBe(true);
+  expect(saveDraft).not.toHaveBeenCalled();
+  const other = { kind: "confirmed", version: "старый", at: "2025-01-01" };
+  vi.mocked(readDraft).mockResolvedValueOnce({
+    other, [item.id]: { at: "2025-01-02", version: item.version, reason: "Акт", kind: "rejected" },
+  });
+  const result = await approve();
+  expect(result.conflict).toBe(false);
+  expect(result.report.ledger.other).toEqual(other);
+  expect(saveDraft).toHaveBeenCalledOnce();
+});
+
+it("does not mistake broken input or missing file metadata for an empty report", async () => {
+  vi.mocked(readDraft).mockResolvedValueOnce([]);
+  await expect(read()).rejects.toThrow("Не удалось прочитать решения");
+  vi.mocked(invoke).mockResolvedValueOnce([42]);
+  await expect(read()).rejects.toThrow("неполный ответ");
+  vi.mocked(getWorkspaceInfo).mockResolvedValueOnce({ ...access, root: "/other" });
+  await expect(read()).rejects.toThrow("Рабочая папка изменилась");
+  const report = await read();
+  expect(report.paths).toBe(51);
+  expect(saveDraft).not.toHaveBeenCalled();
+});

@@ -21,7 +21,9 @@ export function companyExportSets(all: readonly CompanyCard[], filtered: readonl
   const byId = new Map(available.map(c=>[c.id,c]));
   if (available.length!==byId.size || byId.has("")) return {all:[],filtered:[],selected:[]};
   const shown = filtered.flatMap(c=>byId.get(c.id) ?? []);
-  return {all:available, filtered:shown, selected:available.filter(c=>marks.has(c.id))};
+  // A refresh can move a checked company out of the current filter. Match
+  // the registry's counter across all filtered pages, including after edits.
+  return {all:available, filtered:shown, selected:shown.filter(c=>marks.has(c.id))};
 }
 export function companySpreadsheet(companies: readonly CompanyCard[], directory: readonly CompanyCard[], fields: readonly CompanyColumn[], editor: boolean): SpreadsheetData {
   const byId=new Map(directory.map(c=>[c.id,c]));

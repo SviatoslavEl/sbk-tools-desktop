@@ -14,6 +14,8 @@ const hooks = vi.hoisted(() => ({
   slots: [] as Array<{ value?: unknown; deps?: readonly unknown[]; cleanup?: () => void }>,
   effects: [] as Array<() => void>,
   chooseOpenPath: vi.fn(), restore: vi.fn(), verifyEncrypted: vi.fn(),
+  chooseFolder: vi.fn(), setFolder: vi.fn(), pin: vi.fn(), remove: vi.fn(), audit: vi.fn(),
+  rotate: vi.fn(), prune: vi.fn(), records: [] as unknown[],
   session: vi.fn(), list: vi.fn(), verify: vi.fn(), backup: vi.fn(), intelligence: vi.fn(), save: vi.fn(), reload: vi.fn(),
   readPolicy: vi.fn(), savePolicy: vi.fn(), saveTimers: vi.fn(), editor: true,
   loading: false, error: null as string | null,
@@ -34,10 +36,13 @@ vi.mock("react", async (original) => ({
     hooks.effects.push(() => { previous?.cleanup?.(); const cleanup = effect(); hooks.slots[index].cleanup = typeof cleanup === "function" ? cleanup : undefined; });
   },
 }));
-vi.mock("../../hooks/useRecords", () => ({ useRecords: () => ({ records: [], loading: hooks.loading, error: hooks.error, save: hooks.save, reload: hooks.reload }) }));
+vi.mock("../../hooks/useRecords", () => ({ useRecords: () => ({ records: hooks.records, loading: hooks.loading, error: hooks.error, save: hooks.save, reload: hooks.reload }) }));
 vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: hooks.editor, message: "Редактор" }) }));
-vi.mock("../../lib/files", () => ({ chooseOpenPath: hooks.chooseOpenPath, chooseDirectory: vi.fn() }));
-vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), setBackupSessionPassword: hooks.session, listBackups: hooks.list, restoreBackup: hooks.restore, verifyEncryptedBackup: hooks.verifyEncrypted, verifyBackup: hooks.verify, createBackup: hooks.backup }));
+vi.mock("../../lib/files", () => ({ chooseOpenPath: hooks.chooseOpenPath, chooseDirectory: hooks.chooseFolder }));
+vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), setBackupSessionPassword: hooks.session, listBackups: hooks.list, restoreBackup: hooks.restore, verifyEncryptedBackup: hooks.verifyEncrypted, verifyBackup: hooks.verify, createBackup: hooks.backup,
+  setWorkspaceLocation: hooks.setFolder, setBackupPinned: hooks.pin, deleteBackup: hooks.remove,
+  auditAttachments: hooks.audit, rotateBackups: hooks.rotate, pruneHistory: hooks.prune,
+}));
 vi.mock("../intelligence/api", () => ({ getIntelligenceProviderStatus: hooks.intelligence }));
 vi.mock("../../lib/sharedWorkspace", () => ({ readAccessTimers: () => hooks.timers, saveAccessTimers: hooks.saveTimers, readSharedBackupPolicy: hooks.readPolicy, saveSharedBackupPolicy: hooks.savePolicy }));
 
@@ -67,6 +72,8 @@ beforeEach(() => {
   hooks.editor = true;
   showAbout = false;
   currentWorkspace = workspace;
+  hooks.records = [];
+  for (const fn of [hooks.chooseFolder, hooks.setFolder, hooks.pin, hooks.remove, hooks.audit, hooks.rotate, hooks.prune]) fn.mockReset();
   for (const fn of [hooks.chooseOpenPath, hooks.restore, hooks.verifyEncrypted, hooks.session, hooks.list, hooks.verify, hooks.backup, hooks.intelligence, hooks.save, hooks.reload, hooks.readPolicy, hooks.savePolicy, hooks.saveTimers]) fn.mockReset();
   hooks.list.mockResolvedValue([]); hooks.intelligence.mockResolvedValue(null); hooks.save.mockResolvedValue(undefined);
   hooks.verify.mockResolvedValue({ files: 3, unpackedBytes: 1024, sha256: "synthetic" });
@@ -96,6 +103,119 @@ describe("about build information", () => {
 });
 
 describe("settings navigation and backup confidence", () => {
+  it("serializes the folder picker, supports cancellation and shows only a confirmed path", async () => {
+    const pending = deferred<string | null>();
+    hooks.chooseFolder.mockReturnValueOnce(pending.promise).mockResolvedValueOnce("/demo/Общая папка");
+    hooks.setFolder.mockResolvedValue("/demo/Общая папка/ProductData");
+    render(); await flush();
+    const open = button("Подключить папку").props.onClick!;
+    open(); open(); await flush();
+    expect(hooks.chooseFolder).toHaveBeenCalledOnce();
+    expect(button("Подключить папку").props.disabled).toBe(true);
+    pending.resolve(null); await flush();
+    expect(hooks.setFolder).not.toHaveBeenCalled();
+    button("Подключить папку").props.onClick!(); await flush();
+    expect(hooks.setFolder).toHaveBeenCalledExactlyOnceWith("/demo/Общая папка");
+    expect(text()).toContain("/demo/Общая папка/ProductData");
+  });
+
+  it("closes administration when the user leaves the tab, without reopening it on return", async () => {
+    render(); await flush();
+    const panel = () => nodes().find((node) => node.type === OwnerPanel)!;
+    panel().props.onExpandedChange!(true); await flush();
+    expect(panel().props.expanded).toBe(true);
+    button("Мои устройства").props.onClick!(); await flush();
+    button("Рабочая папка").props.onClick!(); await flush();
+    expect(panel().props.expanded).toBe(false);
+  });
+
+  it("stores each local refresh interval independently and changes shared backup frequency only on save", async () => {
+    render(); await flush();
+    for (const refreshSeconds of [0, 15, 30, 60, 300, 30]) {
+      const select = nodes(section("Обновление данных")).find((node) => node.type === "select")!;
+      select.props.onChange!({ target: { value: String(refreshSeconds) } }); await flush();
+      expect(hooks.saveTimers).toHaveBeenLastCalledWith({ ...hooks.timers, refreshSeconds }, workspace.root);
+    }
+    expect(hooks.savePolicy).not.toHaveBeenCalled();
+    button("Резервные копии").props.onClick!(); await flush();
+    for (const backupHours of [0, 6, 12, 24, 168]) {
+      const select = nodes(section("Создание и защита копий")).find((node) => node.type === "select")!;
+      select.props.onChange!({ target: { value: String(backupHours) } }); await flush();
+      button("Сохранить общую политику").props.onClick!(); await flush();
+      expect(hooks.savePolicy).toHaveBeenLastCalledWith(workspace.root, expect.objectContaining({ backupHours }));
+    }
+  });
+
+  it("preserves version checks on all interface changes and never prunes after a conflict or cancellation", async () => {
+    hooks.records = [{ id: "original", title: "application", updatedAt: "snapshot-A", payload: { expiryDays: 60, historyLimit: 100 } }];
+    render(); await flush();
+    button("Интерфейс").props.onClick!(); await flush();
+    const selectors = () => nodes(interfaceFieldset()).filter(node => node.type === "select");
+    for (const expiryDays of [30, 60, 90]) {
+      selectors()[0].props.onChange!({ target: { value: String(expiryDays) } }); await flush();
+      expect(hooks.save).toHaveBeenLastCalledWith("application", expect.objectContaining({ expiryDays }), "original", "snapshot-A");
+    }
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    selectors()[1].props.onChange!({ target: { value: "25" } }); await flush();
+    expect(hooks.save).toHaveBeenCalledTimes(3);
+    hooks.save.mockRejectedValueOnce(new Error("Конфликт версий"));
+    selectors()[1].props.onChange!({ target: { value: "25" } }); await flush();
+    expect(text()).toContain("Конфликт версий");
+    expect(hooks.prune).not.toHaveBeenCalled();
+    for (const historyLimit of [25, 50, 100, 200]) {
+      selectors()[1].props.onChange!({ target: { value: String(historyLimit) } }); await flush();
+      expect(hooks.save).toHaveBeenLastCalledWith("application", expect.objectContaining({ historyLimit }), "original", "snapshot-A");
+      expect(hooks.prune).toHaveBeenLastCalledWith(historyLimit);
+    }
+    hooks.editor = false; render(); await flush();
+    expect(interfaceFieldset().props.disabled).toBe(true);
+  });
+
+  it("targets the correct backup on first, middle and last actions and blocks deletion of a pinned item", async () => {
+    const copies = [1, 2, 3].map((id) => ({...copy, path: "/demo/" + id, fileName: "Копия " + id, pinned: id === 2 }));
+    hooks.list.mockResolvedValue(copies);
+    render(); await flush();
+    button("Резервные копии").props.onClick!(); await flush();
+    const action = (name: string, index: number) => nodes(section("Резервное копирование")).filter(node => node.type === "button" && text(node) === name)[index];
+    for (const [index, item] of copies.entries()) {
+      action("Проверить", index).props.onClick!(); await flush();
+      expect(hooks.verify).toHaveBeenLastCalledWith(item.path);
+      action(item.pinned ? "Открепить" : "Закрепить", index === 2 ? 1 : 0).props.onClick!(); await flush();
+      expect(hooks.pin).toHaveBeenLastCalledWith(item.fileName, !item.pinned);
+      expect(action("Удалить", index).props.disabled).toBe(item.pinned);
+      if (!item.pinned) {
+        vi.mocked(window.confirm).mockReturnValueOnce(false);
+        action("Удалить", index).props.onClick!(); await flush();
+        expect(hooks.remove).not.toHaveBeenCalledWith(item.fileName);
+        action("Удалить", index).props.onClick!(); await flush();
+        expect(hooks.remove).toHaveBeenLastCalledWith(item.fileName);
+      }
+    }
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    button("Очистить старые копии").props.onClick!(); await flush();
+    expect(hooks.rotate).not.toHaveBeenCalled();
+    button("Очистить старые копии").props.onClick!(); await flush();
+    expect(hooks.rotate).toHaveBeenCalledExactlyOnceWith(13, 75);
+    hooks.editor = false; render(); await flush();
+    for (const name of ["Закрепить", "Открепить", "Удалить", "Очистить старые копии"]) expect(action(name, 0).props.disabled).toBe(true);
+  });
+
+  it("separates inspecting attachments from clearing unlinked files, including cancellation", async () => {
+    hooks.audit.mockResolvedValue({storedFiles: 8, orphanedFiles: 2, orphanedBytes: 512, removedFiles: 2});
+    render(); await flush();
+    button("Обслуживание").props.onClick!(); await flush();
+    button("Проверить", section("Контроль вложений")).props.onClick!(); await flush();
+    expect(hooks.audit).toHaveBeenCalledExactlyOnceWith(false);
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    button("Очистить неподключённые").props.onClick!(); await flush();
+    expect(hooks.audit).toHaveBeenCalledTimes(1);
+    button("Очистить неподключённые").props.onClick!(); await flush();
+    expect(hooks.audit).toHaveBeenLastCalledWith(true);
+    hooks.editor = false; render(); await flush();
+    expect(button("Очистить неподключённые").props.disabled).toBe(true);
+    expect(button("Проверить", section("Контроль вложений")).props.disabled).toBe(false);
+  });
+
   it("loads shared backup fields without mount writes and saves only after an explicit click", async () => {
     render(); await flush();
     const select = nodes(section("Создание и защита копий")).find((node) => node.type === "select")!;

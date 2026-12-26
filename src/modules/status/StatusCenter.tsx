@@ -12,13 +12,17 @@ import "./status.css";
 
 export function StatusCenter({ workspace, onSettings, onOpen: openRecord }: { workspace: WorkspaceInfo; onSettings: () => void; onOpen?: OpenQualityRecord }) {
   const network = useNetworkAccess();
-  const [health, setHealth] = useState<WorkspaceHealth | null>(null);
+  const [lastHealth, setHealth] = useState<WorkspaceHealth | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [activities, setActivities] = useState<ActivityEntry[]>(getActivities);
   const onOpen = useRef(activities);
-  const [policy, setPolicy] = useState<SharedBackupPolicySnapshot | null>(null);
+  const [lastPolicy, setPolicy] = useState<SharedBackupPolicySnapshot | null>(null);
   const [policyError, setPolicyError] = useState("");
+  const [interrupted, setInterrupted] = useState(false);
+  const reconnecting = interrupted && network.phase === "connected";
+  const health = reconnecting ? null : lastHealth;
+  const policy = reconnecting ? null : lastPolicy;
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   const generation = useRef(0);
@@ -36,9 +40,28 @@ export function StatusCenter({ workspace, onSettings, onOpen: openRecord }: { wo
       }
     }
     catch (reason) { if (token === generation.current) setError(String(reason)); }
-    finally { if (token === generation.current) { running.current = false; setLoading(false); } }
+    finally {
+      if (token === generation.current) {
+        running.current = false;
+        setLoading(false);
+        if (!networkAccessIsPaused()) setInterrupted(false);
+      }
+    }
   }, [workspace.root]);
-  useEffect(() => { if (network.phase !== "connected") { setLoading(false); return; } void refresh(); const timer = window.setInterval(() => void refresh(), 15_000); return () => { window.clearInterval(timer); generation.current++; running.current = false; }; }, [refresh, network.phase]);
+  useEffect(() => {
+    if (network.phase !== "connected") {
+      setLoading(false);
+      setInterrupted(true);
+      return;
+    }
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 15_000);
+    return () => {
+      window.clearInterval(timer);
+      generation.current++;
+      running.current = false;
+    };
+  }, [refresh, network.phase]);
   useEffect(() => {
     const update = () => setActivities(getActivities());
     window.addEventListener(activityEvent, update);
@@ -62,7 +85,7 @@ export function StatusCenter({ workspace, onSettings, onOpen: openRecord }: { wo
   const sessionRunning = activities.filter((entry) => entry.status === "running").length;
   return <div className="module-stack status-center" data-workspace-viewer-allowed>
     <div className="status-toolbar"><p role="status">{network.phase !== "connected" ? "Связь с общей папкой приостановлена" : loading ? "Проверяем состояние…" : health ? `Проверено: ${new Date(health.checkedAt).toLocaleString("ru")}` : "Нет результатов проверки"}</p><button type="button" className="secondary" disabled={loading || network.phase !== "connected"} onClick={() => void refresh()}><ToolIcon name="status" width={16} height={16}/>Проверить сейчас</button><button type="button" className="secondary" onClick={onSettings}><ToolIcon name="settings" width={16} height={16}/>Настройки и резервные копии</button></div>
-    {error && <div className="notice error" role="alert"><strong>Свежая проверка не выполнена.</strong><span>{error}</span><span>Сведения ниже — последние полученные, не подтверждение текущего доступа.</span></div>}
+    {!reconnecting && error && <div className="notice error" role="alert"><strong>Свежая проверка не выполнена.</strong><span>{error}</span><span>Сведения ниже — последние полученные, не подтверждение текущего доступа.</span></div>}
     {health?.issues.map((issue) => <div key={issue.code} className={`notice ${issue.severity === "error" ? "error" : "warning"}`}>{issue.message}</div>)}
     <div className="status-grid">
       <section className="surface"><h2><ToolIcon name="folder" />Рабочая папка</h2><strong data-state={folderUnknown ? "unknown" : health.available ? "success" : "warning"}>{folderUnknown ? "Состояние неизвестно" : health.available ? "Доступна для чтения" : "Доступ не подтверждён"}</strong><p className="status-next-step">{folderUnknown || !health?.available ? "Проверьте связь с папкой в настройках." : "Можно просматривать последние полученные данные."}</p><details><summary>Путь и проверка доступа</summary><p className="status-path">{workspace.root}</p><p>Ответ папки: {!folderUnknown ? `${health.readLatencyMs} мс` : "—"}</p><p className="help-text">Чтение проверяется без записи. Права записи: {health?.writable ? "ранее подтверждены ОС" : "не подтверждены"}. Это не тест записи и не гарантия доступности сети.</p></details></section>
@@ -90,7 +113,7 @@ export function StatusCenter({ workspace, onSettings, onOpen: openRecord }: { wo
     <Quality key={workspace.root} workspace={workspace} onOpen={openRecord} connected={network.phase==="connected"}/>
     <section className="surface status-backup-policy">
       <h2><ToolIcon name="archive"/>Автоматическое резервирование</h2>
-      {policyError ? <div className="notice error" role="alert">Политику не удалось прочитать. {policyError}. Новые автокопии и автоматическая ротация приостанавливаются до восстановления доступа.</div> : policy ? <>
+      {!reconnecting && policyError ? <div className="notice error" role="alert">Политику не удалось прочитать. {policyError}. Новые автокопии и автоматическая ротация приостанавливаются до восстановления доступа.</div> : policy ? <>
         <strong>{network.phase !== "connected" ? "Приостановлено до восстановления связи" : policy.policy.backupHours > 0 ? `Каждые ${policy.policy.backupHours} ч` : "Выключено"}</strong>
         <p>{policy.source === "shared" ? "Общая политика папки" : "Только локальная настройка · общая политика не задана"} · {policy.policy.protection ? "Защита паролем" : "Без шифрования"}{health?.backup.mirrorEnabled && " · дополнительное хранение включено"}</p>
         <p>Последняя успешная автокопия · {policy.policy.lastSuccessAt ? new Date(policy.policy.lastSuccessAt).toLocaleString("ru") : "не зафиксирована"}.</p>

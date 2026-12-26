@@ -60,6 +60,24 @@ export type Decision =
   { kind: "confirmed" } | { kind: "rejected"; reason: string } | { kind: "deferred"; until: string };
 export type ReviewLedger = Record<string, Decision & { version: string; at: string }>;
 
+export function reviewChanged(
+  item: Finding,
+  fresh: Finding,
+  previous: ReviewLedger[string] | undefined,
+  current: ReviewLedger[string] | undefined,
+) {
+  return (
+    fresh.version !== item.version ||
+    fresh.value !== item.value ||
+    fresh.source !== item.source ||
+    previous?.version !== current?.version ||
+    previous?.at !== current?.at ||
+    previous?.kind !== current?.kind ||
+    (previous?.kind === "rejected" && current?.kind === "rejected" && previous.reason !== current.reason) ||
+    (previous?.kind === "deferred" && current?.kind === "deferred" && previous.until !== current.until)
+  );
+}
+
 export function classifyNumber(value: unknown, confirmedZero = false) {
   if (value == null || value === "") return "Нет сведений";
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "Противоречие";
@@ -192,11 +210,12 @@ export function analyseQuality(input: QualityInput, now = new Date()): Finding[]
       impact: string,
       action: string,
       subId = "",
+      observation = "",
     ) {
       const id = JSON.stringify([tool, recordId, rule, subId]);
       findings.push({
         id,
-        version,
+        version: version + observation,
         rule,
         level,
         tool,
@@ -215,17 +234,21 @@ export function analyseQuality(input: QualityInput, now = new Date()): Finding[]
     function documents(docs: DocumentLink[]) {
       docs.forEach((doc, i) => {
         const issue = unavailable(doc, input.sizes);
-        if (issue)
+        if (issue) {
+          const path = doc.relativePath;
+          const size = path && input.sizes.has(path) ? input.sizes.get(path) : "unchecked";
           add(
             "evidence",
             "Критично",
             "Вложение",
             doc.name || doc.fileName || "Документ " + (i + 1),
-            issue,
+            typeof size === "number" ? `${issue}. Файл · ${size} Б` : issue,
             "Документ не подтверждает требование.",
             "Сверить файл с оригиналом и прикрепить его в карточке.",
             String(i),
+            path ? JSON.stringify(["size", size]) : "",
           );
+        }
       });
     }
     function period(start: string, end: string, field = "Период", subId = "") {

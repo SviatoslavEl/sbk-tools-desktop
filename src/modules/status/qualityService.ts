@@ -7,6 +7,7 @@ import type { ProcurementData } from "../procurement/types";
 import {
   analyseQuality,
   applyDecision,
+  reviewChanged,
   type Finding,
   type Decision,
   type QualityInput,
@@ -103,13 +104,7 @@ export async function storeQualityDecision(
   if (decision) applyDecision(previous, issue, decision, todayLocal());
   const report = await inspectQuality(root, signal, progress);
   const fresh = report.findings.find((f) => f.id === issue.id);
-  if (
-    !fresh ||
-    fresh.version !== issue.version ||
-    fresh.value !== issue.value ||
-    fresh.source !== issue.source ||
-    JSON.stringify(report.ledger[issue.id]) !== JSON.stringify(previous[issue.id])
-  ) {
+  if (!fresh || reviewChanged(issue, fresh, previous[issue.id], report.ledger[issue.id])) {
     return { report, conflict: true, fresh };
   }
   const next = decision ? applyDecision(report.ledger, fresh, decision, todayLocal()) : { ...report.ledger };

@@ -1,6 +1,7 @@
 import { isValidElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CompanyEditor, CompanyNameField, useCompanyDirectory } from "./CompanyDirectory";
+import { ConfirmDialog } from "../../components/Dialog";
 import { ContractEditor, mapContracts, mergeContractImportUpdate } from "./Contracts";
 import { emptyCompany, type CompanyCard } from "./companies";
 import { emptyContract, type ContractData } from "./types";
@@ -53,6 +54,72 @@ describe("company ambiguity in actual controls and persistence boundaries", () =
     const directory = render(() => useCompanyDirectory([]));
     await expect(directory.save(onSave.mock.calls[0][0], onSave.mock.calls[0][2])).rejects.toThrow("больше не найдена");
     expect(runtime.update).not.toHaveBeenCalled();
+  });
+
+  it("проходит поля карточки, смену типа, обратные даты, ошибку почты и сохранение без потери ввода", async () => {
+    const company = emptyCompany();
+    const onSave = vi.fn();
+    const view = () => render(() => CompanyEditor({ company, companies: [runtime.displayed[0]], onClose: vi.fn(), onSave }));
+    const click = (label: string) => find(view(), (type, props) => type === "button" && text(props.children) === label)!.onClick!();
+    const set = (label: string, value: string) => {
+      const field = find(view(), (kind, props) => kind === "label" && text(props.children).trim().startsWith(label))!;
+      find(field.children, type => type === "input" || type === "textarea" || type === "select")!.onChange!({ target: { value } });
+    };
+    const save = () => click("Сохранить компанию");
+    set("Полное название", "  "); save();
+    expect(text(view())).toContain("Укажите полное название");
+    const name = "АО «Парус & Маяк» " + "Я".repeat(220);
+    set("Полное название", name); set("Краткое название", "П & М");
+    set("Адрес", "Казань, ул. Тестовая, 1"); set("Контакт", "+0007");
+    set("Примечания", "строка 1\nстрока 2");
+    for (const type of ["foreign", "", "domestic", "individual", "branch"]) {
+      set("Тип регистрации", type);
+      expect(find(view(), (kind, props) => kind === "select" && props.value === type)).toBeDefined();
+    }
+    set("ИНН", "000000000a"); save(); expect(text(view())).toContain("10 или 12 цифр");
+    set("ИНН", "0123456789"); set("КПП", "012345678"); set("ОГРН", "0123456789012");
+    set("Раздел справочника", "internal"); click("Добавить подписанта");
+    save(); expect(text(view())).toContain("Укажите ФИО");
+    set("ФИО *", "Тестовый подписант"); set("Должность", "Директор"); set("Номер доверенности", "Д-07");
+    set("Дата выдачи", "2028-02-29"); set("Действует до", "2028-02-28");
+    save(); expect(text(view())).toContain("раньше даты выдачи");
+    set("Действует до", "2028-02-29");
+    click("Добавить ЛПР");
+    set("Телефон", "+0008"); set("Подразделение", "Отдел QA"); set("E-mail", "bad@@example.test");
+    save(); expect(onSave).not.toHaveBeenCalled(); expect(text(view())).toContain("email");
+    set("E-mail", "qa@example.test");
+    click("Добавить связь");
+    for (const type of ["Головная компания", "Дочерняя компания", "Филиал", "Компания группы", "Иная связь"]) {
+      find(view(), (_, props) => props["aria-label"] === "Тип связи")!.onChange!({ target: { value: type } });
+      expect(find(view(), (_, props) => props["aria-label"] === "Тип связи")!.value).toBe(type);
+    }
+    find(view(), (_, props) => props["aria-label"] === "Комментарий к связи")!.onChange!({ target: { value: "Проверка" } });
+    save();
+    await vi.waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      name, shortName: "П & М", legalType: "branch", scope: "internal", address: "Казань, ул. Тестовая, 1",
+      contact: "+0007", notes: "строка 1\nстрока 2", inn: "0123456789", kpp: "012345678", ogrn: "0123456789012",
+      authorizedSigners: [{ fullName: "Тестовый подписант", issuedAt: "2028-02-29", expiresAt: "2028-02-29", position: "Директор", powerOfAttorneyNumber: "Д-07" }],
+      decisionMakers: [{ phone: "+0008", department: "Отдел QA", email: "qa@example.test", isPrimary: true }],
+      affiliations: [{ targetCompanyId: "company-A", type: "Иная связь", note: "Проверка" }],
+    });
+  });
+
+  it("закрывает изменённую карточку через подтверждение, исходные данные остаются прежними", () => {
+    const company = runtime.displayed[0];
+    const before = structuredClone(company);
+    const onSave = vi.fn(), onClose = vi.fn();
+    const view = () => render(() => CompanyEditor({ company, companies: runtime.displayed, onClose, onSave }));
+    const confirm = () => find(view(), kind => kind === ConfirmDialog) as unknown as Parameters<typeof ConfirmDialog>[0];
+    find(view(), (kind, props) => kind === "input" && props.value === company.name)!.onChange!({ target: { value: "Черновик" } });
+    find(view(), (_, props) => props["aria-label"] === "Закрыть карточку компании")!.onClick!();
+    confirm().onClose();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(find(view(), (kind, props) => kind === "input" && props.value === "Черновик")).toBeDefined();
+    find(view(), (kind, props) => kind === "button" && text(props.children) === "Отмена")!.onClick!();
+    confirm().onConfirm();
+    expect(onClose).toHaveBeenCalledOnce(); expect(onSave).not.toHaveBeenCalled();
+    expect(company).toEqual(before);
   });
 
   it("rejects concurrent edits, access changes, and archive selection changes without partial writes", async () => {

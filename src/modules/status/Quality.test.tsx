@@ -103,7 +103,7 @@ function text(node: ReactNode = tree): string {
 function render() {
   runtime.cursor = 0;
   runtime.changed = false;
-  tree = Quality({ workspace, connected: true, onOpen: settings });
+  tree = Quality({ workspace, connected: !runtime.paused, onOpen: settings });
   for (const effect of runtime.effects.splice(0)) effect();
 }
 async function flush() {
@@ -124,8 +124,10 @@ beforeEach(() => {
   runtime.effects = [];
   runtime.changed = false;
   workspace.editor = false;
+  runtime.paused = false;
   const events = new EventTarget();
   vi.stubGlobal("window", {
+    dispatchEvent: events.dispatchEvent.bind(events),
     setTimeout: vi.fn(),
     clearTimeout: vi.fn(),
     addEventListener: events.addEventListener.bind(events),
@@ -189,4 +191,277 @@ describe("manual quality panel", () => {
     expect(button("Сохранить решение")?.props.disabled).toBe(true);
     expect(button("Применить ввод к свежей версии")).toBeDefined();
   });
+});
+
+describe("quality review decisions across refreshes", () => {
+  it.each(["Сохранить решение", "Обновить проверку"])(
+    "requires explicit acceptance if only the saved decision changed during %s",
+    async (action) => {
+      workspace.editor = true;
+      const item = report.findings[0];
+      const latest: QualityReport = {
+        ...report,
+        ledger: { [item.id]: { kind: "rejected", reason: "Новый акт", version: item.version, at: "2025-01-01" } },
+      };
+      render();
+      await click("Проверить данные");
+      await click("Принять решение");
+      vi.mocked(storeQualityDecision).mockResolvedValueOnce({ conflict: true, fresh: item, report: latest });
+      vi.mocked(inspectQuality).mockResolvedValue(latest);
+      await click(action);
+      expect(button("Сохранить решение")?.props.disabled).toBe(true);
+      expect(text()).toContain("Новый акт");
+      await click("Применить ввод к свежей версии");
+      expect(button("Сохранить решение")?.props.disabled).toBe(false);
+      vi.mocked(storeQualityDecision).mockReset().mockResolvedValue({ conflict: false, fresh: item, report: latest });
+      await click("Сохранить решение");
+      expect(storeQualityDecision).toHaveBeenCalledExactlyOnceWith(
+        workspace.root, latest.ledger, item, { kind: "confirmed" }, expect.any(AbortSignal), expect.any(Function),
+      );
+    },
+  );
+
+  it("preserves an unsaved explanation and prevents submission after leaving editor mode", async () => {
+    workspace.editor = true;
+    render();
+    await click("Проверить данные");
+    await click("Принять решение");
+    nodes().find((n) => n.type === "select" && n.props.value === "confirmed")!.props.onChange!({
+      target: { value: "rejected" },
+    });
+    await flush();
+    nodes().find((n) => n.type === "textarea")!.props.onChange!({ target: { value: "Проверяю новый акт" } });
+    await flush();
+    workspace.editor = false;
+    render();
+    await flush();
+    expect(nodes().find(n => n.type === "textarea")?.props.disabled).toBe(true);
+    expect(button("Сохранить решение")?.props.disabled).toBe(true);
+    await click("Сохранить решение");
+    expect(storeQualityDecision).not.toHaveBeenCalled();
+    workspace.editor = true;
+    render();
+    await flush();
+    expect(nodes().find(n => n.type === "textarea")?.props.value).toBe("Проверяю новый акт");
+    await click("Отмена");
+    expect(nodes().find(n => n.type === "textarea")).toBeUndefined();
+    expect(storeQualityDecision).not.toHaveBeenCalled();
+  });
+
+  it("protects the editor while disconnected and requires a fresh inspection after reconnect", async () => {
+    workspace.editor = true;
+    render();
+    await click("Проверить данные");
+    await click("Принять решение");
+    runtime.paused = true;
+    render();
+    await flush();
+    expect(text()).toContain("Потеряно соединение");
+    expect(button("Сохранить решение")?.props.disabled).toBe(true);
+    expect(button("Обновить проверку")?.props.disabled).toBe(true);
+    runtime.paused = false;
+    render();
+    await flush();
+    expect(button("Сохранить решение")?.props.disabled).toBe(true);
+    await click("Обновить проверку");
+    expect(button("Сохранить решение")?.props.disabled).toBe(false);
+    window.dispatchEvent(new Event("sbk-workspace-refresh"));
+    await flush();
+    expect(button("Сохранить решение")?.props.disabled).toBe(true);
+    expect(storeQualityDecision).not.toHaveBeenCalled();
+  });
+});
+
+describe("manual quality inspection controls", () => {
+  it("locks editing after real invalidation and expiry, not a periodic poll", async () => {
+    workspace.editor = true;
+    render();
+    await click("Проверить данные");
+    await click("Принять решение");
+    const { scheduledWorkspaceRefresh } = await import("../../lib/workspaceRefresh");
+    window.dispatchEvent(scheduledWorkspaceRefresh());
+    await flush();
+    expect(button("Сохранить решение")?.props.disabled).toBe(false);
+    expect(vi.mocked(window.setTimeout)).toHaveBeenLastCalledWith(expect.any(Function), 300_000);
+    const expire = vi.mocked(window.setTimeout).mock.lastCall![0] as () => void;
+    expire();
+    await flush();
+    expect(text()).toContain("Прошло пять минут");
+    expect(button("Сохранить решение")?.props.disabled).toBe(true);
+    await click("Обновить проверку");
+    expect(button("Сохранить решение")?.props.disabled).toBe(false);
+    window.dispatchEvent(new Event("sbk-workspace-refresh"));
+    await flush();
+    expect(button("Сохранить решение")?.props.disabled).toBe(true);
+  });
+
+  it("allows cancellation, suppresses duplicate work, shows errors and retries on an empty workspace", async () => {
+    render();
+    vi.mocked(inspectQuality).mockImplementationOnce((_root, signal, progress) => {
+      progress("Проверяем вложения · 48 из 51");
+      return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("отмена"))));
+    });
+    const run = button("Проверить данные")!.props.onClick!;
+    run(); run();
+    await flush();
+    expect(inspectQuality).toHaveBeenCalledOnce();
+    expect(button("Проверить данные")?.props.disabled).toBe(true);
+    expect(text()).toContain("48 из 51");
+    await click("Отменить проверку");
+    expect(text()).toContain("Проверка отменена. Данные не изменены");
+    expect(button("Отменить проверку")).toBeUndefined();
+    vi.mocked(inspectQuality).mockRejectedValueOnce(new Error("Папка вложений недоступна"));
+    await click("Проверить данные");
+    expect(text()).toContain("Папка вложений недоступна");
+    expect(button("Проверить данные")?.props.disabled).toBe(false);
+    vi.mocked(inspectQuality).mockResolvedValueOnce({ ...report, records: 0, findings: [] });
+    await click("Проверить данные");
+    expect(text()).toContain("карточек 0 · требуют решения 0 из 0");
+    expect(text()).toContain("замечаний нет");
+    expect(text()).not.toContain("Папка вложений недоступна");
+    expect(button("Открыть карточку")).toBeUndefined();
+    expect(storeQualityDecision).not.toHaveBeenCalled();
+  });
+
+  it("keeps the previous report visible but blocks saving after a failed refresh", async () => {
+    workspace.editor = true;
+    render();
+    await click("Проверить данные");
+    await click("Принять решение");
+    vi.mocked(inspectQuality).mockRejectedValueOnce(new Error("Ошибка чтения закупок"));
+    await click("Обновить проверку");
+    expect(text()).toContain("Ошибка чтения закупок");
+    expect(text()).toContain("Обновить результаты не удалось");
+    expect(text()).toContain("QA договор");
+    expect(button("Сохранить решение")?.props.disabled).toBe(true);
+    await click("Обновить проверку");
+    expect(button("Сохранить решение")?.props.disabled).toBe(false);
+    expect(text()).not.toContain("Ошибка чтения закупок");
+  });
+});
+
+async function select(label: string, value: string) {
+  const field = nodes().find(node => node.type === "label" && text(node).startsWith(label))!;
+  const input = nodes(field).find(node => ["select", "input", "textarea"].includes(String(node.type)))!;
+  expect(input.props.disabled).not.toBe(true);
+  input.props.onChange!({ target: { value } });
+  await flush();
+}
+
+it("routes the first, middle and last matching rows and their bids across pages and combined filters", async () => {
+  const findings = Array.from({ length: 21 }, (_, index) => ({
+    ...report.findings[0],
+    id: String(index),
+    recordId: "card-" + index,
+    title: "Тест " + index,
+    entities: [index % 2 ? "Группа Б" : "Группа А"],
+    owners: ["Отдел"],
+    bids: [{ id: "p", name: "Закупка Т", owner: "Отдел", version: "1" }],
+  }));
+  vi.mocked(inspectQuality).mockResolvedValueOnce({ ...report, findings });
+  render();
+  await click("Проверить данные");
+  const checkFirst = async (id: number) => {
+    await click("Открыть карточку");
+    expect(settings).toHaveBeenLastCalledWith("contracts", "card-" + id);
+    await click("Закупка Т");
+    expect(settings).toHaveBeenLastCalledWith("procurement", "p");
+  };
+  expect(button("Назад")?.props.disabled).toBe(true);
+  await checkFirst(0);
+  await click("Далее");
+  await checkFirst(10);
+  await click("Далее");
+  await checkFirst(20);
+  expect(button("Далее")?.props.disabled).toBe(true);
+  await click("Назад");
+  expect(text()).toContain("Страница 2 из 3");
+  await select("Раздел", "contracts");
+  await select("Важность", findings[0].level);
+  await select("Юрлицо", "Группа Б");
+  await select("Ответственный", "Отдел");
+  await select("Закупка", "p");
+  expect(text()).toContain("Найдено 10 из 21");
+  const rows = nodes().filter(n => n.type === "li");
+  for (const index of [0, 5, 9]) {
+    const row = nodes(rows[index]);
+    row.find(n => n.type === "button" && text(n) === "Открыть карточку")!.props.onClick!();
+    expect(settings).toHaveBeenLastCalledWith("contracts", "card-" + (2 * index + 1));
+    row.find(n => n.type === "button" && text(n) === "Закупка Т")!.props.onClick!();
+    expect(settings).toHaveBeenLastCalledWith("procurement", "p");
+  }
+  await select("Решения", "confirmed");
+  expect(text()).toContain("Замечаний с такими фильтрами нет");
+  await click("Сбросить фильтры");
+  expect(text()).toContain("Найдено 21 из 21");
+  await checkFirst(0);
+  expect(storeQualityDecision).not.toHaveBeenCalled();
+});
+
+it("opens the deadline field of the exact procurement", async () => {
+  const item = { ...report.findings[0], tool: "procurement" as const, field: "Срок подачи", recordId: "bid-4" };
+  vi.mocked(inspectQuality).mockResolvedValueOnce({ ...report, findings: [item] });
+  render();
+  await click("Проверить данные");
+  await click("Открыть карточку");
+  expect(settings).toHaveBeenCalledExactlyOnceWith("procurement", "bid-4", "deadline");
+});
+
+it("checks, saves, rereads, defers and reopens a decision using isolated preview storage", async () => {
+  const service = await vi.importActual<typeof import("./qualityService")>("./qualityService");
+  const { getWorkspaceInfo } = await import("../../lib/storage");
+  const contents = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => contents.get(key) ?? null,
+    setItem: (key: string, value: string) => contents.set(key, value),
+  });
+  const contract = JSON.stringify([{ id: "s1", title: "Акт", payload: { ...emptyContract(), amount: 2 },
+    archived: false, createdAt: "2025-01-01", updatedAt: "2025-01-02" }]);
+  const key = "sbk-tools:records:contract-experience";
+  contents.set(key, contract);
+  workspace.editor = true;
+  const root = workspace.root;
+  workspace.root = (await getWorkspaceInfo()).root;
+  vi.mocked(inspectQuality).mockImplementation(service.inspectQuality);
+  vi.mocked(storeQualityDecision).mockImplementation(service.storeQualityDecision);
+  try {
+    render();
+    await click("Проверить данные");
+    await click("Принять решение");
+    await select("Решение", "rejected");
+    await select("Причина отклонения", "  ");
+    await click("Сохранить решение");
+    expect(text()).toContain("Укажите причину отклонения");
+    expect(contents.size).toBe(1);
+    const reason = 'Акт «СБК»\n№ 7 & <подпись>';
+    await select("Причина отклонения", " " + reason + " ");
+    await click("Сохранить решение");
+    expect(text()).toContain("Решение сохранено");
+    await click("Обновить проверку");
+    await select("Решения", "rejected");
+    expect(text()).toContain(reason);
+    await click("Изменить решение");
+    await select("Решение", "deferred");
+    await select("Вернуться к проверке", "2020-02-29");
+    await click("Сохранить решение");
+    expect(text()).toContain("Выберите дату после сегодняшней");
+    await select("Вернуться к проверке", "2096-02-29");
+    await click("Сохранить решение");
+    await select("Решения", "deferred");
+    expect(text()).toContain("до 2096-02-29");
+    await click("Изменить решение");
+    await select("Решение", "confirmed");
+    await click("Сохранить решение");
+    await select("Решения", "confirmed");
+    expect(text()).toContain("Подтверждено ·");
+    await click("Изменить решение");
+    await click("Сохранить решение");
+    await click("Обновить проверку");
+    await select("Решения", "pending");
+    expect(text()).toContain("Сумма договора");
+    expect(JSON.parse(contents.get("sbk-tools:draft:settings:quality-decisions-v1")!).value).toEqual({});
+    expect(contents.get(key)).toBe(contract);
+  } finally {
+    workspace.root = root;
+  }
 });

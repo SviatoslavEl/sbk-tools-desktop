@@ -53,7 +53,7 @@ function Inflow({ values, from, to, currency }: { values: number[]; from: string
   const floor = Math.min(...values),
     ceiling = Math.max(...values);
   const pointY = (n: number) => 36 - ((n - floor) / (ceiling - floor)) * 31;
-  if (ceiling === floor) return <span className="home-none">Пока нет движения за месяц</span>;
+  if (ceiling === floor) return <span className="home-none">Поступления равны возвратам</span>;
   const points = values
     .map((n, i) => (i === 0 ? "M0 " + pointY(0) : "H" + (i * 256) / (values.length - 1) + "V" + pointY(n)))
     .join(" ");
@@ -298,9 +298,11 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
                 {!ready ? (
                   <span className="home-none">Подтвердите поступления по договорам</span>
                 ) : key === "turnover" ? (
-                  <>
+                  pulse.hasMonthlyEntries ? (
                     <Inflow values={accumulated} from={receipts.from} to={receipts.date} currency={currency} />
-                  </>
+                  ) : (
+                    <span className="home-none">Пока нет движения за месяц</span>
+                  )
                 ) : key === "overdue" ? (
                   <>
                     {oldest ? (

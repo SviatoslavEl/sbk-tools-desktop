@@ -4,6 +4,16 @@ import { buildCompanyDirectoryMigration, companyRelationshipLabel, companyUsedAs
 import { companyDirectoryRefreshEvent, subscribeCompanyDirectoryRefresh } from "./CompanyDirectory";
 
 describe("справочник компаний", () => {
+  it("оставляет старую почту ЛПР при правках других полей, проверяет новый адрес и допускает очистку", () => {
+    const person = { id: "p", fullName: "ЛПР", email: "старая запись", position: "", department: "", phone: "", notes: "", isPrimary: true };
+    const previous = { ...emptyCompany(), name: "Тест", decisionMakers: [person] };
+    const validate = (email: string) => validateCompany({ ...previous, notes: "Обновлено", decisionMakers: [{ ...person, email }] }, [previous]);
+    expect(validate(person.email)).toEqual([]);
+    expect(validate("")).toEqual([]);
+    expect(validate("a@example.test")).toEqual([]);
+    expect(validate("a@@example.test").join(" ")).toContain("ЛПР № 1");
+    expect(previous.decisionMakers[0].email).toBe("старая запись");
+  });
   it("проверяет все пары филиалов и головной компании с общим ИНН", () => {
     const head = { ...emptyCompany(), name: "ООО «Маяк»", inn: "0000000012", kpp: "000000001" };
     const first = { ...head, id: "first", name: "ООО Маяк", legalType: "branch" as const, kpp: "000000002" };
