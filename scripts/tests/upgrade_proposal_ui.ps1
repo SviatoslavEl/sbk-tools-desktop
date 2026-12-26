@@ -36,7 +36,7 @@ $changed = 'Поставка датчиков'
 $draft = 'Отменённая правка'
 $row = 'Открыть КП QA-7731 · редакция 1'
 $archive = 'Архивировать КП QA-7731 · редакция 1'
-$discard = 'Заменить без сохранения'
+$discardLabel = 'Заменить без сохранения'
 $failures = [Collections.Generic.List[string]]::new()
 
 function Test-OfferData([string]$Stage, [string]$File) {
@@ -64,7 +64,8 @@ function Wait-Offer([string]$Label, $Kind = $null, $Enabled = $null, [switch]$Go
         } catch [Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 100
     } while ($timer.ElapsedMilliseconds -lt $Limit)
-    throw "Proposal UIA timeout for $Label (absent=$Gone enabled=$Enabled)"
+    $calls = (Get-PSCallStack | Select-Object -First 5 | ForEach-Object { "$($_.Command) line $($_.ScriptLineNumber)" }) -join ' > '
+    throw "Proposal UIA timeout for $Label (absent=$Gone enabled=$Enabled) $calls"
 }
 function Invoke-Offer([string]$Label, $Kind = $button) {
     $item = Wait-Offer $Label $Kind $true
@@ -129,7 +130,10 @@ function Open-Offer([string]$Title, [bool]$Editor) {
 }
 function Close-Offer([switch]$Discard) {
     Invoke-Offer 'К списку'
-    if ($Discard) { Invoke-Offer $discard }
+    if ($Discard) {
+        Invoke-Offer $discardLabel
+        Wait-Offer $discardLabel $button -Gone
+    }
     $null = Wait-Offer $row $button $true
 }
 function Save-Offer([switch]$Repeat) {
@@ -179,9 +183,9 @@ function Test-OfferChanges {
     Test-OfferField $subject $draft -Write
     $null = Wait-Offer 'Черновик сохранён отдельно'
     Invoke-Offer 'К списку'
-    $null = Wait-Offer $discard $button
+    $null = Wait-Offer $discardLabel $button
     Invoke-Offer 'Отмена'
-    Wait-Offer $discard $button -Gone
+    Wait-Offer $discardLabel $button -Gone
     Test-OfferField $subject $draft
     Test-OfferData dirty
     Close-Offer -Discard
@@ -315,9 +319,9 @@ function Test-OfferSession([bool]$Restart) {
         }
         # Keep native dialogs last, so the record and restart checks stand independently.
         Invoke-Offer 'К списку'
-        $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $discard)
+        $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $discardLabel)
         Start-Sleep -Milliseconds 300
-        if ($window.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)) { Invoke-Offer $discard }
+        if ($window.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)) { Invoke-Offer $discardLabel }
         $null = Wait-Offer $row $button $true
         foreach ($mode in @('editor','viewer')) {
             if ($mode -eq 'viewer') { Select-OfferMode $false }

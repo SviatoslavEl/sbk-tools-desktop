@@ -59,7 +59,18 @@ function Invoke-HelpItem([string]$Label) {
     else { throw "Missing UIA command $Label" }
 }
 function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTab','Esc','Search')][string]$Key, $Kind = $null) {
+    $filter = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true)
     $item = Find-HelpItem $Label $Kind
+    if (!$item.Current.HasKeyboardFocus) {
+        $named = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty,$Label)
+        $item = $window.FindFirst($scope, [Windows.Automation.AndCondition]::new($filter,$named))
+        if (!$item -or ($Kind -and $item.Current.ControlType -ne $Kind)) {
+            $active = $window.FindFirst($scope, $filter)
+            throw "Unexpected focus before $Key (expected $Label, actual $($active.Current.Name))"
+        }
+    }
     $keys = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; Esc='{ESC}'; Search='^k' }
     Assert-HelpChild
     if (!$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled -or [SbkTestFocus]::GetForegroundWindow() -ne $handle) {
@@ -106,6 +117,8 @@ function Test-HelpAndSearch([string]$Mode) {
     Test-HelpKey $search Tab $edit
     Test-HelpKey 'Раздел' BackTab ([Windows.Automation.ControlType]::ComboBox)
     Test-HelpKey $search BackTab $edit
+    # The connectivity action is rendered inside the modal header after its close button.
+    Test-HelpKey 'Связь и диагностика' BackTab $button
     Test-HelpKey $close Enter $button
     Find-HelpItem $close $button -Gone
     Write-Host "PASS help $Mode Ctrl+K, initial focus, Tab, reverse focus, Enter closes via X"

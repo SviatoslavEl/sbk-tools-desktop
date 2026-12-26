@@ -1,5 +1,5 @@
 ﻿# Windows PowerShell 5.1. Run separately after upgrade_probe.ps1 has closed the candidate.
-# Only the installed child and its directly owned file dialogs. No browser, Office or shell open.
+# Only the installed child and its directly owned dialogs. No browser, Office or shell open.
 param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
@@ -223,39 +223,56 @@ function Assert-ExportSelection([int]$Count) {
     }
 }
 
-# Earlier packages do not show a receipt. If present, acknowledge only the exact
-# ZIP success message inside a native dialog directly owned by this same child.
+# The test.135 control lacks dialog:allow-message. New candidates must show
+# the native ZIP receipt and re-enable the same window before we continue.
 function Close-ArchiveReceipt {
+    $legacy = $Revision -eq '7b8c091e35e9bb99a89747cb716db1156c6fcb54'
+    $caption = 'СБК Инструменты'
+    $expected = 'Архив создан: 00042.zip'
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
-        foreach ($caption in @('СБК Инструменты','sbk-tools-desktop')) {
-            $popup = [UpgradeDialogOwner]::Find($handle,$app.Id,$caption)
-            if ($popup -eq [IntPtr]::Zero) { continue }
-            $dialog = [Windows.Automation.AutomationElement]::FromHandle($popup)
-            $message = $dialog.FindFirst($scope, [Windows.Automation.PropertyCondition]::new(
-                [Windows.Automation.AutomationElement]::NameProperty, 'Архив создан: 00042.zip'))
-            $ok = $dialog.FindFirst($scope, [Windows.Automation.PropertyCondition]::new(
-                [Windows.Automation.AutomationElement]::AutomationIdProperty, '1'))
-            if (!$message -or !$ok) { continue }
-            if ($app.HasExited -or $dialog.Current.ProcessId -ne $app.Id -or $message.Current.ProcessId -ne $app.Id -or
-                $ok.Current.ProcessId -ne $app.Id -or $ok.Current.ControlType -ne $button -or
-                !$ok.Current.IsEnabled -or $ok.Current.IsOffscreen -or
-                ![UpgradeDialogOwner]::Owned($handle,$popup,$app.Id,$caption)) {
-                throw 'BLOCKED dialog: unexpected owner or ZIP receipt control'
-            }
-            $ok.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            $dismiss = [Diagnostics.Stopwatch]::StartNew()
-            while ([UpgradeDialogOwner]::Owned($handle,$popup,$app.Id,$caption)) {
-                if ($dismiss.ElapsedMilliseconds -gt 5000) { throw 'ZIP confirmation remained open' }
-                Start-Sleep -Milliseconds 100
-            }
-            Write-Host 'PASS contract ZIP confirmation and dismissal in directly owned dialog'
+        if ($app.HasExited -or $window.Current.ProcessId -ne $app.Id) { throw 'Lost installed contract window' }
+        $popup = [UpgradeDialogOwner]::Find($handle,$app.Id,$caption)
+        if ($popup -ne [IntPtr]::Zero) { break }
+        if ($legacy -and $clock.ElapsedMilliseconds -ge 3000 -and $window.Current.IsEnabled) {
+            Write-Host 'Contract ZIP notification unavailable on test.135, only the file will be verified'
             return
         }
         Start-Sleep -Milliseconds 120
-    } while ($clock.ElapsedMilliseconds -lt 3000)
-    if (!$window.Current.IsEnabled) { throw 'BLOCKED dialog: unrecognized notification, no action taken' }
-    Write-Host 'Contract ZIP notification not observed, only the file will be verified'
+    } while ($clock.ElapsedMilliseconds -lt 8000)
+    if ($popup -eq [IntPtr]::Zero) { throw 'BLOCKED dialog: missing directly owned ZIP notification' }
+
+    $dialog = [Windows.Automation.AutomationElement]::FromHandle($popup)
+    $clock.Restart()
+    do {
+        if ($app.HasExited -or [UpgradeDialogOwner]::Find($handle,$app.Id,$caption) -ne $popup -or
+            $dialog.Current.ProcessId -ne $app.Id) { throw 'BLOCKED dialog: lost ZIP notification owner' }
+        $nodes = $dialog.FindAll($scope,[Windows.Automation.Condition]::TrueCondition)
+        $message = @($nodes | Where-Object { $_.Current.Name -ceq $expected -and !$_.Current.IsOffscreen })
+        $commands = @($nodes | Where-Object {
+            $_.Current.ControlType -eq $button -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
+            $_.Current.AutomationId -ne 'Close' -and $_.Current.Name -notin @('Close','Закрыть')
+        })
+        if ($message.Count -eq 1 -and $commands.Count -eq 1 -and
+            $commands[0].Current.Name -in @('OK','ОК')) { break }
+        if ($clock.ElapsedMilliseconds -gt 5500) { throw 'BLOCKED dialog: exact ZIP success message and single OK required' }
+        Start-Sleep -Milliseconds 100
+    } while ($true)
+    $ok = $commands[0]
+    $invoke = $null
+    if (!$ok.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke) -or
+        $app.HasExited -or [UpgradeDialogOwner]::Find($handle,$app.Id,$caption) -ne $popup -or
+        $message[0].Current.ProcessId -ne $app.Id -or $message[0].Current.Name -cne $expected -or
+        $ok.Current.ProcessId -ne $app.Id -or !$ok.Current.IsEnabled -or $ok.Current.IsOffscreen) {
+        throw 'BLOCKED dialog: unexpected owner or ZIP receipt control'
+    }
+    $invoke.Invoke()
+    $clock.Restart()
+    while ([UpgradeDialogOwner]::Owned($handle,$popup,$app.Id,$caption) -or !$window.Current.IsEnabled) {
+        if ($app.HasExited -or $clock.ElapsedMilliseconds -gt 5500) { throw 'ZIP notification did not release the contract window' }
+        Start-Sleep -Milliseconds 100
+    }
+    Write-Host 'PASS contract ZIP confirmation and dismissal in directly owned dialog'
 }
 
 function Test-ExportFormat([string]$Command, [string]$Title, [ValidateSet('csv','xlsx','zip')][string]$Extension) {
