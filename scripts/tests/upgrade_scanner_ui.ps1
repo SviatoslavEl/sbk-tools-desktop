@@ -128,10 +128,17 @@ function Wait-ScanNode([string]$Name, $Kind = $null, $Enabled = $null, [switch]$
     } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
     throw "Missing scanner transition for $Name, enabled=$Enabled, gone=$Gone"
 }
+function Assert-ScanOwner($Node) {
+    if ($app.HasExited -or $window.Current.ProcessId -ne $app.Id -or
+        $window.Current.NativeWindowHandle -ne $handle.ToInt32() -or $Node.Current.ProcessId -ne $app.Id) {
+        throw "BLOCKED scanner: unexpected control or owner PID (app=$($app.Id), control=$($Node.Current.ProcessId))"
+    }
+}
 function Invoke-Scan([string]$Name) {
     if ($Name -cnotin $allowed) { throw "Unapproved scanner action: $Name" }
     $kind = if ($Name -match '^[123]$') { $button } else { $null }
     $node = Wait-ScanNode $Name $kind -Enabled $true
+    Assert-ScanOwner $node
     $pattern = $null
     if ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
         $pattern.Invoke()
@@ -144,8 +151,10 @@ function Invoke-Scan([string]$Name) {
     } else { throw "Unsupported scanner command: $Name" }
 }
 function Invoke-ScanDialog([string]$ButtonName, [string]$Title, [string]$Action, [string]$Path = '') {
+    Write-ScanEvent 'picker' 'start' @{ command=$ButtonName; action=$Action; title=$Title }
     Invoke-Scan $ButtonName
     Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $Title -Action $Action -Path $Path
+    Write-ScanEvent 'picker' 'dismissed' @{ command=$ButtonName; action=$Action }
     Start-Sleep -Milliseconds 240
 }
 function Wait-ScanPage([int]$Page, [switch]$Original) {
@@ -166,6 +175,7 @@ function Open-ScanPageControls {
     $nodes = $window.FindAll($descendants,[Windows.Automation.Condition]::TrueCondition)
     foreach ($node in $nodes) {
         if ($node.Current.Name -notmatch '^Страницы и сохранение\s*(3 стр\. · один PDF)?$') { continue }
+        Assert-ScanOwner $node
         $pattern = $null
         if ($node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
             $pattern.Expand()
@@ -182,6 +192,7 @@ function Enable-ScanOcr {
         [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::CheckBox)
     $found = @($window.FindAll($descendants,$filter) | Where-Object { $_.Current.Name -match '^Поисковый OCR(\s|$)' })
     if ($found.Count -ne 1 -or !$found[0].Current.IsEnabled) { throw 'No unique search OCR checkbox' }
+    Assert-ScanOwner $found[0]
     $toggle = $found[0].GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ([string]$toggle.Current.ToggleState -eq 'Off') { $toggle.Toggle() }
     Start-Sleep -Milliseconds 350
@@ -330,6 +341,7 @@ function Test-ScanSession([string]$Mode) {
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    $failure = $null
     $app = Start-Process -FilePath $binary -PassThru
     try {
         do {
@@ -356,12 +368,22 @@ function Test-ScanSession([string]$Mode) {
         Set-ScanRole $Mode
         Write-ScanEvent 'isolated-start' 'pass' @{ elapsedMs=$clock.ElapsedMilliseconds; pid=$app.Id }
         Test-ScanDocument
+    } catch {
+        $failure = $_
+        Write-ScanEvent 'document' 'error' @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$_.Exception.Message; trace=$_.ScriptStackTrace }
+        throw
     } finally {
-        $app.Refresh()
-        if (!$app.HasExited -and (!$app.CloseMainWindow() -or !$app.WaitForExit(20000))) {
-            throw 'Scanner session did not close normally'
+        try {
+            $app.Refresh()
+            if (!$app.HasExited -and (!$app.CloseMainWindow() -or !$app.WaitForExit(20000))) {
+                throw 'Scanner session did not close normally'
+            }
+        } catch {
+            Write-ScanEvent 'close' 'error' @{ reason=$_.Exception.Message }
+            if (!$failure) { throw }
+        } finally {
+            $app.Dispose()
         }
-        $app.Dispose()
     }
 }
 
@@ -381,7 +403,7 @@ try {
             Write-ScanEvent 'closed'
         } catch {
             $reason = $_.Exception.Message
-            $status = if ($reason -like 'BLOCKED dialog:*') { 'blocked' } else { 'error' }
+            $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
             Write-ScanEvent 'session' $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
             $errorsByMode += "$mode $reason"
         }

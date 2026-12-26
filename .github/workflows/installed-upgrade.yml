@@ -14,6 +14,8 @@ env:
   CANDIDATE_COMMIT: "7b8c091e35e9bb99a89747cb716db1156c6fcb54"
 jobs:
   verify:
+    env:
+      ONLY_NATIVE_DIALOGS: ${{ startsWith(github.event.head_commit.message, 'Отладить диалоги Windows') }}
     if: "!startsWith(github.event.head_commit.message, 'Испытать установщик без ярлыка')"
     runs-on: windows-latest
     timeout-minutes: 45
@@ -71,6 +73,7 @@ jobs:
         run: ./scripts/tests/upgrade_probe.ps1
 
       - name: Compare totals and client content in twelve DOCX and PDF pairs
+        if: env.ONLY_NATIVE_DIALOGS != 'true'
         shell: pwsh
         env:
           PYTHONUTF8: '1'
@@ -82,19 +85,21 @@ jobs:
           python scripts/check_proposal_price_chain.py --worker $worker.FullName --runtime $manifest.Directory.Parent.FullName
           if ($LASTEXITCODE -ne 0) { throw 'DOCX/PDF comparison failed' }
       - name: Check installed scanner, PDF pixels, document conversion and offline text
+        if: env.ONLY_NATIVE_DIALOGS != 'true'
         env:
           PYTHONUTF8: '1'
         run: python -I scripts/tests/upgrade_scanner.py
       - name: Verify installed proposal previews, long documents and customer ZIP
+        if: env.ONLY_NATIVE_DIALOGS != 'true'
         env:
           PYTHONUTF8: '1'
         run: python -I scripts/tests/upgrade_proposals.py
       - name: Confirm dashboard settings survive restart in two disposable profiles
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_dashboard_restart.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Check staff history and archives on a copy of the isolated fixture
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_staff_extra.ps1
       - name: Confirm removal only after explicit consent in the installed update

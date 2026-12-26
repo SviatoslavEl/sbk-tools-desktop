@@ -89,13 +89,32 @@ public static class UpgradeDialogOwner {
     }
     $dialog = [Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
     $scope = [Windows.Automation.TreeScope]::Descendants
-    function Assert-DialogOwner($Node) {
+    function Assert-DialogWindow {
         if ($process.HasExited -or
             ![UpgradeDialogOwner]::Owned($Handle,$dialogHandle,$Child,$Title) -or
-            $dialog.Current.ProcessId -ne $Child -or $Node.Current.ProcessId -ne $Child -or
+            $dialog.Current.ProcessId -ne $Child -or
+            $dialog.Current.NativeWindowHandle -ne $dialogHandle.ToInt32()) {
+            throw 'BLOCKED dialog: expected the original file dialog and owner process'
+        }
+    }
+    function Assert-DialogOwner($Node) {
+        Assert-DialogWindow
+        if ($Node.Current.ProcessId -ne $Child -or
             !$Node.Current.IsEnabled -or $Node.Current.IsOffscreen) {
             throw 'BLOCKED dialog: owner or native control no longer available'
         }
+    }
+    function Close-VerifiedPicker {
+        # A shell picker can expose only a WindowPattern while its controls
+        # are unavailable. Closing that exact modal window is cancellation.
+        Assert-DialogWindow
+        $close = $null
+        if (!$dialog.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern, [ref]$close)) {
+            throw 'BLOCKED dialog: verified window has no UIA close pattern'
+        }
+        Assert-DialogWindow
+        $close.Close()
+        Write-Host "Owned dialog cancelled by WindowPattern (pid=$Child)"
     }
     function Get-DialogControl([string]$Id, $Kind = $null) {
         $matchId = [Windows.Automation.PropertyCondition]::new(
@@ -106,6 +125,20 @@ public static class UpgradeDialogOwner {
                     [Windows.Automation.AutomationElement]::ControlTypeProperty, $Kind))
         }
         return $dialog.FindFirst($scope, $matchId)
+    }
+    function Get-DialogButton([string]$Id) {
+        $kind = [Windows.Automation.ControlType]::Button
+        $node = Get-DialogControl $Id $kind
+        if ($node -and $node.Current.ProcessId -eq $Child -and !$node.Current.IsOffscreen) { return $node }
+        # The DirectUI host on recent Windows builds can name these buttons instead of giving them numeric IDs.
+        $names = if ($Id -eq '2') { @('Cancel','Отмена') } elseif ($Action -eq 'Save') { @('Save','Сохранить') } else { @('Open','Открыть') }
+        $test = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ControlTypeProperty, $kind)
+        $buttons = @($dialog.FindAll($scope,$test) | Where-Object {
+            $_.Current.ProcessId -eq $Child -and $_.Current.Name -in $names -and !$_.Current.IsOffscreen
+        })
+        if ($buttons.Count -eq 1) { return $buttons[0] }
+        return $null
     }
     function Get-DialogFileName {
         $kind = [Windows.Automation.ControlType]::Edit
@@ -120,18 +153,24 @@ public static class UpgradeDialogOwner {
         }
         return $null
     }
-    $submitted = $false
+    $dismissed = $false
     try {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $buttonId = if ($Action -eq 'Cancel') { '2' } else { '1' }
         do {
-            $command = Get-DialogControl $buttonId ([Windows.Automation.ControlType]::Button)
+            # Refresh the UIA provider after the shell has populated DirectUI.
+            if (![UpgradeDialogOwner]::Owned($Handle,$dialogHandle,$Child,$Title)) {
+                throw 'BLOCKED dialog: unexpected owner change before interaction'
+            }
+            $dialog = [Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
+            Assert-DialogWindow
+            $command = Get-DialogButton $buttonId
             if ($Action -ne 'Cancel') { $fileName = Get-DialogFileName }
             if ($command -and ($Action -eq 'Cancel' -or $fileName)) { break }
             Start-Sleep -Milliseconds 150
         } while ($clock.ElapsedMilliseconds -lt 5000)
-        if (!$command) { throw 'BLOCKED dialog: no standard native confirmation or cancel command' }
         if ($Action -ne 'Cancel') {
+            if (!$command) { throw 'BLOCKED dialog: no standard native confirmation command' }
             if (!$fileName) { throw 'BLOCKED dialog: no native file-name edit in its expected host' }
             $value = $fileName.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
             if ($value.Current.IsReadOnly) { throw 'BLOCKED dialog: file-name input is read-only' }
@@ -141,21 +180,39 @@ public static class UpgradeDialogOwner {
             Assert-DialogOwner $fileName
             if ($value.Current.Value -cne $Path) { throw 'BLOCKED dialog: unexpected file-name value' }
         }
-        $invoke = $command.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
-        Assert-DialogOwner $command
-        $invoke.Invoke()
-        $submitted = $true
+        $invoke = $null
+        if ($command -and $command.Current.IsEnabled -and
+            $command.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+            Assert-DialogOwner $command
+            $invoke.Invoke()
+        } elseif ($Action -eq 'Cancel') {
+            Close-VerifiedPicker
+        } else {
+            throw 'BLOCKED dialog: disabled confirmation button or missing invoke pattern'
+        }
         $dismiss = [Diagnostics.Stopwatch]::StartNew()
         while ([UpgradeDialogOwner]::Owned($Handle,$dialogHandle,$Child,$Title)) {
             if ($dismiss.ElapsedMilliseconds -gt 7000) { throw 'Native file dialog did not close' }
             Start-Sleep -Milliseconds 100
         }
+        $dismissed = $true
+    } catch {
+        Write-Warning "Owned dialog $Action failed at line $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)"
+        if ([UpgradeDialogOwner]::Owned($Handle,$dialogHandle,$Child,$Title)) {
+            $kinds = @([Windows.Automation.ControlType]::Button,[Windows.Automation.ControlType]::Edit,[Windows.Automation.ControlType]::ComboBox)
+            $diag = @($dialog.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {
+              $_.Current.ControlType -in $kinds -and $_.Current.ProcessId -eq $Child
+            } | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName)=$($_.Current.AutomationId) off=$($_.Current.IsOffscreen)" })
+            Write-Host "Owned dialog controls: $($diag -join ', ')"
+        }
+        throw
     } finally {
-        if (!$submitted -and [UpgradeDialogOwner]::Owned($Handle,$dialogHandle,$Child,$Title)) {
-            $cancel = Get-DialogControl '2' ([Windows.Automation.ControlType]::Button)
-            if ($cancel) {
-                Assert-DialogOwner $cancel
-                $cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        if (!$dismissed -and [UpgradeDialogOwner]::Owned($Handle,$dialogHandle,$Child,$Title)) {
+            try {
+                Close-VerifiedPicker
+                Start-Sleep -Milliseconds 350
+            } catch {
+                Write-Warning "Owned dialog cleanup: $($_.Exception.Message)"
             }
         }
     }

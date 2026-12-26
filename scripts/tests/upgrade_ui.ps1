@@ -141,6 +141,10 @@ if ($Phase -ne 'initialize') {
   }
   Use-Control 'Закрыть карточку сотрудника'
   Write-Host "PASS $Phase staff field value after reopening"
+  if ($env:ONLY_NATIVE_DIALOGS -eq 'true') {
+    Write-Host "DIALOG TEST ONLY: isolated fixture verified, screen matrix runs separately in full acceptance"
+    return
+  }
   Test-PaymentCard 'editor'
   Test-ExtraView 'contract' 'editor'
 }
