@@ -100,6 +100,13 @@ public static class UpgradeDialogOwner {
         if(ClassOf(control)!="Edit") return false;
         if(GetDlgCtrlID(control)==1152 && GetParent(control)==dialog) return true; // edt1
         IntPtr parent=GetParent(control);
+        // Modern Save As exposes two nameless combos. Only the file-name
+        // combo contains a visible Edit#1001; Control() requires one match.
+        if(GetDlgCtrlID(control)==1001 && ChildOf(dialog,parent,child) &&
+                ClassOf(parent)=="ComboBox" && GetDlgCtrlID(parent)==0) {
+            IntPtr sink=GetParent(parent);
+            return ChildOf(dialog,sink,child) && ClassOf(sink)=="FloatNotifySink" && GetDlgCtrlID(sink)==0;
+        }
         for(int i=0;i<4 && ChildOf(dialog,parent,child);i++,parent=GetParent(parent)) {
             string kind=ClassOf(parent);
             if((kind=="ComboBox" || kind=="ComboBoxEx32") && GetDlgCtrlID(parent)==1148) return true; // cmb13
@@ -112,7 +119,7 @@ public static class UpgradeDialogOwner {
         int count=0;
         EnumChildWindows(dialog,delegate(IntPtr w,IntPtr data) {
             if(ChildOf(dialog,w,child) && (edit ? FileName(dialog,w,child)
-                    : ClassOf(w)=="Button" && GetDlgCtrlID(w)==1)) {
+                    : ClassOf(w)=="Button" && GetDlgCtrlID(w)==1 && GetParent(w)==dialog)) {
                 found=w; count++;
             }
             return true;
