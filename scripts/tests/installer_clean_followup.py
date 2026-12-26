@@ -129,8 +129,13 @@ def select_parent(wizard, edit, initial):
     require(Path(wizard.text(edit)) == initial, "Incorrect starting directory")
     parent_of = UI["bind"](c.WinDLL("user32"), "GetParent", w.HWND, w.HWND)
     page = parent_of(edit)
-    browse, = [h for h in wizard.windows(page) if wizard.kind(h) == "button"
-               and parent_of(h) == page and wizard.ready(h)]
+    # A group box also has the Win32 class Button. Select the command
+    # by its caption instead of assuming there is only one enabled button.
+    buttons = [(h, wizard.text(h).replace("&", "").strip()) for h in wizard.windows(page)
+               if wizard.kind(h) == "button" and parent_of(h) == page and wizard.ready(h)]
+    commands = [h for h, caption in buttons if caption.casefold().startswith(("обзор", "browse"))]
+    require(len(commands) == 1, f"Unexpected directory controls: {[(wizard.api.number(h), t) for h,t in buttons]}")
+    browse = commands[0]
     wizard.click(page, wizard.api.number(browse))
     picker = wizard.dialog(2, exclude=wizard.main)
     tree = wizard.wait("folder tree", lambda: next((h for h in wizard.windows(picker)
