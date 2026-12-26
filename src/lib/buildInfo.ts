@@ -13,7 +13,8 @@ export function describeBuild(appVersion: string, environment: BuildEnvironment 
   const artifact = environment.artifactVersion?.replace(/^v/, "") || "";
   const validArtifact = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(artifact) && artifact.length <= 80;
   const revision = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(environment.revision || "") ? environment.revision!.toLowerCase() : "";
-  const target = /^[0-9a-z]+(?:-[0-9a-z]+){1,5}$/i.test(environment.target || "") ? environment.target! : "";
+  const platform = environment.target || "";
+  const target = platform.length <= 80 && /^[0-9a-z]+(?:_[0-9a-z]+)?(?:-[0-9a-z]+){1,5}$/i.test(platform) ? platform : "";
   const distribution = validArtifact && Boolean(revision);
   const label = distribution ? artifact : `${appVersion} · разработка / не дистрибутив`;
   const supportText = [

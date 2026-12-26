@@ -1,5 +1,5 @@
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
 import { DrawerBackdrop } from "../../components/DrawerBackdrop";
 import { useRecords } from "../../hooks/useRecords";
@@ -70,6 +70,7 @@ export function TenderCalendar() {
   const procurements = useRecords<ProcurementData>("procurement");
   const staff = useRecords<StaffData>("staff");
   const [view, setView] = useState<View>("calendar");
+  const [expandedDay, setExpandedDay] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
   const scheduleDay = (date: string) => {
     if (readOnly) return;
@@ -85,8 +86,19 @@ export function TenderCalendar() {
   >(null);
   const [archiving, setArchiving] =
     useState<StoredRecord<TenderScheduleData> | null>(null);
+  const pendingArchive = useRef(archiving);
+  pendingArchive.current = readOnly ? null : archiving;
+  useEffect(() => {
+    if (readOnly) setArchiving(null);
+  }, [readOnly]);
   const zones = new Map(procurements.records.map(r=>[r.id,r.payload.timeZone]));
   const values = schedules.records.map(({payload:s}) => s.timeZone || !s.procurementId ? s : {...s,timeZone:zones.get(s.procurementId)});
+  // Snapshot refresh and inherited time zones can replace the payload object.
+  // Exclude the open plan by its stable ID, including during conflict resolution.
+  const currentId = editing && editing !== "new" ? editing.id : undefined;
+  const otherSchedules = currentId
+    ? values.filter((_, index) => schedules.records[index].id !== currentId)
+    : values;
   const staffName = (id: string) =>
     staff.records.find((record) => record.id === id)?.payload.fullName ||
     "Не назначен";
@@ -114,6 +126,14 @@ export function TenderCalendar() {
     (row) => row.load.loadPercent > 100 || row.load.conflicts.length,
   ).length;
   const cells = useMemo(() => monthCells(month), [month]);
+  const sources = [
+    { name: "Календарь", data: schedules },
+    { name: "Закупки", data: procurements },
+    { name: "Сотрудники", data: staff },
+  ];
+  const loading = sources.some(({ data }) => data.loading);
+  const errors = sources.filter(({ data }) => data.error);
+  const create = () => { setSelectedDate(""); setEditing("new"); };
 
   return (
     <div className="module-stack tender-calendar-module">
@@ -178,6 +198,8 @@ export function TenderCalendar() {
           <button
             className="secondary small"
             type="button"
+            aria-label="Предыдущий месяц"
+            title="Предыдущий месяц"
             onClick={() =>
               setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))
             }
@@ -188,6 +210,8 @@ export function TenderCalendar() {
           <button
             className="secondary small"
             type="button"
+            aria-label="Следующий месяц"
+            title="Следующий месяц"
             onClick={() =>
               setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))
             }
@@ -198,7 +222,7 @@ export function TenderCalendar() {
             <button
               className="primary"
               type="button"
-              onClick={() => { setSelectedDate(""); setEditing("new"); }}
+              onClick={create}
             >
               Запланировать заявку
             </button>
@@ -206,11 +230,15 @@ export function TenderCalendar() {
         </div>
       </div>
 
-      {schedules.error && (
-        <div className="notice error">
-          Не удалось открыть календарь: {schedules.error}
+      {loading && <div role="status">Загружаем календарь и связанные данные…</div>}
+      {errors.map(({ name, data }) => (
+        <div className="notice error" role="alert" key={name}>
+          <span>{name}. Не удалось загрузить данные. {data.error}</span>
+          <button type="button" className="secondary small" onClick={() => void data.reload()}>
+            Повторить загрузку
+          </button>
         </div>
-      )}
+      ))}
       {view === "calendar" && (
         <div className="surface tender-calendar">
           <div className="calendar-weekdays">
@@ -236,7 +264,7 @@ export function TenderCalendar() {
                 >
                   <time>{Number(cell.date.slice(-2))}</time>
                   <div>
-                    {events.slice(0, 4).map((record) => {
+                    {events.slice(0, expandedDay === cell.date ? events.length : 4).map((record) => {
                       const item = record.payload;
                       const isDeadline = item.submissionDeadline === cell.date;
                       return (
@@ -263,9 +291,11 @@ export function TenderCalendar() {
                       );
                     })}
                     {events.length > 4 && (
-                      <small className="more-events">
-                        + ещё {events.length - 4}
-                      </small>
+                      <button type="button" className="link-button more-events"
+                        aria-expanded={expandedDay === cell.date}
+                        onClick={() => setExpandedDay(expandedDay === cell.date ? "" : cell.date)}>
+                        {expandedDay === cell.date ? "Свернуть" : `+ ещё ${events.length - 4}`}
+                      </button>
                     )}
                   </div>
                 </div>
@@ -378,8 +408,8 @@ export function TenderCalendar() {
               </tbody>
             </table>
           </div>
-          {!readOnly && !schedules.loading && !schedules.records.length && (
-            <EmptyCalendar onCreate={() => setEditing("new")} />
+          {!loading && !errors.length && !schedules.records.length && (
+            readOnly ? <div className="empty-inline">Календарь пока пуст</div> : <EmptyCalendar onCreate={create} />
           )}
         </div>
       )}
@@ -428,7 +458,7 @@ export function TenderCalendar() {
                 )}
               </div>
             ))}
-            {!loads.length && (
+            {!loading && !errors.length && !loads.length && (
               <div className="empty-inline">
                 В этом месяце нагрузка ещё не распределена.
               </div>
@@ -437,17 +467,20 @@ export function TenderCalendar() {
         </div>
       )}
 
-      {!readOnly && editing && (
+      {editing && (
         <ScheduleEditor
           key={editing === "new" ? `new-${selectedDate}` : editing.id}
           initialDate={selectedDate}
           record={editing === "new" ? undefined : editing}
           procurements={procurements.records}
           staff={staff.records}
-          allSchedules={values}
+          allSchedules={otherSchedules}
+          readOnly={readOnly}
+          unavailable={schedules.loading || Boolean(schedules.error)}
           onClose={() => setEditing(null)}
           onSave={async (item, id) => {
-            const saved = await schedules.save(item.procurementTitle, item, id);
+            const expected = editing === "new" ? undefined : editing.updatedAt;
+            const saved = await schedules.save(item.procurementTitle, item, id, expected);
             setEditing(saved);
           }}
         />
@@ -459,6 +492,7 @@ export function TenderCalendar() {
           confirmLabel="В архив"
           onClose={() => setArchiving(null)}
           onConfirm={async () => {
+            if (pendingArchive.current !== archiving) return;
             await schedules.archive(archiving.id);
             setArchiving(null);
           }}
@@ -486,6 +520,8 @@ function EmptyCalendar({ onCreate }: { onCreate: () => void }) {
 
 export function ScheduleEditor({
   record,
+  readOnly = false,
+  unavailable = false,
   initialDate = "",
   procurements,
   staff,
@@ -494,6 +530,8 @@ export function ScheduleEditor({
   onClose,
 }: {
   record?: StoredRecord<TenderScheduleData>;
+  readOnly?: boolean;
+  unavailable?: boolean;
   initialDate?: string;
   procurements: StoredRecord<ProcurementData>[];
   staff: StoredRecord<StaffData>[];
@@ -506,58 +544,56 @@ export function ScheduleEditor({
       ? {
           ...emptyTenderSchedule(),
           ...structuredClone(record.payload),
+          timeZone: record.payload.timeZone || procurements.find(p => p.id === record.payload.procurementId)?.payload.timeZone,
           source: record.payload.procurementId ? "procurement" : "manual",
         }
       : { ...emptyTenderSchedule(), ...(initialDate ? { preparationStart: initialDate, internalDeadline: initialDate, submissionDeadline: initialDate } : {}) },
   );
   const [savedSnapshot, setSavedSnapshot] = useState(() => JSON.stringify(item));
   const [error, setError] = useState("");
-  const { requestClose, confirmation: discardConfirmation } = useUnsavedChanges(JSON.stringify(item) !== savedSnapshot, onClose);
+  const [saving, setSaving] = useState(false);
+  const inFlight = useRef(false);
+  const access = useRef({ blocked: false });
+  if (access.current.blocked !== (readOnly || unavailable)) access.current = { blocked: readOnly || unavailable };
+  const session = access.current;
+  const startChosen = useRef(Boolean(initialDate || record));
+  const { requestClose, confirmation: discardConfirmation } = useUnsavedChanges(
+    JSON.stringify(item) !== savedSnapshot, () => { if (!inFlight.current) onClose(); },
+  );
   const update = <K extends keyof TenderScheduleData>(
     key: K,
     value: TenderScheduleData[K],
   ) => setItem((current) => ({ ...current, [key]: value }));
-  const recommendations = recommendStaff(
-    staff,
-    allSchedules.filter((entry) => entry !== record?.payload),
-    item,
-  );
+  const recommendations = recommendStaff(staff, allSchedules, item);
   const staffName = (id: string) =>
     staff.find((entry) => entry.id === id)?.payload.fullName || "";
-  const chooseProcurement = (id: string) => {
-    const source = procurements.find((entry) => entry.id === id);
-    if (!source) return;
-    const deadline = source.payload.submissionDeadline;
+  const chooseSource = (source: TenderScheduleData["source"], id = "") => {
+    const bid = procurements.find((entry) => entry.id === id)?.payload;
+    const deadline = bid?.submissionDeadline || (source === "manual" ? initialDate : "");
+    const today = calendarDate(new Date(), bid?.timeZone);
+    const preparationStart = startChosen.current ? item.preparationStart : today;
     setItem((current) => ({
       ...current,
-      source: "procurement",
-      procurementId: id,
-      procurementTitle: source.payload.name,
-      customer: source.payload.customer,
-      timeZone: source.payload.timeZone,
+      source,
+      procurementId: bid ? id : "",
+      procurementTitle: bid?.name || "",
+      customer: bid?.customer || "",
+      timeZone: bid?.timeZone,
+      preparationStart,
       submissionDeadline: deadline,
-      internalDeadline: deadline
-        ? plusDays(deadline, -2)
-        : current.internalDeadline,
-      requiredSkills: [
-        ...new Set(
-          source.payload.requirements
-            .map((entry) => entry.category)
-            .filter(Boolean),
-        ),
-      ],
+      internalDeadline: deadline ? suggestedInternalDeadline(preparationStart || today, deadline) : "",
+      requiredSkills: [...new Set((bid?.requirements || []).map((entry) => entry.category).filter(Boolean))],
     }));
   };
   const save = async () => {
+    if (inFlight.current || session.blocked || access.current !== session) return;
+    if (item.source === "procurement" && !item.procurementId)
+      return setError("Выберите закупку из реестра.");
     if (!item.procurementTitle.trim())
       return setError("Укажите название заявки.");
     if (
       item.procurementId &&
-      allSchedules.some(
-        (entry) =>
-          entry !== record?.payload &&
-          entry.procurementId === item.procurementId,
-      )
+      allSchedules.some((entry) => entry.procurementId === item.procurementId)
     )
       return setError("Эта закупка уже добавлена в календарь.");
     if (!item.submissionDeadline) return setError("Укажите срок подачи.");
@@ -565,11 +601,15 @@ export function ScheduleEditor({
       item.preparationStart || calendarDate(new Date(),item.timeZone);
     const ready = {
       ...item,
+      requiredSkills: item.requiredSkills.map(skill => skill.trim()).filter(Boolean),
       preparationStart,
       internalDeadline:
         item.internalDeadline ||
         suggestedInternalDeadline(preparationStart, item.submissionDeadline),
     };
+    if (
+      [ready.preparationStart, ready.internalDeadline, ready.submissionDeadline].some(date => daysTo(date) == null)
+    ) return setError("Проверьте даты подготовки и подачи.");
     if (
       ready.preparationStart > ready.internalDeadline ||
       ready.internalDeadline > ready.submissionDeadline
@@ -577,26 +617,37 @@ export function ScheduleEditor({
       return setError(
         "Даты должны идти в порядке: начало → внутренний срок → подача.",
       );
+    if (!Number.isFinite(item.estimatedHours) || item.estimatedHours < 1)
+      return setError("Укажите трудоёмкость от 1 часа.");
     if (
       item.assignments.some(
         (entry) =>
           !entry.staffId ||
-          !entry.startDate ||
-          !entry.endDate ||
+          daysTo(entry.startDate) == null ||
+          daysTo(entry.endDate) == null ||
           entry.startDate > entry.endDate ||
-          entry.plannedHours <= 0,
+          !Number.isFinite(entry.plannedHours) ||
+          entry.plannedHours < 1,
       )
     )
       return setError("Проверьте сотрудника, даты и часы во всех назначениях.");
-    await onSave(ready, record?.id);
-    setItem(ready);
-    setSavedSnapshot(JSON.stringify(ready));
+    if (item.milestones.some(entry => !entry.title.trim() || daysTo(entry.dueDate) == null))
+      return setError("Укажите название и срок каждой контрольной точки.");
+    inFlight.current = true;
+    setSaving(true);
     setError("");
+    try {
+      await onSave(ready, record?.id);
+      setItem(ready);
+      setSavedSnapshot(JSON.stringify(ready));
+    } catch (reason) {
+      setError(`Не удалось сохранить план. ${reason instanceof Error ? reason.message : String(reason)}`);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
   };
-  const risks = scheduleRisks(item, [
-    ...allSchedules.filter((entry) => entry !== record?.payload),
-    item,
-  ]);
+  const risks = scheduleRisks(item, [...allSchedules, item]);
 
   return (<>
     <DrawerBackdrop onClose={requestClose}>
@@ -611,12 +662,13 @@ export function ScheduleEditor({
           <h2>{record ? item.procurementTitle : "Новая заявка в календаре"}</h2>
           <p>Распределение подготовки, сроки и загрузка команды</p>
         </div>
-        <button className="icon-button" type="button" aria-label="Закрыть план подготовки" title="Закрыть" onClick={requestClose}>
+        <button className="icon-button" type="button" disabled={saving} aria-label="Закрыть план подготовки" title="Закрыть" onClick={requestClose}>
           ×
         </button>
       </header>
       <div className="drawer-body schedule-editor">
-        {error && <div className="notice error">{error}</div>}
+        {readOnly && <div className="notice warning" role="status">Только просмотр. Введённые данные останутся в форме до её закрытия.</div>}
+        {unavailable && <div className="notice warning" role="status">Сохранение станет доступно после загрузки календаря.</div>}
         {risks.length > 0 && (
           <div className="notice warning">
             <strong>Требует внимания</strong>
@@ -625,6 +677,8 @@ export function ScheduleEditor({
             ))}
           </div>
         )}
+        <fieldset className="schedule-editor" disabled={saving || readOnly}
+          style={{ margin: 0, border: 0, padding: 0, minWidth: 0 }}>
         <h3>Заявка и срок</h3>
         <div className="form-grid">
           <label className="wide">
@@ -632,15 +686,7 @@ export function ScheduleEditor({
             <select
               value={item.source}
               disabled={Boolean(record)}
-              onChange={(event) =>
-                setItem((current) => ({
-                  ...current,
-                  source: event.target.value as TenderScheduleData["source"],
-                  procurementId: "",
-                  procurementTitle: "",
-                  customer: "",
-                }))
-              }
+              onChange={(event) => chooseSource(event.target.value as TenderScheduleData["source"])}
             >
               <option value="manual">Вручную, минимальная карточка</option>
               <option value="procurement">Из реестра закупок</option>
@@ -652,7 +698,7 @@ export function ScheduleEditor({
               <select
                 value={item.procurementId}
                 disabled={Boolean(record)}
-                onChange={(event) => chooseProcurement(event.target.value)}
+                onChange={(event) => chooseSource("procurement", event.target.value)}
               >
                 <option value="">Выберите закупку…</option>
                 {procurements
@@ -705,7 +751,7 @@ export function ScheduleEditor({
                     current.internalDeadline ||
                     (deadline
                       ? suggestedInternalDeadline(
-                          current.preparationStart,
+                          current.preparationStart || calendarDate(new Date(), current.timeZone),
                           deadline,
                         )
                       : ""),
@@ -718,9 +764,10 @@ export function ScheduleEditor({
             <input
               type="date"
               value={item.preparationStart}
-              onChange={(event) =>
-                update("preparationStart", event.target.value)
-              }
+              onChange={(event) => {
+                startChosen.current = true;
+                update("preparationStart", event.target.value);
+              }}
             />
           </label>
           <label>
@@ -797,16 +844,8 @@ export function ScheduleEditor({
           <label className="wide">
             Требуемые навыки
             <input
-              value={item.requiredSkills.join(", ")}
-              onChange={(event) =>
-                update(
-                  "requiredSkills",
-                  event.target.value
-                    .split(",")
-                    .map((value) => value.trim())
-                    .filter(Boolean),
-                )
-              }
+              value={item.requiredSkills.join(",")}
+              onChange={(event) => update("requiredSkills", event.target.value.split(","))}
               placeholder="44-ФЗ, сметы, банковские гарантии"
             />
           </label>
@@ -1013,6 +1052,7 @@ export function ScheduleEditor({
           <div className="milestone-row" key={milestone.id}>
             <input
               type="checkbox"
+              aria-label={`Выполнено: ${milestone.title || "контрольная точка"}`}
               checked={milestone.done}
               onChange={(event) =>
                 update(
@@ -1099,18 +1139,19 @@ export function ScheduleEditor({
             onChange={(event) => update("notes", event.target.value)}
           />
         </label>
+        </fieldset>
       </div>
       <footer>
-        <span className="drawer-completeness">
+        {error ? <span role="alert" className="danger">{error}</span> : <span className="drawer-completeness">
           Распределено{" "}
           {allocatedHours(item)}{" "}
           из {item.estimatedHours} ч.
-        </span>
-        <button className="secondary" type="button" onClick={requestClose}>
+        </span>}
+        <button className="secondary" type="button" disabled={saving} onClick={requestClose}>
           Закрыть
         </button>
-        <button className="primary" type="button" onClick={() => void save()}>
-          Сохранить план
+        <button className="primary" type="button" disabled={readOnly || saving || unavailable} onClick={() => void save()}>
+          {saving ? "Сохраняем…" : "Сохранить план"}
         </button>
       </footer>
     </aside>

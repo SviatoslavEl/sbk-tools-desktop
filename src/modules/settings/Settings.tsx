@@ -881,20 +881,27 @@ export function Settings({
 }
 
 export function About() {
-  const [copyStatus, setCopyStatus] = useState("");
-  const [copyError, setCopyError] = useState("");
-  const supportText = useRef<HTMLTextAreaElement | null>(null);
+  const [copyState, setCopyState] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const copying = useRef(false);
+  const details = useRef<HTMLDetailsElement>(null);
+  const supportText = useRef<HTMLTextAreaElement>(null);
   const copyBuildInfo = async () => {
-    setCopyStatus(""); setCopyError("");
+    if (copying.current) return;
+    copying.current = true;
+    setCopyState("copying");
     try {
-      if (!navigator.clipboard?.writeText) throw new Error("Буфер обмена недоступен. Выделите и скопируйте справку ниже.");
       await navigator.clipboard.writeText(applicationBuild.supportText);
-      setCopyStatus("Информация о сборке скопирована.");
-    } catch (reason) {
-      setCopyError(String(reason));
+      setCopyState("copied");
+    } catch {
+      setCopyState("error");
+      // A user may have closed the disclosure after a previous denial.
+      if (details.current) details.current.open = true;
+      supportText.current?.focus();
+      supportText.current?.select();
+    } finally {
+      copying.current = false;
     }
   };
-  useEffect(() => { if (copyError) supportText.current?.select(); }, [copyError]);
   return (
     <div className="about-layout">
       <section className="surface about-hero">
@@ -911,7 +918,30 @@ export function About() {
             <span>Windows · macOS</span>
           </div>
           <p>Издатель: СБК · Автор: {packageInfo.author}</p>
-          <div className="about-build-info"><button className="secondary small" type="button" onClick={() => void copyBuildInfo()}>Скопировать информацию о сборке</button>{copyStatus && <p role="status">{copyStatus}</p>}{copyError && <p className="notice error" role="alert">Не удалось скопировать автоматически. {copyError}</p>}<details open={Boolean(copyError)}><summary>Техническая справка о сборке</summary><textarea ref={supportText} readOnly aria-label="Информация о сборке" value={applicationBuild.supportText} rows={6} /></details></div>
+          <div className="about-build-info" data-network-offline-allowed>
+            <button
+              className="secondary small"
+              type="button"
+              disabled={copyState === "copying"}
+              onClick={(event) => {
+                if (event?.detail > 1) return;
+                void copyBuildInfo();
+              }}
+            >
+              Скопировать информацию о сборке
+            </button>
+            {copyState === "copying" && <p role="status">Копируем информацию о сборке…</p>}
+            {copyState === "copied" && <p role="status">Информация о сборке скопирована.</p>}
+            {copyState === "error" && (
+              <p className="notice error" role="alert">
+                Не удалось скопировать автоматически. Скопируйте выделенную справку с помощью Ctrl+C или ⌘C на Mac.
+              </p>
+            )}
+            <details ref={details} open={copyState === "error"}>
+              <summary>Техническая справка о сборке</summary>
+              <textarea ref={supportText} readOnly aria-label="Информация о сборке" value={applicationBuild.supportText} rows={6} />
+            </details>
+          </div>
         </div>
       </section>
       <section className="surface">
