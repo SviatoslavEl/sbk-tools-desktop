@@ -1,17 +1,23 @@
 """Verify the installed company editor against a private SQLite backup."""
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
 
 
 DIRECTORY = "company-directory-v1"
 ADDRESS = "Учебная улица, дом 17"
 CUSTOMER = "33333333-3333-4333-8333-333333333333"
 PERFORMER = "22222222-2222-4222-8222-222222222222"
+SAMPLES = ("Образец 01.rtf", "Образец 02.rtf")
+LIMIT = 100 * 1024 * 1024
+FILE_PHASES = {"prepare": 0, "empty": 0, "pending": 0, "added": 1, "saved": 2, "viewer": 2,
+               "removed": 3, "limit": 3, "restart": 3}
 
 
 def read_only(path):
@@ -51,17 +57,94 @@ def verify(before, after, saved):
     assert actual == expected, "Expected only the linked customer's address and timestamp to change"
 
 
+def create_samples(root):
+    for i, name in enumerate(SAMPLES, 1):
+        (root / name).write_bytes((r"{\rtf1\ansi QA company " + str(i) + "}").encode())
+    (root / "Пустой.rtf").touch(exist_ok=False)
+    (root / "Неверный.txt").write_bytes(b"Unsupported test input")
+    for name, length in (("Предел.rtf", LIMIT), ("Сверх.rtf", LIMIT + 1)):
+        with (root / name).open("xb") as file:
+            file.write(br"{\rtf1\ansi ")
+            padding = b"A" * (1024 * 1024)
+            while file.tell() < length - 1:
+                file.write(padding[:length - 1 - file.tell()])
+            file.write(b"}")
+        assert (root / name).stat().st_size == length
+
+
+def digest(path):
+    assert path.resolve(strict=True) == path and path.is_file()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_files(root, before, after, phase):
+    workspace = root / "ProductData"
+    # A discard removes the temporary file asynchronously after the drawer unmounts.
+    pending = {"pending": SAMPLES[0], "limit": "Предел.rtf"}.get(phase)
+    staging = workspace / "attachment-staging/contract-experience"
+    deadline = time.monotonic() + 4
+    while True:
+        files = [f for f in staging.rglob("*") if f.is_file()]
+        if pending or not files or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    assert len(files) == int(bool(pending)), "Unexpected staging contents"
+    if pending:
+        assert files[0].name.endswith("-" + pending) and digest(files[0]) == digest(root / pending)
+    count = FILE_PHASES[phase]
+    original = json.loads(before[2][0])
+    customer = original["companies"][0]
+    current = json.loads(after[2][0])
+    history = after[3][len(before[3]):]
+    assert after[:2] == before[:2] and after[3][:len(before[3])] == before[3]
+    assert len(history) == count and all(r[:2] == ("company:" + CUSTOMER, "updated") for r in history)
+    if not count:
+        verify(before, after, False)
+    else:
+        assert history[-1][3] == after[2][1]
+        assert current == dict(original, companies=[current["companies"][0], original["companies"][1]])
+    versions = [json.loads(row[2]) for row in history] + [current["companies"][0]]
+    assert versions[0] == customer
+    stored = {f.relative_to(workspace).as_posix(): f for f in (workspace / "attachments").rglob("*") if f.is_file()}
+    for i, version in enumerate(versions[1:]):
+        assert version["updatedAt"] != versions[i]["updatedAt"]
+        assert version == dict(customer, documents=version["documents"], updatedAt=version["updatedAt"])
+        if i == 2:
+            assert version["documents"] == []
+            continue
+        doc, = version["documents"]
+        source = root / SAMPLES[i]
+        assert doc["id"] and doc["id"] == versions[1]["documents"][0]["id"]
+        assert doc["name"] == source.stem and doc["fileName"] == source.name
+        assert doc["type"] == "Учредительный документ" and doc["sizeBytes"] == source.stat().st_size
+        assert doc["relativePath"].startswith("attachments/contract-experience/")
+        path = stored.pop(doc["relativePath"])
+        assert digest(path) == digest(source) == doc["sha256"].lower()
+    assert not stored, "Unreferenced permanent copy"
+    if phase == "saved":
+        with (root / "saved.json").open("x", encoding="utf-8") as file:
+            json.dump(after[2:], file)
+    if phase == "viewer":
+        assert json.dumps(after[2:]) == (root / "saved.json").read_text(encoding="utf-8")
+    print(f"PASS companies files {phase}: {count} edits, metadata, SHA256, history copies, staging and SQLite")
+
+
 def main(phase):
     if (sys.platform != "win32" or not __debug__ or os.getenv("GITHUB_ACTIONS") != "true" or
             os.getenv("RUNNER_OS") != "Windows" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or
             not re.fullmatch("[0-9a-f]{40}", os.getenv("CANDIDATE_COMMIT", ""))):
         raise RuntimeError("Dedicated Windows candidate required")
-    if phase not in {"prepare", "cancelled", "saved", "viewer", "restart"}:
+    files = phase.startswith("files-")
+    phase = phase.removeprefix("files-")
+    if phase not in (FILE_PHASES if files else {"prepare", "cancelled", "saved", "viewer", "restart"}):
         raise ValueError(phase)
     base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "qa-upgrade"
     original = base / "ProductData"
     marker = original / "staff/attachments/qa-proof.txt"
     root = base / "CompaniesCheck"
+    if files:
+        root = root / "Files"
     workspace, profile = root / "ProductData", root / "BrowserProfile"
     db = Path("contract-experience/data.sqlite3")
     source, target = original / db, workspace / db
@@ -75,13 +158,17 @@ def main(phase):
         contract = json.loads(src.execute("SELECT payload FROM records").fetchone()[0])
         assert (contract["customerCompanyId"], contract["performingLegalEntityId"]) == (CUSTOMER, PERFORMER)
         if phase == "prepare":
-            root.mkdir(exist_ok=False)
+            root.mkdir(parents=files, exist_ok=False)
             target.parent.mkdir(parents=True)
             profile.mkdir()
             with closing(sqlite3.connect(target)) as dst:
                 src.backup(dst)
+            if files:
+                create_samples(root)
     with closing(read_only(target)) as dst:
         after = snapshot(dst)
+    if files:
+        return verify_files(root, before, after, phase)
     verify(before, after, phase in {"saved", "viewer", "restart"})
     checkpoint = root / "saved.json"
     if phase == "saved":

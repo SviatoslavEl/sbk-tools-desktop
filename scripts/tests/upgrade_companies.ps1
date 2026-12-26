@@ -1,4 +1,5 @@
 ﻿# Windows PowerShell 5.1. Run as a separate step after the installed upgrade.
+param([switch]$Attachments)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -7,6 +8,11 @@ $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
 $binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
 $original = Join-Path $base 'ProductData\contract-experience\data.sqlite3'
 $root = Join-Path $base 'CompaniesCheck'
+if ($Attachments) {
+    $root = Join-Path $root 'Files'
+    . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
+    . (Join-Path $PSScriptRoot 'upgrade_companies_files.ps1')
+}
 $workspace = Join-Path $root 'ProductData'
 $profilePath = Join-Path $root 'BrowserProfile'
 if ((Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $binary -PathType Leaf) -or
@@ -31,6 +37,7 @@ $discard = 'Закрыть без сохранения'
 $search = 'Быстрый поиск'
 
 function Test-CompanyData([string]$Phase) {
+    if ($Attachments) { $Phase = "files-$Phase" }
     python -I (Join-Path $PSScriptRoot 'upgrade_companies.py') $Phase
     if ($LASTEXITCODE -ne 0) { throw "Company data failed at $Phase" }
 }
@@ -209,7 +216,9 @@ function Test-CompanySession([bool]$Restart) {
         Invoke-CompanyNode 'Техническая справка о сборке' $null
         if (!(Get-CompanyValue 'Информация о сборке').Current.Value.Contains($env:CANDIDATE_COMMIT)) { throw 'Wrong company build' }
         Write-Host "PASS companies installed $env:CANDIDATE_COMMIT restart=$Restart ready=$ready ms"
-        if (!$Restart) {
+        if ($Attachments) {
+            Test-CompanyFiles $Restart
+        } elseif (!$Restart) {
             Open-CompanyRegistry $true
             Test-CompanyMutation
         } else {

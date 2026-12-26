@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
+import tempfile
 from zipfile import ZipFile
 
 NUMBER = "QA-7731"
@@ -83,6 +85,73 @@ def verify_export(path, data):
           "dates, parties, line, discount, terms, total 225.02, private note excluded")
 
 
+def probe_document(data):
+    # Rebuild a known public synthetic request without forwarding the private card.
+    amounts = dict(netMinor="22502", vatMinor="0", grossMinor="22502")
+    tax = {"kind": "none"}
+    party = dict(shortName="", inn="", kpp="", ogrn="", address="", contact="", paymentDetails="")
+    contact = dict(fullName="", position="", phone="", email="")
+    return dict(schemaVersion=1, number=NUMBER, title=SAVED, revision=1, currency="RUB",
+                documentDate=data["documentDate"], validUntil=data["validUntil"],
+                issuer=dict(party, name="Учебный исполнитель"), recipient=dict(party, name="Заказчик Орион"),
+                addressee=contact, contact=contact, terms=dict(introduction="", conclusion="", delivery="За 14 дней",
+                                                             payment="После приёмки"),
+                lines=[dict(title="Сервисный выезд", description="", unit="усл.", quantity="2.5", unitPrice="100.01",
+                            priceBasis="gross", discountPercent="10", tax=tax, **amounts)],
+                totals=dict(pricingVersion="proposal-pricing/1", byTax=[dict(tax=tax, **amounts)], **amounts),
+                layout=dict(style="standard", accentColor="#245C48", footer="",
+                            show=dict(address=True, requisites=True, contact=True, signer=True)), attachments=[])
+
+
+def probe_paths(base, root, data):
+    runtime = base / "App/scanner-runtime"
+    engine = runtime / "resources/engine/sbk-document-engine.exe"
+    office = runtime / "resources/office/windows/program/soffice.exe"
+    for file in (engine, office, runtime / "resources/resource-manifest.json"):
+        assert file.resolve(strict=True) == file and file.is_file()
+    assert len(base.drive) == 2 and base.drive.endswith(":")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SCANDOCUMENT_")
+           and k not in {"PYTHONPATH", "PYTHONHOME", "SBK_TOOLS_WORKSPACE", "WEBVIEW2_USER_DATA_FOLDER"}}
+    verbatim = "\\\\?\\"
+    document = probe_document(data)
+    failed = []
+    # Vary exactly one component before exercising all extended paths at once.
+    for case in ("ordinary", "exe", "resource", "soffice", "work", "unicode", "exe+resource", "exe+resource+work"):
+        flags = case.split("+")
+        result = {"case": case}
+        with tempfile.TemporaryDirectory(dir=root, prefix="probe-") as temp:
+            folder = Path(temp) / ("Проверка 01" if "unicode" in flags else "work")
+            (folder / "assets").mkdir(parents=True)
+            work = (verbatim if "work" in flags else "") + str(folder)
+            config = dict(document=document, format="pdf", assets=[], workdir=work)
+            (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            exe = (verbatim if "exe" in flags else "") + str(engine)
+            res = (verbatim if "resource" in flags else "") + str(runtime)
+            options = dict(env, SCANDOCUMENT_RESOURCE_ROOT=res)
+            if "soffice" in flags:
+                options["SCANDOCUMENT_SOFFICE"] = verbatim + str(office)
+            try:
+                proc = subprocess.run([exe, "proposal", "--config", work + "\\config.json"],
+                                      env=options, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                                      creationflags=subprocess.CREATE_NO_WINDOW)
+                result["exit"] = proc.returncode
+                event = json.loads(proc.stdout.splitlines()[-1])
+                result["type"] = event["type"]
+                if event.get("message"):
+                    result["message"] = event["message"].replace(str(base), "[qa]")[:300]
+                assert proc.returncode == 0 and event["type"] == "complete"
+                for ext in (".docx", ".pdf"):
+                    verify_export(folder / ("proposal" + ext), data)
+                result["verified"] = True
+            except Exception as exc:
+                result["exception"] = type(exc).__name__
+                failed.append(case)
+            result["files"] = [p for p in ("proposal.docx", "proposal.pdf", "office/office-input.docx",
+                                           "office/office-output/office-input.pdf") if (folder / p).is_file()]
+            print("PROPOSAL PATH " + json.dumps(result), flush=True)
+    assert not failed, "Installed worker failed for " + ", ".join(failed)
+
+
 def main(stage, output=None):
     if (sys.platform != "win32" or not __debug__ or os.getenv("GITHUB_ACTIONS") != "true" or
             os.getenv("RUNNER_OS") != "Windows" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or
@@ -110,9 +179,11 @@ def main(stage, output=None):
                 src.backup(target)
             print("PASS proposal UI isolated empty SQLite backup")
             return
-    assert stage in ("created", "dirty", "discarded", "saved", "viewer", "session-draft", "restart", "export", "final")
+    assert stage in ("created", "dirty", "discarded", "saved", "viewer", "session-draft", "restart", "export", "final", "probe")
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
         data = verify(conn, stage, root)
+    if stage == "probe":
+        probe_paths(base, root, data)
     if stage == "export":
         path = Path(output)
         assert path.resolve(strict=True) == path and path.is_relative_to(root / "Exports")

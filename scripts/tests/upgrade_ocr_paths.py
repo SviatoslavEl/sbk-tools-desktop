@@ -48,18 +48,31 @@ def main():
                                     if item.lower().encode() in result.stderr.lower()])
                     if relative:
                         assert result.returncode == 0 and (n == 2 or numbers)
-                # Same invocation as the application on Windows. The packed executable
-                # is used unmodified and only sees a synthetic page via stdin.
-                with name.open("rb") as source_stream:
-                    result = subprocess.run(
-                        [str(exe), "stdin", "stdout", "-l", "rus+eng", "--psm", "3", "-c", "tessedit_create_tsv=1"],
-                        cwd=ocr / "tessdata", env={**env, "TESSDATA_PREFIX": "."},
-                        stdin=source_stream, capture_output=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                numbers = all(word in result.stdout for word in (b"4826", b"7350"))
-                print("OCR stream", "ascii" if location.isascii() else "unicode", "page", n,
-                      "exit", result.returncode, "numbers", numbers)
-                assert result.returncode == 0 and (n == 2 or numbers)
+                for extended in (False, True):
+                    prefix = "\\\\?\\" if extended else ""
+                    app_path = prefix + str(exe)
+                    models = prefix + str(ocr / "tessdata")
+                    if n == 1 and location.isascii():
+                        result = subprocess.run(
+                            [app_path, str(name), "stdout", "-l", "rus+eng", "--psm", "3",
+                             "-c", "tessedit_create_tsv=1"], cwd=work, env={**env, "TESSDATA_PREFIX": models},
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW,
+                        )
+                        print("OCR original invocation", "extended" if extended else "regular", result.returncode,
+                              [w for w in ("Error opening data", "Failed loading language", "cannot read")
+                               if w.encode().lower() in result.stderr.lower()])
+                    # Same invocation as the application on Windows. The packed executable
+                    # is used unmodified and only sees a synthetic page via stdin.
+                    with name.open("rb") as source_stream:
+                        result = subprocess.run(
+                            [str(app_path), "stdin", "stdout", "-l", "rus+eng", "--psm", "3", "-c", "tessedit_create_tsv=1"],
+                            cwd=models, env={**env, "TESSDATA_PREFIX": "."},
+                            stdin=source_stream, capture_output=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW,
+                        )
+                    numbers = all(word in result.stdout for word in (b"4826", b"7350"))
+                    print("OCR stream", "extended" if extended else "regular", "ascii" if location.isascii() else "unicode", "page", n,
+                          "exit", result.returncode, "numbers", numbers)
+                    assert result.returncode == 0 and (n == 2 or numbers)
 
 
 if __name__ == "__main__":

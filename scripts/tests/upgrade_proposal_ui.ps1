@@ -255,6 +255,28 @@ function Test-OfferKeys {
     $null = Wait-Offer $save $button $false
     Write-Host 'PASS proposal UI editor Enter, Tab, Shift-Tab, arrows changed and restored quantity, Space returned to parties'
 }
+function Assert-OfferOutput([string]$Path) {
+    # The button becomes enabled after both success and failure. Require the exact
+    # requested file and preserve the child UI's error before the next action.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-OfferChild
+        $result = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+        if ($result -and !$result.PSIsContainer -and $result.Length -gt 0) { return }
+        Start-Sleep -Milliseconds 120
+    } while ($timer.ElapsedMilliseconds -lt 2400)
+    $scope = [Windows.Automation.TreeScope]::Descendants
+    $region = $window.FindFirst($scope, [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty, 'Подготовка коммерческих предложений'))
+    if (!$region) { $region = $window }
+    $textFilter = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
+    $messages = @($region.FindAll($scope,$textFilter) | ForEach-Object { $_.Current.Name } |
+        Where-Object { $_ -match '(?i)ошиб|не удалось|не смог|недоступ|не найден|не создан|не прош|прерван|отмен|движ|конвер|обраб|неподдерж|файл|офисн|модул|превыш|подготов|компонент|выгруз|папк|путь|доступ|error|failed|denied|exception|office|worker|PDF' })
+    $files = @(Get-ChildItem -LiteralPath ([IO.Path]::GetDirectoryName($Path)) -File -Force |
+        ForEach-Object { "$($_.Extension)=$($_.Length)" })
+    throw "Missing or empty requested output. Folder: $($files -join ', '). Proposal UI: $($messages -join ' | ')"
+}
 function Test-OfferExport([string]$Mode) {
     $folder = Join-Path $root "Exports\$Mode\Проверка длинного пути с пробелами\Контрольные документы для учебной организации\Выгрузка коммерческого предложения"
     [IO.Directory]::CreateDirectory($folder) | Out-Null
@@ -270,6 +292,7 @@ function Test-OfferExport([string]$Mode) {
             Invoke-Offer $label
             Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $title -Action Save -Path $path
             $null = Wait-Offer $label $button $true -Limit 35000
+            Assert-OfferOutput $path
             Test-OfferData export $path
             Write-Host "PASS proposal UI $Mode $extension native cancellation and save, path length $($path.Length)"
         } catch {
@@ -353,6 +376,9 @@ try {
     Test-OfferSession $false
     Test-OfferSession $true
     Test-OfferData final
+    if ($failures.Count -or $env:SBK_QA_PROPOSAL_PATHS -eq '1') {
+        try { Test-OfferData probe } catch { $failures.Add($_.Exception.Message) }
+    }
     if ($failures.Count) { throw ($failures -join ' | ') }
 } finally {
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }
