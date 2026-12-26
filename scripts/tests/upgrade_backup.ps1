@@ -260,8 +260,12 @@ $null = Wait-BackupNode $chip -ButtonOnly
 $verify = Wait-BackupRow $name
 $timer.Restart()
 $verify.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-Assert-BackupText -Present @("Проверена в этом сеансе: $name",'Копия проверена: 8 разделов,','Повреждений не обнаружено.') -Absent @(
-    'Проверяем целостность резервной копии','Ошибка комплектности','Ошибка проверки:','Резервная копия создана:')
+$unexpected = @('Проверяем целостность резервной копии','Ошибка комплектности','Ошибка проверки:')
+# The historical comparison build still displays its previous success message.
+if ($Revision -eq '7b8c091e35e9bb99a89747cb716db1156c6fcb54') {
+    Write-Host 'Historical build: creation notice not checked for removal after Verify'
+} else { $unexpected += 'Резервная копия создана:' }
+Assert-BackupText -Present @("Проверена в этом сеансе: $name",'Копия проверена: 8 разделов,','Повреждений не обнаружено.') -Absent $unexpected
 $null = Wait-BackupRow $name
 $null = Wait-BackupNode $create -ButtonOnly
 $null = Wait-BackupNode 'Проверить файл' -ButtonOnly

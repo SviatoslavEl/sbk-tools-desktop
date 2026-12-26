@@ -35,14 +35,25 @@ $popupBody[$customize] = @('Карточки блока «Контроль оп�
 if ($monthPaid) {
     $popupBody[$turnoverLabel] = @('00042 · АО «Пример» 10.12.2026 · Факт · поступление 15 000,00 ₽')
 } else {
-    $popupBody[$turnoverLabel] = @('За месяц нет подтверждённых операций.')
+    $emptyTurnover = if ($Revision -eq '7b8c091e35e9bb99a89747cb716db1156c6fcb54') {
+        'Нет операций по этому показателю.'
+    } else { 'За месяц нет подтверждённых операций.' }
+    $popupBody[$turnoverLabel] = @($emptyTurnover)
 }
 $popupBody[$overdueLabel] = @("00042 · АО «Пример» 15.12.2026 · Расчёт · $lateDays дн. 25 000,00 ₽")
 $popupBody[$upcomingLabel] = @('Нет операций по этому показателю.')
 $homeChip = if ($Mode -eq 'viewer') { 'Режим просмотра. Открыть настройки доступа' } else { 'Режим редактора. Открыть настройки доступа' }
 
 function Find-DashboardItem([string]$Name) {
-    if (!$Name.Contains('₽')) { return Find-LayoutNode $Name }
+    if (!$Name.Contains('₽')) {
+        # The trigger can be a split button in WebView2. Other button names
+        # can also appear on Text children. Prefer the actual Button node.
+        $named = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty, $Name)
+        $command = $layoutRoot.FindFirst($descendants, [Windows.Automation.AndCondition]::new($named,$homeButtons))
+        if ($command) { return $command }
+        return Find-LayoutNode $Name
+    }
     # UIA may collapse the thin spaces in amounts or omit gaps between text nodes.
     $formatted = $Name -replace '(?<=\d) (?=\d{3},|₽)',[char]0x00a0
     $exact = Find-LayoutNode $formatted
@@ -98,12 +109,25 @@ function Invoke-DashboardPopupCommand([string]$Name) {
     }
     $item = Wait-DashboardItem $Name
     if (!$item.Current.IsEnabled) { throw "Disabled popup command: $Name" }
-    $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $pattern = $null
+    if ($Name -eq $customize -and
+        $item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) {
+        $pattern.Expand()
+    } elseif ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+        $pattern.Invoke()
+    } elseif ($Name -eq $customize -and
+        $item.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)) {
+        $pattern.Toggle()
+    } else {
+        $types = $item.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }
+        throw "Unsupported dashboard command: $Name ($($item.Current.ControlType.ProgrammaticName), $($types -join ', '))"
+    }
+    $measurement.actions[$Name] = $pattern.GetType().Name
 }
 
 $measurement = [ordered]@{
     revision=$Revision; phase=$Phase; mode=$Mode; profile=$ProfileName; screen=$homeFrame.Screen
-    dpi=$homeFrame.Dpi; client=$homeFrame.Client; work=$homeFrame.Work; dialogs=[ordered]@{}; status='error'
+    dpi=$homeFrame.Dpi; client=$homeFrame.Client; work=$homeFrame.Work; dialogs=[ordered]@{}; actions=[ordered]@{}; status='error'
 }
 try {
     $null = Wait-LayoutNode 'Открыть справку: Главная'

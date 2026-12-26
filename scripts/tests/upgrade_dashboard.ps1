@@ -126,8 +126,13 @@ function Set-HomeDisclosure([string]$Label, [bool]$Open) {
     $pattern = $null
     if ($node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
         if ($Open) { $pattern.Expand() } else { $pattern.Collapse() }
+    } elseif ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+        $pattern.Invoke()
+    } elseif ($node.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)) {
+        $pattern.Toggle()
     } else {
-        $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $types = $node.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }
+        throw "Unsupported dashboard disclosure: $Label ($($node.Current.ControlType.ProgrammaticName), $($types -join ', '))"
     }
 }
 function Open-Dashboard {
@@ -194,9 +199,9 @@ try {
         $null = Wait-HomeNode $activeClose
         if ($tile -eq $turnover -and $paidThisMonth) {
             $null = Wait-HomeNode $payment
-        } elseif ($tile -eq $turnover) {
+        } elseif ($tile -eq $turnover -and $Revision -ne '7b8c091e35e9bb99a89747cb716db1156c6fcb54') {
             Assert-HomeText @('За месяц нет подтверждённых операций.')
-        } elseif ($tile -eq $upcoming) {
+        } elseif ($tile -eq $upcoming -or $tile -eq $turnover) {
             Assert-HomeText @('Нет операций по этому показателю.')
         } else {
             Invoke-HomeButton $late

@@ -77,6 +77,8 @@ function Invoke-StaffTestNode([string]$Label, $Kind = $null) {
         $action.Invoke()
     } elseif ($node.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$action)) {
         $action.Toggle()
+    } elseif ($node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$action)) {
+        $action.Expand()
     } elseif ($node.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$action)) {
         $action.Select()
     } else { throw "No child UIA action for $Label" }

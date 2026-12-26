@@ -29,6 +29,7 @@ Assert-NoDashboardProcess
 $before = @(Read-FixtureHashes)
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
 $descendants = [Windows.Automation.TreeScope]::Descendants
+$button = [Windows.Automation.ControlType]::Button
 $check = [Windows.Automation.ControlType]::CheckBox
 $trigger = 'Настроить главную'
 $closeLabel = 'Закрыть окно «Настроить главную»'
@@ -74,21 +75,38 @@ function Assert-PreferenceDialog {
 function Invoke-PreferenceNode([string]$Label) {
     if ($dialogActions -ccontains $Label) { Assert-PreferenceDialog }
     elseif ($navigation -cnotcontains $Label) { throw "Unexpected profile command: $Label" }
-    $item = Wait-PreferenceNode $Label -Enabled $true
+    # Both <summary> and the aria-haspopup / aria-expanded buttons can be
+    # exposed as disclosures even when they have no Invoke pattern.
+    $open = $Label -in @('Техническая справка о сборке',$trigger,$registries)
+    $kind = if ($Label -in @($taskUp,'Отмена','Сохранить','По умолчанию')) { $button } else { $null }
+    $item = Wait-PreferenceNode $Label $kind -Enabled $true
     $pattern = $null
-    if ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+    if ($open -and $item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) {
+        $pattern.Expand()
+    } elseif ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
         $pattern.Invoke()
     } elseif ($item.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
         $pattern.Toggle()
     } elseif ($item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
         $pattern.Select()
-    } else { throw "No action on $Label" }
+    } else {
+        $types = $item.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }
+        throw "No action on $Label ($($item.Current.ControlType.ProgrammaticName), $($types -join ', '))"
+    }
+    if ($open) { Write-Host "UIA dashboard $mode $Label via $($pattern.GetType().Name)" }
+}
+function Get-RegistryToggle([string]$Name) {
+    $node = Wait-PreferenceNode $Name $check -Enabled $true
+    $toggle = $null
+    if (!$node.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) {
+        throw "No Toggle pattern for registry choice: $Name"
+    }
+    return $toggle
 }
 function Assert-RegistryChoice([string]$Name,[bool]$On) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $node = Wait-PreferenceNode $Name $check -Enabled $true
-        $state = $node.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        $state = Get-RegistryToggle $Name
         if ([int]$state.Current.ToggleState -eq [int]$On) { return }
         Start-Sleep -Milliseconds 90
     } while ($watch.ElapsedMilliseconds -lt 3500)
@@ -98,13 +116,13 @@ function Clear-RegistryChoice([string]$Name) {
     Assert-PreferenceDialog
     if ($choices -cnotcontains $Name) { throw 'Unexpected registry checkbox' }
     Assert-RegistryChoice $Name $true
-    $entry = Wait-PreferenceNode $Name $check -Enabled $true
-    $entry.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    $entry = Get-RegistryToggle $Name
+    $entry.Toggle()
     Assert-RegistryChoice $Name $false
 }
 function Assert-PreferenceOrder([bool]$Changed) {
-    $null = Wait-PreferenceNode $taskUp -Enabled (!$Changed)
-    $null = Wait-PreferenceNode $paymentUp -Enabled $Changed
+    $null = Wait-PreferenceNode $taskUp $button -Enabled (!$Changed)
+    $null = Wait-PreferenceNode $paymentUp $button -Enabled $Changed
 }
 function Open-Preferences([bool]$Changed) {
     Invoke-PreferenceNode $trigger
@@ -137,7 +155,11 @@ function Enter-PreferencePage {
     Invoke-PreferenceNode 'О программе'
     if (!(Find-PreferenceNode 'Информация о сборке')) { Invoke-PreferenceNode 'Техническая справка о сборке' }
     $info = Wait-PreferenceNode 'Информация о сборке'
-    $value = $info.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    $field = $null
+    if (!$info.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$field)) {
+        throw 'No Value pattern on the installed build field'
+    }
+    $value = $field.Current.Value
     if (!$value.Contains($Revision)) { throw 'Incorrect installed dashboard revision' }
     if (!(Find-PreferenceNode $chip)) {
         Invoke-PreferenceNode 'Настройки'
@@ -175,7 +197,7 @@ function Test-PreferenceSession([bool]$Restart) {
         Open-Preferences $Restart
         if (!$Restart) {
             foreach ($name in $choices) { Clear-RegistryChoice $name }
-            $null = Wait-PreferenceNode 'Сохранить' -Enabled $false
+            $null = Wait-PreferenceNode 'Сохранить' $button -Enabled $false
             $null = Wait-PreferenceNode 'Выберите хотя бы одну карточку в блоке «Реестры» или скройте его.'
             Invoke-PreferenceNode 'Отмена'
             Assert-PreferencePage $false
