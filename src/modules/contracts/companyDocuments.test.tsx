@@ -6,7 +6,7 @@ import { CompanyEditor } from "./CompanyDirectory";
 import { CompanyReadCard } from "./RegistryReadCard";
 import {
   companyAttachmentsChanged, companyDocumentFields, companyDocumentTypes, emptyCompany, mergeCompaniesFromContracts,
-  normalizeCompanyDirectory, updateContractCompanyReference, validateCompany,
+  normalizeCompanyDirectory, updateContractCompanyReference, validateCompany, companyRelationshipLabel, restorableCompany,
   type CompanyCard, type CompanyDocument,
 } from "./companies";
 import { emptyContract } from "./types";
@@ -18,6 +18,27 @@ const file: CompanyDocument = {
 const company: CompanyCard = { ...emptyCompany("2026", "id1"), name: "Компания", documents: [file] };
 
 describe("company attachments", () => {
+  it("does not offer or expose an inaccessible affiliation in either mode", () => {
+    const hidden = { ...emptyCompany(), name: "Скрытый контрагент", accessDenied: true };
+    const source: CompanyCard = { ...company, affiliations: [{ id: "link", type: "Филиал", targetCompanyId: hidden.id, note: "" }] };
+    const props = { company: source, companies: [source, hidden], onClose: vi.fn() };
+    expect(companyRelationshipLabel(source, props.companies)).toEqual([]);
+    for (const readOnly of [true, false]) {
+      const html = renderToStaticMarkup(<CompanyEditor {...props} readOnly={readOnly} onSave={vi.fn()} />);
+      expect(html).not.toContain(hidden.name);
+      expect(html).toContain("Карточка недоступна");
+      if (!readOnly) expect(html).toMatch(/<button[^>]*disabled[^>]*>Добавить связь/);
+    }
+  });
+
+  it("excludes hidden identifiers, including older names, from history comparisons and keeps permitted edits", () => {
+    const previous = { ...company, inn: "0123456789", notes: "Старая заметка", nameHistory: [{ name: "Первое", inn: "9999999999" }] };
+    const current = { ...company, inn: "1234567890", notes: "Заметка", restrictedFields: ["inn"] };
+    const changes = historyChanges(restorableCompany(previous, current), current);
+    expect(changes).toEqual([{ field: "Примечание", before: previous.notes, after: current.notes }]);
+    expect(historyChanges(restorableCompany({ ...previous, accessDenied: true }, current), current)).toEqual([]);
+    expect(previous.inn).toBe("0123456789");
+  });
   it.each(["external", "internal"] as const)("offers all file types in the %s editor, keeps documents collapsed and accessible in viewing mode", (scope) => {
     const current = { ...company, scope };
     const props = { company: current, companies: [current], onClose: vi.fn() };

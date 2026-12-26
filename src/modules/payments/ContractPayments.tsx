@@ -374,7 +374,7 @@ export function ContractPayments({
         <summary>
           {l.kind} ·{" "}
           {l.parts.length === 1 && (c.stages.find((s) => s.id === l.parts[0].stageId)?.name || "Уточнить этап") + " · "}
-          {fmt(l.amount)} · срок {l.due ? dateText(l.due) : "не установлен"} · осталось {fmt(l.remaining)} ·{" "}
+          {fmt(l.amount)} · срок {l.due ? dateText(l.due) : "не установлен"} · {c.paidPct == null ? "остаток на сверке" : "осталось " + fmt(l.remaining)} ·{" "}
           <span className={l.overdue ? "danger" : ""}>
             {l.status}
             {l.overdue ? " " + l.daysLate + " дн." : ""}
@@ -392,7 +392,7 @@ export function ContractPayments({
             </div>
           )}
           <div className="pc-row">
-            <span>Оплачено {fmt(l.paid)}</span>
+            <span>Оплачено {fmt(c.paidPct == null && !l.paid ? null : l.paid)}</span>
             <span>Выставлено {fmt(l.billed)}</span>
             {l.toBill > 0 && <span>К выставлению {fmt(l.toBill)}</span>}
           </div>
@@ -804,6 +804,9 @@ export function ContractPayments({
       )}
       {tab === "lines" && (
         <>
+          {c.paidPct == null ? (
+            <p>Остаток по графику не подтверждён. Проверьте условия и сверьте поступления.</p>
+          ) : (
           <div className="pc-row">
             <strong>Открыто по графику {fmt(c.open)}</strong>
             <span>К выставлению {fmt(sum(c.lines, (l) => l.toBill))}</span>
@@ -817,6 +820,7 @@ export function ContractPayments({
               )}
             </span>
           </div>
+          )}
           {c.lines.map(line)}
           {!c.lines.length && <p>График ещё не задан.</p>}
         </>
@@ -832,9 +836,12 @@ export function ContractPayments({
       {tab === "flows" && (
         <>
           <div className="pc-row">
-            <strong>За период {fmt(c.turnover)}</strong>
+            <strong>По журналу за период {fmt(c.turnover)}</strong>
             <span>С начала договора {fmt(paidKnown ? c.paid : null)}</span>
           </div>
+          {!paidKnown && !privateView && !!c.plan.legacy?.paidAmount && !c.plan.legacy.asOf && (
+            <p>В исходной карточке указано {fmt(c.plan.legacy.paidAmount)}. Сумма не включена в оборот без сверки.</p>
+          )}
           {operations.map((o) => operation(o))}
           {!operations.length && <p>На выбранную дату нет детализированных операций.</p>}
         </>

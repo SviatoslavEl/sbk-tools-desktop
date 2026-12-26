@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;
 
 mod administration;
+mod archive_store;
 mod attachments;
 mod backup_checks;
 #[cfg(test)]
@@ -2588,9 +2589,33 @@ fn validate_company_directory_payload(directory: &Value) -> Result<(), String> {
     if companies.len() > 100_000 {
         return Err("Справочник компаний превышает допустимый размер".to_string());
     }
+    // Match validateCompany without comparing every pair of branches. A group
+    // can contain one head office and branches with distinct nine-digit KPPs.
+    #[derive(Default)]
+    struct Registrations<'a> {
+        kpps: HashSet<&'a str>,
+        has_head: bool,
+        missing_kpp: bool,
+    }
+    impl<'a> Registrations<'a> {
+        fn conflicts(&self, branch: bool, kpp: Option<&str>) -> bool {
+            self.missing_kpp
+                || (!self.kpps.is_empty()
+                    && ((!branch && self.has_head)
+                        || kpp.is_none_or(|value| self.kpps.contains(value))))
+        }
+        fn add(&mut self, branch: bool, kpp: Option<&'a str>) {
+            self.has_head |= !branch;
+            if let Some(value) = kpp {
+                self.kpps.insert(value);
+            } else {
+                self.missing_kpp = true;
+            }
+        }
+    }
     let mut ids = HashSet::new();
-    let mut names: HashMap<String, Option<String>> = HashMap::new();
-    let mut inns = HashSet::new();
+    let mut names: HashMap<String, (Registrations, Registrations)> = HashMap::new();
+    let mut inns: HashMap<String, Registrations> = HashMap::new();
     for company in companies {
         let id = company
             .get("id")
@@ -2609,12 +2634,13 @@ fn validate_company_directory_payload(directory: &Value) -> Result<(), String> {
         let normalized_name: String = name
             .to_lowercase()
             .replace('ё', "е")
+            .replace(['«', '»', '„', '“', '”', '"', '\''], "")
             .chars()
             .map(|character| {
-                if character.is_alphanumeric() {
-                    character
-                } else {
+                if "‐‑‒–—-.,;:()[]{}".contains(character) {
                     ' '
+                } else {
+                    character
                 }
             })
             .collect::<String>()
@@ -2628,28 +2654,30 @@ fn validate_company_directory_payload(directory: &Value) -> Result<(), String> {
             .chars()
             .filter(char::is_ascii_digit)
             .collect();
-        let conflicting_name = names.get(&normalized_name).is_some_and(|previous_inn| {
-            inn.is_empty()
-                || previous_inn.as_deref().is_none_or(str::is_empty)
-                || previous_inn.as_deref() == Some(inn.as_str())
-        });
-        if Uuid::parse_str(id).is_err()
-            || name.trim().is_empty()
-            || !ids.insert(id)
-            || conflicting_name
-            || (!inn.is_empty() && !inns.insert(inn.clone()))
-        {
+        let branch = company.get("legalType").and_then(Value::as_str) == Some("branch");
+        let kpp = company
+            .get("kpp")
+            .and_then(Value::as_str)
+            .filter(|value| value.len() == 9 && value.bytes().all(|b| b.is_ascii_digit()));
+        // Different nonempty INNs are allowed for namesakes. If either INN
+        // is missing, check the name as well, regardless of insertion order.
+        let (all, without_inn) = names.entry(normalized_name).or_default();
+        let conflict = if inn.is_empty() {
+            let conflict = all.conflicts(branch, kpp);
+            without_inn.add(branch, kpp);
+            conflict
+        } else {
+            let same_inn = inns.entry(inn).or_default();
+            let conflict = same_inn.conflicts(branch, kpp) || without_inn.conflicts(branch, kpp);
+            same_inn.add(branch, kpp);
+            conflict
+        };
+        all.add(branch, kpp);
+        if Uuid::parse_str(id).is_err() || name.trim().is_empty() || !ids.insert(id) || conflict {
             return Err(
                 "Справочник компаний содержит некорректную или повторяющуюся карточку".to_string(),
             );
         }
-        names.entry(normalized_name).or_insert_with(|| {
-            if inn.is_empty() {
-                None
-            } else {
-                Some(inn.clone())
-            }
-        });
     }
     let valid_types = [
         "Головная компания",
@@ -3279,29 +3307,7 @@ fn archive_record(
     id: String,
     archived: bool,
 ) -> Result<(), String> {
-    let _maintenance = state
-        .maintenance
-        .lock()
-        .map_err(|_| "Хранилище временно недоступно".to_string())?;
-    state.workspace.require_editor()?;
-    let connection = open_database(&state.workspace.root, &module)?;
-    let now = Utc::now().to_rfc3339();
-    let changed = connection
-        .execute(
-            "UPDATE records SET archived = ?1, updated_at = ?2 WHERE id = ?3",
-            params![archived as i64, now, id],
-        )
-        .map_err(|error| error.to_string())?;
-    if changed == 0 {
-        return Err("Запись не найдена".to_string());
-    }
-    connection
-        .execute(
-            "INSERT INTO history(record_id, action, snapshot, created_at) VALUES (?1, ?2, NULL, ?3)",
-            params![id, if archived { "archived" } else { "restored" }, now],
-        )
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    archive_records(state, module, vec![id], archived).map(|_| ())
 }
 
 #[tauri::command]
@@ -3311,40 +3317,11 @@ fn archive_records(
     ids: Vec<String>,
     archived: bool,
 ) -> Result<usize, String> {
-    if ids.is_empty() {
-        return Ok(0);
-    }
-    if ids.len() > 50_000 {
-        return Err("Слишком много записей для одной операции".to_string());
-    }
     let _maintenance = state
         .maintenance
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
-    state.workspace.require_editor()?;
-    let mut connection = open_database(&state.workspace.root, &module)?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    let now = Utc::now().to_rfc3339();
-    let mut changed = 0;
-    for id in &ids {
-        let count = transaction
-            .execute(
-                "UPDATE records SET archived = ?1, updated_at = ?2 WHERE id = ?3",
-                params![archived as i64, now, id],
-            )
-            .map_err(|error| error.to_string())?;
-        if count > 0 {
-            changed += 1;
-            transaction.execute(
-                "INSERT INTO history(record_id, action, snapshot, created_at) VALUES (?1, ?2, NULL, ?3)",
-                params![id, if archived { "archived" } else { "restored" }, now],
-            ).map_err(|error| error.to_string())?;
-        }
-    }
-    transaction.commit().map_err(|error| error.to_string())?;
-    Ok(changed)
+    archive_store::set_archived(&state.workspace, &module, &ids, archived)
 }
 
 #[tauri::command]
@@ -3420,42 +3397,19 @@ fn clear_draft(state: State<'_, AppState>, module: String, key: String) -> Resul
 }
 
 #[tauri::command]
-fn delete_record(state: State<'_, AppState>, module: String, id: String) -> Result<(), String> {
-    let _maintenance = state
-        .maintenance
-        .lock()
-        .map_err(|_| "Хранилище временно недоступно".to_string())?;
-    state.workspace.require_editor()?;
-    let mut connection = open_database(&state.workspace.root, &module)?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    let archived: Option<i64> = transaction
-        .query_row("SELECT archived FROM records WHERE id = ?1", [&id], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map_err(|error| error.to_string())?;
-    if archived != Some(1) {
-        return Err("Окончательно удалить можно только запись из архива".to_string());
-    }
-    transaction
-        .execute("DELETE FROM history WHERE record_id = ?1", [&id])
-        .map_err(|error| error.to_string())?;
-    transaction
-        .execute("DELETE FROM records WHERE id = ?1", [&id])
-        .map_err(|error| error.to_string())?;
-    transaction.commit().map_err(|error| error.to_string())?;
-    let attachment_dir = state
-        .workspace
-        .root
-        .join("attachments")
-        .join(validated_module(&module)?)
-        .join(safe_file_name(&id));
-    if attachment_dir.is_dir() {
-        fs::remove_dir_all(attachment_dir).map_err(|error| error.to_string())?;
-    }
-    Ok(())
+fn delete_record(
+    state: State<'_, AppState>,
+    module: String,
+    id: String,
+    expected_updated_at: Option<String>,
+) -> Result<(), String> {
+    delete_records(
+        state,
+        module,
+        vec![id],
+        expected_updated_at.map(|at| vec![at]),
+    )
+    .map(|_| ())
 }
 
 #[tauri::command]
@@ -3463,55 +3417,18 @@ fn delete_records(
     state: State<'_, AppState>,
     module: String,
     ids: Vec<String>,
+    expected_updated_at: Option<Vec<String>>,
 ) -> Result<usize, String> {
-    if ids.is_empty() {
-        return Ok(0);
-    }
-    if ids.len() > 50_000 {
-        return Err("Слишком много записей для одной операции".to_string());
-    }
     let _maintenance = state
         .maintenance
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
-    state.workspace.require_editor()?;
-    let mut connection = open_database(&state.workspace.root, &module)?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    for id in &ids {
-        let archived: Option<i64> = transaction
-            .query_row("SELECT archived FROM records WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(|error| error.to_string())?;
-        if archived != Some(1) {
-            return Err("Окончательно удалить можно только записи из архива".to_string());
-        }
-    }
-    for id in &ids {
-        transaction
-            .execute("DELETE FROM history WHERE record_id = ?1", [id])
-            .map_err(|error| error.to_string())?;
-        transaction
-            .execute("DELETE FROM records WHERE id = ?1", [id])
-            .map_err(|error| error.to_string())?;
-    }
-    transaction.commit().map_err(|error| error.to_string())?;
-    let module = validated_module(&module)?;
-    for id in &ids {
-        let attachment_dir = state
-            .workspace
-            .root
-            .join("attachments")
-            .join(module)
-            .join(safe_file_name(id));
-        if attachment_dir.is_dir() {
-            fs::remove_dir_all(attachment_dir).map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(ids.len())
+    archive_store::delete(
+        &state.workspace,
+        &module,
+        &ids,
+        expected_updated_at.as_deref(),
+    )
 }
 
 fn safe_file_name(name: &str) -> String {
@@ -7256,6 +7173,41 @@ mod tests {
                 .unwrap_err()
                 .contains("связь")
         );
+    }
+
+    #[test]
+    fn company_directory_branch_requires_distinct_valid_kpp_for_each_pair() {
+        let head = serde_json::json!({
+            "id": Uuid::new_v4().to_string(), "name": "ООО «Маяк»", "scope": "internal",
+            "inn": "0000000012", "kpp": "000000001"
+        });
+        let branch = |kpp: &str| {
+            serde_json::json!({
+                "id": Uuid::new_v4().to_string(), "name": "ООО Маяк", "scope": "external",
+                "legalType": "branch", "inn": "0000000012", "kpp": kpp
+            })
+        };
+        let check = |companies: Vec<Value>| {
+            validate_company_directory_payload(&serde_json::json!({
+                "schemaVersion": 3, "companies": companies
+            }))
+        };
+        let first = branch("000000002");
+        let second = branch("000000003");
+        check(vec![head.clone(), first.clone(), second.clone()]).unwrap();
+        check(vec![second.clone(), first.clone(), head.clone()]).unwrap();
+        for invalid in ["", "000000002", "000000001", "00000004", "00000000a"] {
+            assert!(check(vec![head.clone(), first.clone(), branch(invalid)]).is_err());
+        }
+        let mut other_head = second;
+        other_head["legalType"] = serde_json::json!("domestic");
+        assert!(check(vec![first.clone(), head.clone(), other_head]).is_err());
+        let mut no_inn = first;
+        no_inn["inn"] = serde_json::json!("");
+        check(vec![head.clone(), no_inn.clone()]).unwrap();
+        no_inn["kpp"] = head["kpp"].clone();
+        assert!(check(vec![head.clone(), no_inn.clone()]).is_err());
+        assert!(check(vec![no_inn, head]).is_err());
     }
 
     #[test]

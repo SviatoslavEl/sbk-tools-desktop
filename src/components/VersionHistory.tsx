@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { recordHistory, restoreHistoryVersion, type HistoryEntry, type ModuleId } from "../lib/storage";
 import { useWorkspaceAccess } from "../lib/workspaceAccess";
 import { historyChanges, historyDisplayValue } from "../lib/historyDiff";
+import { restorableCompany, type CompanyCard } from "../modules/contracts/companies";
 import { ConfirmDialog, Dialog } from "./Dialog";
 
 export function VersionHistory({ module, id, title, payload, onRestore }: {
@@ -29,14 +30,17 @@ export function VersionHistory({ module, id, title, payload, onRestore }: {
     return () => { cancelled = true; };
   }, [open, module, id, revision]);
   const entry = entries.find((item) => item.id === selected);
-  const changes = entry?.snapshot ? historyChanges(entry.snapshot, payload) : [];
+  const snapshot = entry?.snapshot && module === "contract-experience" && id.startsWith("company:")
+    ? restorableCompany(entry.snapshot as unknown as CompanyCard, payload as CompanyCard)
+    : entry?.snapshot;
+  const changes = snapshot ? historyChanges(snapshot, payload) : [];
   const restore = async () => {
     if (restoreOperation.current) return;
-    if (!access.editor || !entry?.snapshot || busy) throw new Error("Восстановление недоступно. Дождитесь загрузки истории и проверьте режим редактора.");
+    if (!access.editor || !entry?.snapshot || !changes.length || busy) throw new Error("Восстановление недоступно. Дождитесь загрузки истории и проверьте режим редактора.");
     restoreOperation.current = true;
     setBusy(true); setError("");
     try {
-      if (onRestore) await onRestore(entry.snapshot);
+      if (onRestore) await onRestore(snapshot);
       else await restoreHistoryVersion(module, id, entry.id);
       window.dispatchEvent(new Event("sbk-workspace-refresh"));
       setPending(false);

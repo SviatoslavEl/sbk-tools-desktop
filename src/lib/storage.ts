@@ -144,12 +144,14 @@ async function invokeMutation<T>(
   } finally { endMutation?.(); }
 }
 
-function readFallback<T>(module: ModuleId): StoredRecord<T>[] {
+function readFallback<T>(module: ModuleId, requireValid = false): StoredRecord<T>[] {
   try {
-    return JSON.parse(
-      localStorage.getItem(fallbackKey(module)) || "[]",
-    ) as StoredRecord<T>[];
+    const rows = JSON.parse(localStorage.getItem(fallbackKey(module)) ?? "[]");
+    if (!Array.isArray(rows)) throw new Error("Повреждён список записей");
+    return rows;
   } catch {
+    // A failed read must never look like an empty archive.
+    if (requireValid) throw new Error("Не удалось прочитать записи в хранилище предпросмотра.");
     return [];
   }
 }
@@ -286,7 +288,7 @@ export async function listRecords<T>(
       module,
       includeArchived,
     });
-  return readFallback<T>(module).filter(
+  return readFallback<T>(module, includeArchived).filter(
     (record) => includeArchived || !record.archived,
   );
 }
@@ -547,45 +549,68 @@ export async function archiveRecord(
     await invokeMutation("archive_record", { module, id, archived });
     return;
   }
-  const records = readFallback(module);
-  const record = records.find((item) => item.id === id);
-  if (record) {
-    record.archived = archived;
-    record.updatedAt = new Date().toISOString();
-    writeFallback(module, records);
-  }
+  await archiveRecords(module, [id], archived);
+}
+
+function checkedArchiveSelection(
+  module: ModuleId,
+  ids: string[],
+  archived: boolean,
+  expectedUpdatedAt?: string[],
+) {
+  if (ids.length > 50_000) throw new Error("Слишком много записей для одной операции");
+  const records = readFallback(module, true);
+  const versions = new Map(ids.map((id, index) => [id, expectedUpdatedAt?.[index]]));
+  const selected = records.filter((row) => versions.has(row.id));
+  if (
+    versions.size !== ids.length || ids.some((id) => !id.trim()) ||
+    (expectedUpdatedAt && expectedUpdatedAt.length !== ids.length) ||
+    new Set(selected.map((row) => row.id)).size !== ids.length || selected.length !== ids.length ||
+    selected.some((row) => row.archived !== archived || (expectedUpdatedAt && versions.get(row.id) !== row.updatedAt))
+  ) throw new Error("Состав или состояние записей изменилось. Обновите архив и проверьте выбор.");
+  return { records, selected, versions };
 }
 
 export async function archiveRecords(module: ModuleId, ids: string[], archived = true): Promise<number> {
   if (isTauri()) return invokeMutation<number>("archive_records", { module, ids, archived });
-  const records = readFallback(module);
-  const selected = new Set(ids);
-  let changed = 0;
-  records.forEach((record) => { if (selected.has(record.id)) { record.archived = archived; record.updatedAt = new Date().toISOString(); changed += 1; } });
+  if (!ids.length) return 0;
+  const { records, selected } = checkedArchiveSelection(module, ids, !archived);
+  const now = new Date().toISOString();
+  for (const row of selected) {
+    row.archived = archived;
+    row.updatedAt = now;
+  }
   writeFallback(module, records);
-  return changed;
+  return selected.length;
 }
 
 export async function deleteRecord(
   module: ModuleId,
   id: string,
+  expectedUpdatedAt?: string,
 ): Promise<void> {
   if (isTauri()) {
-    await invokeMutation("delete_record", { module, id });
+    await invokeMutation("delete_record", { module, id, expectedUpdatedAt });
     return;
   }
-  writeFallback(
-    module,
-    readFallback(module).filter((record) => record.id !== id),
-  );
+  await deleteRecords(module, [id], expectedUpdatedAt === undefined ? undefined : [expectedUpdatedAt]);
 }
 
-export async function deleteRecords(module: ModuleId, ids: string[]): Promise<number> {
-  if (isTauri()) return invokeMutation<number>("delete_records", { module, ids });
-  const selected = new Set(ids);
-  const records = readFallback(module);
-  writeFallback(module, records.filter((record) => !selected.has(record.id)));
-  return records.filter((record) => selected.has(record.id)).length;
+export async function deleteRecords(module: ModuleId, ids: string[], expectedUpdatedAt?: string[]): Promise<number> {
+  if (isTauri()) return invokeMutation<number>("delete_records", { module, ids, expectedUpdatedAt });
+  if (!ids.length) return 0;
+  const { records, versions } = checkedArchiveSelection(module, ids, true, expectedUpdatedAt);
+  if (module === "contract-experience") {
+    const raw = localStorage.getItem("sbk-tools:draft:contract-experience:payments-ledger-v1");
+    if (raw !== null) {
+      const ledger: import("../modules/payments/types").Ledger = JSON.parse(raw).value;
+      if (ledger.operations.some((op) => op.allocations.some(({ contractId }) => versions.has(contractId)))) {
+        throw new Error("Договор связан с журналом оплат. Его можно восстановить или оставить в архиве.");
+      }
+    }
+  }
+  writeFallback(module, records.filter((row) => !versions.has(row.id)));
+  return ids.length;
 }
 
 export async function copyAttachment(

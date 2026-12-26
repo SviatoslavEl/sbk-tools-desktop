@@ -95,6 +95,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
   const request = useRef<string | null>(null);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
+  const [delivery, setDelivery] = useState<{ profile: ConnectionProfile; thread: ChatThread }>();
   const [unsaved, setUnsaved] = useState<ChatExchange>();
   const menuRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -347,7 +348,17 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
     if (!modelReady && request.current) void stop();
   }, [modelReady]);
 
-  const send = async (thread = activeThread) => {
+  // A retry can target a different service from the original question. Earlier
+  // answers may also quote files that have since been unchecked in Sources.
+  const deliveryCurrent = delivery && modelReady && delivery.profile === profile && !archived
+    && delivery.thread.id === threadId && delivery.thread.draft?.revision === draft.revision
+    && sameChatFiles(selectedChatFiles(delivery.thread).map(fileKey), files.map(fileKey))
+    && sameChatFiles(delivery.thread.exchanges.map(item => item.id), exchanges.map(item => item.id));
+  useEffect(() => {
+    if (delivery && !deliveryCurrent) setDelivery(undefined);
+  }, [delivery, deliveryCurrent]);
+
+  const send = async (thread = activeThread, approved = false) => {
     let source = thread.draft;
     const attached = selectedDraftFiles(thread);
     if (busy || archived || taskBusy || request.current || !source || (!source.text.trim() && !attached.length)) return;
@@ -366,6 +377,10 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
     const predicted = chatContextPlan(thread.exchanges, question, refs);
     if (predicted.tooLarge && (!source.text.trim() || !refs.length)) {
       setError("Текст с вложениями превышает 96 КБ. Выберите меньше источников или разберите материалы по частям.");
+      return;
+    }
+    if (!approved && profile.scope !== "local" && (refs.length || thread.exchanges.some(entry => entry.files.length))) {
+      setDelivery({ profile, thread: { ...thread, draft: source } });
       return;
     }
     const id = crypto.randomUUID();
@@ -463,6 +478,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
     } catch (e) { setError(messageOf(e)); }
   };
   const prepare = (destination?: IntelligenceDestination) => withFiles(async () => {
+    if (lookup) throw new Error("Для подготовки черновика замените команду поиска описанием задачи.");
     const messages = draftMessages(exchanges, draft.text);
     if (!files.length && !messages.length) throw new Error("Опишите задачу или выберите документы.");
     const documents = await read(files, canRead);
@@ -538,7 +554,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
                 const tool = action === "search" ? {id: "search", label: "Поиск по реестрам"} : tools.find(({ id }) => id === action);
                 const destination = chatDraftDestinations.find((candidate) => "draft-" + candidate === action);
                 if (!tool && !destination) return null;
-                return <button type="button" className="secondary" key={action} disabled={busy || taskBusy}
+                return <button type="button" className="secondary" key={action} disabled={busy || taskBusy || Boolean(destination && lookup)}
                   onClick={() => tool ? switchTool(tool.id) : void prepare(destination)}>
                   {destination ? draftActionLabel[destination] : "Открыть «" + tool?.label + "»"} <ToolIcon name="arrow-right" />
                 </button>;
@@ -608,7 +624,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
                 <strong>Подготовить черновик</strong>
                 <div className="iw-chat-menu-grid">
                   {chatDraftDestinations.map((destination) => <button key={destination} type="button" className="secondary"
-                    disabled={busy || taskBusy} onClick={(event) => { closeMenu(event.currentTarget); void prepare(destination); }}>{draftActionLabel[destination]}</button>)}
+                    disabled={busy || taskBusy || Boolean(lookup)} onClick={(event) => { closeMenu(event.currentTarget); void prepare(destination); }}>{draftActionLabel[destination]}</button>)}
                 </div>
                 <strong>Открыть инструмент</strong>
                 <div className="iw-chat-menu-grid">
@@ -626,12 +642,17 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
             : <button key="send" type="submit" className="primary iw-chat-send" disabled={busy || taskBusy || (modelReady && !lookup && plan.tooLarge && !useExcerpts) || (!draft.text.trim() && !selectedDraftFiles(activeThread).length)}
               aria-describedby={modelReady ? undefined : "iw-chat-model-required"}>{modelReady && lookup ? "Найти в базе" : "Отправить"} <ToolIcon name="arrow-right" /></button>}
         </div>
-        {!pending && modelReady && !lookup && profile.scope !== "local" && <p className="iw-chat-scope">Переписка и текст выбранных файлов будут переданы в «{profile.name}».</p>}
+        {!pending && modelReady && !lookup && profile.scope !== "local" && <p className="iw-chat-scope">Получатель переписки и выбранных файлов · {profile.endpoint}</p>}
       </form>}
     </div>
     {modelReady && <ChatToolActions ref={chatToolsRef} threadId={threadId} exchanges={exchanges} text={draft.text}
       files={uniqueFiles([...files, ...project?.files || []])} disabled={busy || taskBusy || Boolean(archived)} onOpenTool={onOpenTool}
       onReturn={returnText} onReturnFile={returnFile} />}
+    {deliveryCurrent && <ConfirmDialog title="Отправить материалы модели?"
+      message={`Сервис ${profile.endpoint} получит сообщение${exchanges.length ? " и предыдущую переписку, где могут остаться цитаты из файлов" : ""}.`
+        + (files.length ? " Выбранные файлы или их фрагменты: " + files.map(file => file.name).join(", ") + "." : "")}
+      confirmLabel="Отправить" onClose={() => setDelivery(undefined)}
+      onConfirm={() => { setDelivery(undefined); void send(activeThread, true); }} />}
     {unsaved && <Dialog title="Ответ не сохранился в истории" width="600px" onClose={() => setUnsaved(undefined)}>
       <div className="dialog-body">
         <p>Проверьте доступ к истории и состояние чата. До закрытия окна можно скопировать ответ.</p>

@@ -3,7 +3,7 @@ name: Release desktop builds
 on:
   workflow_dispatch:
   push:
-    branches: ["codex/windows-preview/my-devices", "codex/remote-preview/mac-windows"]
+    branches: ["codex/windows-preview/my-devices", "codex/remote-preview/mac-windows", "codex/installer-and-workspace-qa"]
     tags: ["v*"]
 
 permissions:
@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   quality-gate:
+    if: github.ref != 'refs/heads/codex/installer-and-workspace-qa' || startsWith(github.event.head_commit.message, 'Собрать Windows') || startsWith(github.event.head_commit.message, 'Проверить сборку')
     runs-on: ubuntu-latest
     outputs:
       artifact_version: ${{ steps.version.outputs.artifact_version }}
@@ -88,7 +89,7 @@ jobs:
           path: demo-data/
 
   build:
-    if: github.ref != 'refs/heads/codex/windows-preview/my-devices'
+    if: github.ref != 'refs/heads/codex/windows-preview/my-devices' && github.ref != 'refs/heads/codex/installer-and-workspace-qa'
     needs: quality-gate
     env:
       ARTIFACT_VERSION: ${{ needs.quality-gate.outputs.artifact_version }}
@@ -318,6 +319,7 @@ jobs:
             release-artifacts/*.sha256
 
   build-installed-windows:
+    if: github.ref != 'refs/heads/codex/installer-and-workspace-qa' || startsWith(github.event.head_commit.message, 'Собрать Windows')
     name: Windows x64 installed fast start
     needs: quality-gate
     runs-on: windows-latest

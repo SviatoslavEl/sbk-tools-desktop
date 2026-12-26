@@ -4,6 +4,20 @@ import { buildCompanyDirectoryMigration, companyRelationshipLabel, companyUsedAs
 import { companyDirectoryRefreshEvent, subscribeCompanyDirectoryRefresh } from "./CompanyDirectory";
 
 describe("справочник компаний", () => {
+  it("проверяет все пары филиалов и головной компании с общим ИНН", () => {
+    const head = { ...emptyCompany(), name: "ООО «Маяк»", inn: "0000000012", kpp: "000000001" };
+    const first = { ...head, id: "first", name: "ООО Маяк", legalType: "branch" as const, kpp: "000000002" };
+    const second = { ...first, id: "second", kpp: "000000003" };
+    expect(validateCompany(second, [head, first])).toEqual([]);
+    expect(validateCompany(head, [second, first])).toEqual([]);
+    for (const kpp of ["", first.kpp, head.kpp, "00000004", "00000000a"]) {
+      expect(validateCompany({ ...second, kpp }, [head, first])).toContain("Компания с таким ИНН уже есть в справочнике.");
+    }
+    expect(validateCompany({ ...second, legalType: "domestic" }, [first, head])).toContain("Компания с таким ИНН уже есть в справочнике.");
+    expect(validateCompany({ ...first, inn: "" }, [head])).toEqual([]);
+    expect(validateCompany({ ...first, inn: "", kpp: head.kpp }, [head])).toContain("Компания с таким названием уже есть в справочнике.");
+    expect(normalizeCompanyName("ООО Маяк.")).toBe(normalizeCompanyName(head.name));
+  });
   const namesakes = () => [
     { ...emptyCompany("2026-10-14", "company-A"), name: "ООО «Альфа»", inn: "7736046991", source: "contracts" as const },
     { ...emptyCompany("2026-10-14", "company-B"), name: "ООО «Альфа»", inn: "7721632827", source: "contracts" as const },

@@ -804,14 +804,30 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
     if (!taskDestinations.length) { setError("Выберите хотя бы один результат для подготовки."); return; }
     if (!profile.model.trim()) { setError("Для подготовки с ИИ сначала настройте и выберите модель."); return; }
     if (modelIssue) { setError(modelIssue); return; }
+    const transferNotice = profile.scope !== "local" && selectedSources.length
+      ? `Сервис ${profile.endpoint} получит задание и тексты отмеченных источников (${selectedSources.length}). ` : "";
     const confirmationEpoch = epoch.current;
     if (preparationMethod === "whole-proposal") {
       const replacementWarning = wholeProposal ? "При успехе предыдущий полный черновик КП будет заменён: ручные правки блоков, ваши дополнения и ответы на уточнения будут потеряны. При отмене или ошибке прежний черновик останется. " : "";
-      setConfirm({ title: "Подготовить полное КП?", message: replacementWarning + "Каждый пакет получит два прохода ИИ: исходные и уточнённые факты. Максимум 64 пакета и 128 последовательных запросов. Общие пределы: 90 минут, 8 МиБ текста запросов и схем (без упаковки провайдера), 2 МиБ ответов. Это может занять время и увеличить стоимость; при превышении лимита частичный КП не устанавливается. Модельные факты требуют проверки. После полного прохода откроется обычный рабочий редактор: выберите состав, сохраните документ и подготовьте DOCX/PDF после проверки пользователем. Прежние карточки не изменяются, клиентский файл автоматически не создаётся. При доступе редактора рабочее окно автоматически ведёт отдельную восстановительную копию в рабочей папке, включая частную историю источников и ответов; она не заменяет явное сохранение документа.", label: "Подготовить полное КП", run: () => { setConfirm(null); if (epoch.current !== confirmationEpoch) { setError("Задача изменилась. Проверьте материалы и повторите действие."); return; } void analyze(); } });
+      setConfirm({ title: "Подготовить полное КП?", message: transferNotice + replacementWarning + "Каждый пакет получит два прохода ИИ: исходные и уточнённые факты. Максимум 64 пакета и 128 последовательных запросов. Общие пределы: 90 минут, 8 МиБ текста запросов и схем (без упаковки провайдера), 2 МиБ ответов. Это может занять время и увеличить стоимость; при превышении лимита частичный КП не устанавливается. Модельные факты требуют проверки. После полного прохода откроется обычный рабочий редактор: выберите состав, сохраните документ и подготовьте DOCX/PDF после проверки пользователем. Прежние карточки не изменяются, клиентский файл автоматически не создаётся. При доступе редактора рабочее окно автоматически ведёт отдельную восстановительную копию в рабочей папке, включая частную историю источников и ответов; она не заменяет явное сохранение документа.", label: "Подготовить полное КП", run: () => { setConfirm(null); if (epoch.current !== confirmationEpoch) { setError("Задача изменилась. Проверьте материалы и повторите действие."); return; } void analyze(); } });
       return;
     }
-    if (items.length) setConfirm({ title: "Подготовить новый результат?", message: `${quoteRouteAvailable ? "Договор будет обработан последовательными пакетами целых фрагментов с ближайшим контекстом. Число пакетов появится после проверки объёма. " : analysisMode === "by-destination" ? `Будет ${taskDestinations.length} последовательных запросов; выбранные материалы отправятся модели ${taskDestinations.length} раз. ` : ""}После успешного разбора ответа он заменит подготовленные здесь карточки, включая внесённые вручную исправления. Уже открытые карточки в других инструментах не изменятся.`, label: quoteRouteAvailable ? "Выбрать цитаты и подготовить КП" : analysisMode === "by-destination" ? `Отправить запросы (${taskDestinations.length})` : "Отправить запрос", run: () => { setConfirm(null); if (epoch.current !== confirmationEpoch) { setError("Задача изменилась после открытия подтверждения. Проверьте материалы и отправьте запрос заново."); return; } void analyze(); } });
-    else void analyze();
+    if (!items.length && !transferNotice) { void analyze(); return; }
+    const batchNotice = quoteRouteAvailable
+      ? "Договор будет обработан последовательными пакетами целых фрагментов с ближайшим контекстом. Число пакетов появится после проверки объёма. "
+      : analysisMode === "by-destination" ? `Будет ${taskDestinations.length} последовательных запросов. Выбранные материалы отправятся модели ${taskDestinations.length} раз. ` : "";
+    const replacementNotice = items.length
+      ? "После успешного разбора ответ заменит подготовленные здесь карточки, включая внесённые вручную исправления. Уже открытые карточки в других инструментах не изменятся." : "";
+    setConfirm({
+      title: items.length ? "Подготовить новый результат?" : "Отправить материалы модели?",
+      message: (transferNotice + batchNotice + replacementNotice).trim(),
+      label: quoteRouteAvailable ? "Выбрать цитаты и подготовить КП" : analysisMode === "by-destination" ? `Отправить запросы (${taskDestinations.length})` : "Отправить запрос",
+      run: () => {
+        setConfirm(null);
+        if (epoch.current !== confirmationEpoch) { setError("Задача изменилась после открытия подтверждения. Проверьте материалы и отправьте запрос заново."); return; }
+        void analyze();
+      },
+    });
   };
   const requestParse = () => {
     if (preparationMethod === "whole-proposal") { setError("Ручной JSON items относится к прежнему разбору и не создаёт черновик по семи областям. Выберите другой способ для этого формата."); return; }
@@ -1059,13 +1075,16 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
     setConnectionOpen(false);
     chat?.onOpenAnalysis();
   };
+  // Capture this before the chat starts reading files. A late callback must
+  // not reuse the previous profile after a connection or task change.
+  const importEpoch = epoch.current;
   const importChatMaterials = (
     documents: readonly ChatDocument[], messages: readonly string[], target?: { threadId: string; destination: IntelligenceDestination },
   ) => {
-    const requestedEpoch = epoch.current;
+    if (importEpoch !== epoch.current || !mounted.current || !taskToolsAvailable) return;
     const prepare = () => {
       setConfirm(null);
-      if (!mounted.current || !taskToolsAvailable || requestedEpoch !== epoch.current || accessRef.current.workspaceRoot !== workspaceRoot) return;
+      if (!mounted.current || !taskToolsAvailable || importEpoch !== epoch.current || accessRef.current.workspaceRoot !== workspaceRoot) return;
       if (networkAccessIsPaused() && documents.length) {
         setError("Восстановите связь с общей папкой, чтобы передать вложения из чата.");
         openAnalysis();
@@ -1102,13 +1121,18 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
       setFocusSources(true);
       openAnalysis();
     };
-    if (itemsRef.current.length || running || preparingResponse || extracting || (mode === "analysis" && (sourcesRef.current.length || instruction.trim()))) {
+    const replacement = itemsRef.current.length || running || preparingResponse || extracting || (mode === "analysis" && (sourcesRef.current.length || instruction.trim()));
+    const delivery = target && profile.scope !== "local"
+      ? `Сервис ${profile.endpoint} получит задание и ваши сообщения из чата.`
+        + (documents.length ? " Выбранные документы: " + documents.map(doc => doc.fileName).join(", ") + "." : "")
+      : "";
+    if (replacement || delivery) {
       setConfirm({
-        title: target ? "Подготовить новый черновик?" : "Открыть материалы чата?",
+        title: target ? (replacement ? "Подготовить новый черновик?" : "Отправить материалы модели?") : "Открыть материалы чата?",
         message: target
-          ? "Новый результат заменит предыдущий черновик после успешного разбора. Сохранённые в базе карточки и исходные файлы сохранятся."
+          ? (delivery + (replacement ? " Новый результат заменит предыдущий черновик после успешного разбора. Сохранённые в базе карточки и исходные файлы сохранятся." : "")).trim()
           : "Материалы этого чата заменят предыдущий импорт из переписки. Вручную добавленные источники останутся без отметки. Модель не получит документы до запуска разбора.",
-        label: target ? "Подготовить черновик" : "Открыть материалы",
+        label: target ? (delivery ? "Отправить и подготовить" : "Подготовить черновик") : "Открыть материалы",
         run: prepare,
       });
     } else prepare();

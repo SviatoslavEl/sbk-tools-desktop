@@ -27,6 +27,7 @@ import {
   affiliationTypes,
   buildCompanyDirectoryMigration,
   companyAttachmentsChanged,
+  companyContentChanged,
   companyDocumentFields,
   companyUsedAsPerformer,
   companyRelationshipLabel,
@@ -39,6 +40,7 @@ import {
   normalizeCompanyDirectory,
   normalizeCompanyName,
   resolveCompanyReference,
+  restorableCompany,
   updateContractCompanyReference,
   validateCompany,
   validateCompanyInn,
@@ -102,12 +104,18 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
       _records: StoredRecord<ContractData>[] = [],
       options: { attachmentSessionId?: string; restoring?: boolean } = {},
     ) => {
+      if (!editor) throw new Error("Сохранение компании доступно только редактору.");
       const fresh = await prepareMutation();
       const records = fresh.records;
       const currentPrevious = fresh.directory.companies.find((item) => item.id === company.id);
       if (previous && !currentPrevious) throw new Error("Компания больше не найдена. Обновите справочник.");
+      if (currentPrevious?.accessDenied || (!previous && currentPrevious))
+        throw new Error("Карточка недоступна или её идентификатор уже занят. Обновите справочник.");
       if (previous && currentPrevious && companyAttachmentsChanged(previous, currentPrevious))
         throw new Error("Список документов компании изменился в другом сеансе. Откройте карточку заново и проверьте документы и доверенности перед сохранением.");
+      if (previous && currentPrevious && companyContentChanged(previous, currentPrevious))
+        throw new Error("Карточка компании изменилась в другом сеансе. Сверьте изменения и откройте её заново.");
+      if (options.restoring && currentPrevious) company = restorableCompany(company, currentPrevious);
       const now = new Date().toISOString();
       // Older history snapshots can lack signers or scope. Upgrade only the
       // candidate, then validate against fresh identities before any merge.
@@ -164,7 +172,7 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
       });
       return { company: normalized, updatedContracts: mutations.length };
     },
-    [prepareMutation],
+    [prepareMutation, editor],
   );
 
   const persistContractThenDirectory = useCallback(
@@ -229,8 +237,12 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
   }, [prepareMutation]);
 
   const setCompaniesArchived = useCallback(async (ids: string[], archived: boolean) => {
+    if (!editor) throw new Error("Изменить архив может только редактор.");
     const fresh = await prepareMutation();
     const selected = new Set(ids);
+    if (!selected.size || fresh.directory.companies.filter(company =>
+      selected.has(company.id) && !company.accessDenied && company.archived !== archived
+    ).length !== selected.size) throw new Error("Состав выбранных карточек изменился. Обновите справочник.");
     const now = new Date().toISOString();
     const next = normalizeCompanyDirectory({
       schemaVersion: 3,
@@ -239,11 +251,18 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
         : company),
     });
     await updateContractsAndCompanyDirectoryAtomic(fresh.updates, next);
-  }, [prepareMutation]);
+  }, [prepareMutation, editor]);
 
   const deleteArchivedCompanies = useCallback(async (ids: string[], _records: StoredRecord<ContractData>[]) => {
+    if (!editor) throw new Error("Удалить карточки может только редактор.");
     const fresh = await prepareMutation();
     const selected = new Set(ids);
+    if (!selected.size || fresh.directory.companies.filter(company =>
+      selected.has(company.id) && !company.accessDenied && company.archived
+    ).length !== selected.size) throw new Error("Состав архивных карточек изменился. Обновите справочник.");
+    if (fresh.directory.companies.some(company => !selected.has(company.id)
+      && company.affiliations.some(relation => selected.has(relation.targetCompanyId))))
+      throw new Error("Нельзя удалить карточку, на которую ссылается другая компания. Уточните связи или оставьте карточку в архиве.");
     // A company referenced by an archived contract must remain recoverable too.
     // If this read fails, abort deletion rather than treating it as an empty base.
     const allRecords = [...fresh.records, ...await listRecords<ContractData>("contract-experience", true)];
@@ -258,7 +277,7 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
       companies: fresh.directory.companies.filter((company) => !selected.has(company.id) || !company.archived),
     });
     await updateContractsAndCompanyDirectoryAtomic(fresh.updates, next);
-  }, [prepareMutation]);
+  }, [prepareMutation, editor]);
 
   return {
     companies: directory.companies,
@@ -451,7 +470,7 @@ export function CompanyDirectoryDialog({
                 <button
                   className="primary"
                   type="button"
-                  onClick={() => setEditing(emptyCompany())}
+                  onClick={() => setEditing({ ...emptyCompany(), scope: filter === "internal" ? "internal" : "external" })}
                 >
                   Добавить компанию
                 </button>
@@ -562,7 +581,7 @@ export function CompanyDirectoryDialog({
           </div>
         </div>
         <footer className="dialog-actions">
-          <span className="muted">Всего карточек: {companies.length}</span>
+          <span className="muted">Всего карточек: {companies.filter(company => !company.accessDenied).length}</span>
           <button className="primary" type="button" onClick={onClose}>
             Закрыть
           </button>
@@ -573,9 +592,9 @@ export function CompanyDirectoryDialog({
           <CompanyEditor
             company={editing}
             companies={companies}
+            readOnly={readOnly}
             onClose={() => setEditing(null)}
-            onSave={async (company, attachmentSessionId) => {
-              const previous = companies.some((item) => item.id === company.id) ? editing : undefined;
+            onSave={async (company, attachmentSessionId, previous) => {
               await onSave(company, previous, attachmentSessionId);
               setEditing(null);
             }}
@@ -598,12 +617,15 @@ export function CompanyEditor({
   company: CompanyCard;
   companies: CompanyCard[];
   onClose: () => void;
-  onSave: (company: CompanyCard, attachmentSessionId?: string) => Promise<void>;
+  onSave: (company: CompanyCard, attachmentSessionId?: string, previous?: CompanyCard) => Promise<void>;
   readOnly?: boolean;
   unsavedSeed?: boolean;
   paymentLinks?:{id:string;label:string;open:()=>void}[];
 }) {
   const [item, setItem] = useState(() => structuredClone(company));
+  const [previous] = useState(() => unsavedSeed ? undefined : companies.find(entry => entry.id === company.id));
+  const relationTargets = companies.filter(target => target.id !== item.id && !target.accessDenied);
+  const firstActiveTarget = relationTargets.find(target => !target.archived);
   const [viewingCard] = useState(readOnly);
   const [existingAffiliationIds] = useState(() => new Set(company.affiliations.map((relation) => relation.id)));
   const [revealInvalidBlocks, setRevealInvalidBlocks] = useState(0);
@@ -639,7 +661,7 @@ export function CompanyEditor({
     }
     try {
       saveInFlight.current = true; setSaving(true); setError("");
-      await onSave(item, staging.current.used ? attachmentSessionId : undefined);
+      await onSave(item, staging.current.used ? attachmentSessionId : undefined, previous);
       setSavedSnapshot(JSON.stringify(item));
     } catch (reason) {
       setError(`Карточка не сохранена. Введённые данные остались в форме. Проверьте рабочую папку и повторите сохранение. ${String(reason)}`);
@@ -911,16 +933,13 @@ export function CompanyEditor({
           <button
             className="secondary small"
             type="button"
-            disabled={
-              companies.filter((target) => target.id !== item.id && !target.archived).length === 0
-            }
+            disabled={!firstActiveTarget}
             onClick={() =>
               update("affiliations", [
                 ...item.affiliations,
                 {
                   id: crypto.randomUUID(),
-                  targetCompanyId:
-                    companies.find((target) => target.id !== item.id && !target.archived)?.id || "",
+                  targetCompanyId: firstActiveTarget?.id || "",
                   type: "Головная компания",
                   note: "",
                 },
@@ -936,7 +955,7 @@ export function CompanyEditor({
         {item.affiliations.map((relation) => (
           <CollapsibleEditorBlock
             key={relation.id}
-            title={companies.find((target) => target.id === relation.targetCompanyId)?.name || "Связь с компанией"}
+            title={relationTargets.find((target) => target.id === relation.targetCompanyId)?.name || "Карточка недоступна"}
             summary={[relation.type, relation.note].filter(Boolean).join(" · ")}
             defaultExpanded={!existingAffiliationIds.has(relation.id) || !relation.targetCompanyId}
             revealKey={revealInvalidBlocks}
@@ -977,8 +996,10 @@ export function CompanyEditor({
                 )
               }
             >
-              {companies
-                .filter((target) => target.id !== item.id && (!target.archived || target.id === relation.targetCompanyId))
+              {!relationTargets.some(target => target.id === relation.targetCompanyId) &&
+                <option disabled value={relation.targetCompanyId}>Карточка недоступна</option>}
+              {relationTargets
+                .filter((target) => !target.archived || target.id === relation.targetCompanyId)
                 .map((target) => (
                   <option key={target.id} value={target.id}>
                     {target.shortName || target.name}{target.archived ? " (в архиве — текущая связь)" : ""}

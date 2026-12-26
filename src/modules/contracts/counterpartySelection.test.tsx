@@ -6,7 +6,7 @@ import { CompanyEditor } from "./CompanyDirectory";
 import { setViewStateWorkspace } from "../../hooks/useViewState";
 import { ConfirmDialog } from "../../components/Dialog";
 
-const hooks = vi.hoisted(() => ({ index: 0, values: [] as unknown[], companies: [] as CompanyCard[], archive: vi.fn(), loading: false, error: "" }));
+const hooks = vi.hoisted(() => ({ editor: true, index: 0, values: [] as unknown[], companies: [] as CompanyCard[], archive: vi.fn(), loading: false, error: "" }));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(), useEffect: vi.fn(), useMemo: (fn: () => unknown) => fn(),
   useRef: (initial: unknown) => { const index = hooks.index++; if (!(index in hooks.values)) hooks.values[index] = { current: initial }; return hooks.values[index]; },
@@ -14,10 +14,10 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("../../hooks/useRecords", () => ({ useRecords: () => ({ records: [], loading: false, error: "", reload: vi.fn() }) }));
 vi.mock("react-dom", () => ({ createPortal: (element: ReactNode) => element }));
-vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: true }) }));
+vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: hooks.editor }) }));
 vi.mock("./CompanyDirectory", () => ({ CompanyEditor: () => null, useCompanyDirectory: () => ({ companies: hooks.companies, error: hooks.error, loading: hooks.loading, setCompaniesArchived: hooks.archive, reload: vi.fn() }) }));
 
-type Props = { children?: ReactNode; company?: CompanyCard; onClick?: () => void; onChange?: (event: { target: { checked: boolean; value: string } }) => void; "aria-label"?: string; message?: string; onConfirm?: () => Promise<void> };
+type Props = { children?: ReactNode; company?: CompanyCard; disabled?: boolean; readOnly?: boolean; placeholder?: string; onClick?: () => void; onChange?: (event: { target: { checked: boolean; value: string } }) => void; "aria-label"?: string; message?: string; onConfirm?: () => Promise<void> };
 function text(node: ReactNode): string { if (typeof node === "string" || typeof node === "number") return String(node); if (Array.isArray(node)) return node.map(text).join(""); return isValidElement<Props>(node) ? text(node.props.children) : ""; }
 function find(node: ReactNode, predicate: (type: unknown, props: Props) => boolean): Props | undefined {
   if (Array.isArray(node)) { for (const child of node) { const result = find(child, predicate); if (result) return result; } }
@@ -70,7 +70,33 @@ describe("counterparty batch actions use only explicit checkboxes", () => {
 
 import { CompanyExcelDialog } from "./CompanyExcelDialog";
 describe("Кнопки выбора страниц и выгрузки XLSX",()=>{
-  afterEach(()=>{setViewStateWorkspace("");vi.unstubAllGlobals()});
+  afterEach(()=>{hooks.editor = true; setViewStateWorkspace("");vi.unstubAllGlobals()});
+  it.each([true, false])("проверяет 75 внешних и 4 внутренних, поиск и открытие в нужном режиме (редактор %s)", editor => {
+    hooks.values = []; hooks.loading = false; hooks.error = ""; hooks.editor = editor;
+    setViewStateWorkspace("companies-79-" + editor);
+    vi.stubGlobal("document", { body: {} });
+    hooks.companies = Array.from({ length: 79 }, (_, i) => ({
+      ...emptyCompany("2026", "id-" + i), name: "Тест " + i, inn: String(i).padStart(10, "0"),
+      scope: i < 75 ? "external" : "internal",
+    }));
+    const button = (label: string) => find(render(), (kind, props) => kind === "button" && text(props.children) === label)!;
+    expect(text(render())).toContain("Найдено: 75");
+    expect(button("Добавить компанию").disabled).toBe(!editor);
+    button("Внутренние").onClick!();
+    expect(text(render())).toContain("Найдено: 4");
+    button("Все").onClick!();
+    expect(text(render())).toContain("Найдено: 79");
+    const search = (value: string) => find(render(), (kind, props) => kind === "input" && !!props.placeholder?.startsWith("Компания"))!.onChange!({ target: { checked: false, value } });
+    search("Не найдено");
+    expect(text(render())).toContain("Нет совпадений");
+    search("0000000078");
+    expect(text(render())).toContain("Найдено: 1");
+    find(render(), (_, props) => props["aria-label"] === "Выбрать контрагента Тест 78")!.onChange!({ target: { checked: true, value: "" } });
+    expect(button("В архив выбранные (1)").disabled).toBe(!editor);
+    expect(button("Выгрузить в Excel").disabled).toBe(false);
+    button("Открыть").onClick!();
+    expect(find(render(), kind => kind === CompanyEditor)).toMatchObject({ readOnly: !editor, company: { id: "id-78" } });
+  });
   it("12. Помнит первую и третью компании при перелистывании и передаёт 5, 3, 2 карточки",()=>{
     hooks.values=[]; hooks.loading=false; hooks.error="";
     setViewStateWorkspace("counterparty-multiselect");

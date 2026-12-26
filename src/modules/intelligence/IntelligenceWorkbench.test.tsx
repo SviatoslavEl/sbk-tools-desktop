@@ -1412,6 +1412,34 @@ describe("unified intelligence workflow", () => {
     expect(runtime.analyze).toHaveBeenCalledTimes(1); expect(runtime.analyze.mock.calls[0][1]).toContain("Открытый текст закупки"); expect(runtime.analyze.mock.calls[0][1]).not.toContain("CONFIDENTIAL-UNSELECTED");
     expect(text()).toContain("Получено черновиков: 1"); expect(transfer).not.toHaveBeenCalled();
   });
+  it("asks once per remote analysis, excludes unchecked sources and revokes confirmation after changes", async () => {
+    await configureModel();
+    await editLabeled("Где работает модель", "external");
+    await edit("iw-endpoint", "https://qa.example.test/v1");
+    await click("Проверить подключение");
+    await addText("Смета", "Поставка 90 ламп");
+    await addText("Закрытый текст", "SYNTHETIC-EXCLUDED");
+    await toggle("Отправить источник Закрытый текст", false);
+    await prepare();
+    expect(runtime.analyze).not.toHaveBeenCalled();
+    const dialog = nodes().find(node => node.type === ConfirmDialog)!.props as Parameters<typeof ConfirmDialog>[0];
+    expect(dialog.message).toContain("https://qa.example.test/v1");
+    dialog.onClose(); await flush();
+    dialog.onConfirm(); await flush();
+    expect(runtime.analyze).not.toHaveBeenCalled();
+    await prepare();
+    await editLabeled("Текст источника Смета", "Поставка 100 ламп");
+    await confirm();
+    expect(runtime.analyze).not.toHaveBeenCalled();
+    await prepare(); await confirm();
+    expect(runtime.analyze).toHaveBeenCalledOnce();
+    expect(runtime.analyze.mock.calls[0][1]).toContain("Поставка 100 ламп");
+    expect(runtime.analyze.mock.calls[0][1]).not.toContain("SYNTHETIC-EXCLUDED");
+    await prepare();
+    expect(nodes().filter(node => node.type === ConfirmDialog)).toHaveLength(1);
+    expect((nodes().find(node => node.type === ConfirmDialog)!.props as Parameters<typeof ConfirmDialog>[0]).message)
+      .toContain("https://qa.example.test/v1");
+  });
   it("runs optional narrow directions sequentially and accepts only the completed combined result", async () => {
     await configureModel(); await addText(); await selectGoals("contracts"); await selectGoals(...goalPicker().selected, "procurement"); await edit("iw-analysis-mode", "by-destination");
     expect(text()).toContain("Будет 2 последовательных запросов");
@@ -2232,6 +2260,38 @@ describe("model readiness and chat handoff", () => {
     expect(nodes().filter(node => node.props.id === "iw-results")).toHaveLength(1);
     await click("Чат");
     expect(text(chatProps().task?.content)).toContain("режиме просмотра");
+    expect(transfer).not.toHaveBeenCalled();
+  });
+  it.each(["procurement", "proposals"] as const)("asks before sending chat sources to a remote %s draft", async destination => {
+    await requestChat();
+    const beforeSwitch = chatProps();
+    await click("Настроить подключение");
+    await editLabeled("Где работает модель", "network");
+    await edit("iw-endpoint", "https://qa.example.test/v1");
+    await click("Проверить подключение");
+    await click("Чат");
+    const docs = [{ fileName: "Смета.pdf", inputPath: "/private/test.pdf", sha256: "a".repeat(64),
+      extractedText: "Поставка 90 ламп", warnings: [], fragments: undefined }];
+    beforeSwitch.onPrepareDraft("old", destination, "Предыдущая задача", docs, ["Предыдущая задача"]);
+    await flush();
+    expect(runtime.analyze).not.toHaveBeenCalled();
+    expect(nodes().find(node => node.type === ConfirmDialog)).toBeUndefined();
+    chatProps().onPrepareDraft("current", destination, "Проверь смету", docs, ["Проверь смету"]);
+    await flush();
+    expect(runtime.analyze).not.toHaveBeenCalled();
+    const dialog = nodes().find(node => node.type === ConfirmDialog)!.props as Parameters<typeof ConfirmDialog>[0];
+    expect(dialog.message).toContain("https://qa.example.test/v1");
+    expect(dialog.message).toContain("Смета.pdf");
+    expect(dialog.message).not.toContain("/private/");
+    dialog.onClose(); await flush();
+    dialog.onConfirm(); await flush();
+    expect(runtime.analyze).not.toHaveBeenCalled();
+    expect(chatProps().task).toBeUndefined();
+    chatProps().onPrepareDraft("current", destination, "Проверь смету", docs, ["Проверь смету"]);
+    await flush(); await confirm();
+    expect(runtime.analyze).toHaveBeenCalledOnce();
+    expect(runtime.analyze.mock.calls[0][1]).toContain("Поставка 90 ламп");
+    expect(runtime.analyze.mock.calls[0][1]).not.toContain("/private/");
     expect(transfer).not.toHaveBeenCalled();
   });
   it("passes corrections and documents together, keeps unrelated sources out and stops a pending run from a different thread", async () => {

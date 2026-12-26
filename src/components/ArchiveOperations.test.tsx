@@ -48,7 +48,7 @@ beforeEach(() => {
   for (const fn of [runtime.list, runtime.archiveOne, runtime.archiveMany, runtime.deleteOne, runtime.deleteMany, runtime.history, runtime.restoreVersion, runtime.scheduleArchive]) fn.mockReset();
   runtime.list.mockResolvedValue([]);
   runtime.history.mockResolvedValue([{ id: 1, action: "updated", createdAt: "2026-09-17T10:00:00Z", snapshot: { name: "Прежнее" } }]);
-  vi.stubGlobal("window", { confirm: vi.fn(() => true), dispatchEvent: vi.fn() });
+  vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("document", { body: {} });
 });
 afterEach(() => { for (const slot of runtime.slots) slot.cleanup?.(); vi.unstubAllGlobals(); });
@@ -148,5 +148,231 @@ describe("history and archive operation boundaries", () => {
     await confirm()!.props.onConfirm!(); await flush();
     expect(confirm()).toBeUndefined();
     expect(runtime.scheduleArchive).toHaveBeenCalledTimes(2);
+  });
+});
+
+async function previewArchive() {
+  const values = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  });
+  const storage = await vi.importActual<typeof import("../lib/storage")>("../lib/storage");
+  runtime.list.mockImplementation(storage.listRecords);
+  runtime.archiveOne.mockImplementation(storage.archiveRecord);
+  runtime.archiveMany.mockImplementation(storage.archiveRecords);
+  runtime.deleteOne.mockImplementation(storage.deleteRecord);
+  runtime.deleteMany.mockImplementation(storage.deleteRecords);
+  component = Archive;
+  return storage;
+}
+
+function check(label: string, checked = true) {
+  const control = nodes().find((node) => node.props["aria-label"] === "Выбрать " + label);
+  expect(control).toBeDefined();
+  control!.props.onChange!({ target: { checked } });
+}
+
+describe("archive access, selection and persisted preview data", () => {
+  it.each(["staff", "procurement", "calculator", "contract-experience", "commercial-proposals", "tender-calendar"] as const)(
+    "restores only checked %s records, retaining attachments and linked IDs after reopening", async (module) => {
+      const storage = await previewArchive();
+      const payload = {
+        source: { recordId: "source-id" }, procurementId: "purchase-id", staffIds: ["staff-id"],
+        documents: [{ relativePath: "attachments/staff/one/file.pdf", sha256: "a".repeat(64), sizeBytes: 27 }],
+      };
+      for (const id of ["one", "two", "three", "active"]) {
+        await storage.saveRecord(module, "Запись " + id, payload, id);
+      }
+      await storage.archiveRecord(module, "one");
+      await storage.archiveRecords(module, ["two", "three"]);
+      expect((await storage.listRecords(module)).map((row) => row.id)).toEqual(["active"]);
+      render(); await flush();
+      expect(text()).not.toContain("Запись active");
+      expect(text()).toContain("Записей в архиве: 3");
+      const all = nodes().find((node) => node.type === "input" && !node.props["aria-label"])!;
+      all.props.onChange!({ target: { checked: true } }); await flush();
+      check("Запись two", false); await flush();
+      click("Восстановить выбранные (2)"); await flush();
+      await confirm()!.props.onConfirm!(); await flush();
+      expect(text()).toContain("Записей в архиве: 1");
+      expect(text()).toContain("Запись two");
+      expect((await storage.listRecords(module)).map((row) => row.id).sort()).toEqual(["active", "one", "three"]);
+      for (const slot of runtime.slots) slot.cleanup?.();
+      runtime.slots = []; runtime.effects = [];
+      render(); await flush();
+      click("Восстановить"); await flush();
+      expect(text()).toContain("В архиве нет записей");
+      const restored = await storage.listRecords(module);
+      expect(restored).toHaveLength(4);
+      for (const row of restored) expect(row.payload).toEqual(payload);
+      expect(runtime.deleteOne).not.toHaveBeenCalled();
+      expect(runtime.deleteMany).not.toHaveBeenCalled();
+    },
+  );
+
+  it("distinguishes malformed preview data from an empty archive and preserves it on failed writes", async () => {
+    const storage = await previewArchive();
+    const key = "sbk-tools:records:staff";
+    localStorage.setItem(key, "damaged");
+    render(); await flush();
+    expect(text()).toContain("Не удалось прочитать записи");
+    expect(text()).not.toContain("В архиве нет записей");
+    await expect(storage.deleteRecord("staff", "a")).rejects.toThrow("Не удалось прочитать");
+    await expect(storage.archiveRecord("staff", "a", false)).rejects.toThrow("Не удалось прочитать");
+    expect(localStorage.getItem(key)).toBe("damaged");
+    localStorage.setItem(key, "[]");
+    click("Повторить загрузку"); await flush();
+    expect(text()).toContain("В архиве нет записей");
+  });
+
+  it("invalidates old callbacks after losing editor access, including after a later sign-in", async () => {
+    runtime.list.mockImplementation(async (module: string) => module === "staff" ? [record("one")] : []);
+    component = Archive;
+    render(); await flush();
+    const oldRestore = button("Восстановить").props.onClick!;
+    check("Тест one"); await flush(); click("Удалить выбранные"); await flush();
+    const oldConfirm = confirm()!.props.onConfirm!;
+    runtime.editor = false; render(); await flush();
+    expect(confirm()).toBeUndefined();
+    expect(text()).toContain("Режим просмотра");
+    expect(nodes().filter((node) => node.type === "input" || node.type === "button")).toHaveLength(0);
+    for (const editor of [false, true]) {
+      runtime.editor = editor; render(); await flush();
+      oldRestore({ stopPropagation: vi.fn() });
+      await expect(oldConfirm()).rejects.toThrow("заново выберите");
+      expect(text()).not.toContain("Удалить выбранные");
+    }
+    expect(runtime.archiveOne).not.toHaveBeenCalled();
+    expect(runtime.deleteOne).not.toHaveBeenCalled();
+    expect(runtime.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("coalesces slow viewer refreshes and discards an obsolete response", async () => {
+    runtime.editor = false;
+    const slow = deferred<StoredRecord[]>();
+    runtime.list.mockImplementation(async (module: string) => module === "staff" ? slow.promise : []);
+    component = Archive;
+    render(); await flush();
+    const tick = () => window.dispatchEvent(new CustomEvent("sbk-workspace-refresh", { detail: { scheduled: true } }));
+    tick(); tick(); await flush();
+    expect(runtime.list).toHaveBeenCalledTimes(6);
+    runtime.list.mockImplementation(async (module: string) => module === "staff" ? [record("new")] : []);
+    window.dispatchEvent(new Event("sbk-workspace-refresh")); await flush();
+    slow.resolve([record("old")]); await flush();
+    expect(text()).toContain("Тест new"); expect(text()).not.toContain("Тест old");
+    runtime.list.mockResolvedValue([]); tick(); await flush();
+    expect(text()).toContain("В архиве нет записей");
+  });
+
+  it("blocks stale deletion after cancellation, change of version and a mixed active/archived selection", async () => {
+    const storage = await previewArchive();
+    for (const id of ["a", "b", "c"]) await storage.saveRecord("staff", "Тест " + id, {}, id);
+    await storage.archiveRecords("staff", ["a", "b"]);
+    render(); await flush();
+    click("Удалить навсегда"); await flush();
+    const cancelled = confirm()!;
+    cancelled.props.onClose!(); await flush();
+    await expect(cancelled.props.onConfirm!()).rejects.toThrow("заново выберите");
+    check("Тест a"); check("Тест b"); await flush();
+    click("Удалить выбранные"); await flush();
+    const versions = (await storage.listRecords("staff", true)).filter((row) => row.archived);
+    await storage.saveRecord("staff", "Изменено", { changed: true }, "a");
+    await expect(confirm()!.props.onConfirm!()).rejects.toThrow("изменилось");
+    await expect(storage.deleteRecord("staff", "c")).rejects.toThrow("изменилось");
+    await expect(storage.archiveRecords("staff", ["b", "missing"], false)).rejects.toThrow("изменилось");
+    await expect(storage.archiveRecords("staff", ["b", "b"], false)).rejects.toThrow("изменилось");
+    expect((await storage.listRecords("staff", true)).find((row) => row.id === "b")).toEqual(versions.find((row) => row.id === "b"));
+    await storage.archiveRecord("staff", "a");
+    await expect(storage.deleteRecords("staff", ["a", "b"], ["old", "old"])).rejects.toThrow("изменилось");
+    expect(await storage.listRecords("staff", true)).toHaveLength(3);
+    window.dispatchEvent(new Event("sbk-workspace-refresh")); await flush();
+    expect(confirm()).toBeUndefined();
+    check("Изменено"); check("Тест b"); await flush();
+    click("Удалить выбранные"); await flush();
+    await confirm()!.props.onConfirm!(); await flush();
+    expect(text()).toContain("В архиве нет записей");
+    expect((await storage.listRecords("staff", true)).map((row) => row.id)).toEqual(["c"]);
+  });
+
+  it("refuses to delete a contract referenced by payments, allowing restore instead", async () => {
+    const storage = await previewArchive();
+    const module = "contract-experience";
+    const ledger = { revision: 3, operations: [{ allocations: [{ contractId: "a", amount: 13000 }] }], audit: [] };
+    await storage.saveRecord(module, "Договор", {}, "a");
+    await storage.saveDraft(module, ledger, "payments-ledger-v1");
+    await storage.archiveRecord(module, "a");
+    render(); await flush();
+    click("Удалить навсегда"); await flush();
+    await expect(confirm()!.props.onConfirm!()).rejects.toThrow("журналом оплат");
+    confirm()!.props.onClose!(); await flush();
+    click("Восстановить"); await flush();
+    expect(await storage.listRecords(module)).toHaveLength(1);
+    expect(await storage.readDraft(module, "payments-ledger-v1")).toEqual(ledger);
+  });
+
+  it("does not offer an already committed deletion a second time on cleanup or refresh failure", async () => {
+    runtime.list.mockImplementation(async (module: string) => module === "staff" ? [record("one"), record("two")] : []);
+    runtime.deleteOne.mockRejectedValueOnce("Записи удалены. Часть файлов осталась в хранилище.");
+    component = Archive;
+    render(); await flush();
+    click("Удалить навсегда"); await flush();
+    runtime.list.mockRejectedValue(new Error("Папка недоступна"));
+    await confirm()!.props.onConfirm!(); await flush();
+    expect(confirm()).toBeUndefined();
+    expect(text()).toContain("Часть файлов осталась");
+    expect(text()).toContain("Папка недоступна");
+    expect(text()).not.toContain("Тест one");
+    expect(text()).toContain("Тест two");
+    expect(button("Удалить навсегда").props.disabled).toBe(true);
+    click("Удалить навсегда"); await flush();
+    expect(confirm()).toBeUndefined();
+    expect(runtime.deleteOne).toHaveBeenCalledExactlyOnceWith("staff", "one", record("one").updatedAt);
+  });
+});
+
+describe("archive row positions and large lists", () => {
+  it.each([0, 1, 2])("runs single restore, selection and permanent deletion for position %i", async (index) => {
+    const storage = await previewArchive();
+    for (const id of ["a", "b", "c"]) await storage.saveRecord("staff", "Тест " + id, { link: id }, id);
+    await storage.archiveRecords("staff", ["a", "b", "c"]);
+    render(); await flush();
+    const snapshot = await storage.listRecords("staff", true);
+    const target = snapshot[index];
+    const byPosition = (label: string) => nodes().filter((node) => node.type === "button" && text(node) === label)[index];
+    check(target.title); await flush(); check(target.title, false); await flush();
+    expect(text()).not.toContain("Удалить выбранные");
+    const restoreOne = byPosition("Восстановить").props.onClick!;
+    restoreOne({ stopPropagation: vi.fn() }); restoreOne({ stopPropagation: vi.fn() }); await flush();
+    expect(runtime.archiveOne).toHaveBeenCalledOnce();
+    expect((await storage.listRecords("staff")).map((row) => row.id)).toEqual([target.id]);
+    await storage.archiveRecord("staff", target.id);
+    window.dispatchEvent(new Event("sbk-workspace-refresh")); await flush();
+    byPosition("Удалить навсегда").props.onClick!({ stopPropagation: vi.fn() }); await flush();
+    const action = confirm()!.props.onConfirm!;
+    await Promise.all([action(), action()]); await flush();
+    expect(runtime.deleteOne).toHaveBeenCalledOnce();
+    expect(await storage.listRecords("staff", true)).toEqual(snapshot.filter((item) => item.id !== target.id));
+  });
+
+  it("renders a large archive, preserving the selected Cyrillic title and rejecting oversized requests", async () => {
+    const storage = await previewArchive();
+    const title = "Тест № 751 «" + "ДлинноеНазвание".repeat(22) + "»\n<&>";
+    const rows = Array.from({ length: 751 }, (_, index) => record(String(index)));
+    rows[750].title = title;
+    localStorage.setItem("sbk-tools:records:staff", JSON.stringify(rows));
+    const started = performance.now();
+    render(); await flush();
+    const elapsed = performance.now() - started;
+    expect(text()).toContain("Записей в архиве: 751");
+    check(title); await flush();
+    click("Восстановить выбранные (1)"); await flush();
+    const save = performance.now();
+    await confirm()!.props.onConfirm!(); await flush();
+    console.log("Archive React handlers, 751 rows, ms, read / restore with reload", elapsed, performance.now() - save);
+    expect((await storage.listRecords("staff")).map((row) => row.title)).toEqual([title]);
+    await expect(storage.deleteRecords("staff", Array(50001).fill("a"))).rejects.toThrow("Слишком много");
+    expect(await storage.listRecords("staff", true)).toHaveLength(751);
   });
 });

@@ -1,12 +1,12 @@
 import { isValidElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CompanyNameField, useCompanyDirectory } from "./CompanyDirectory";
+import { CompanyEditor, CompanyNameField, useCompanyDirectory } from "./CompanyDirectory";
 import { ContractEditor, mapContracts, mergeContractImportUpdate } from "./Contracts";
 import { emptyCompany, type CompanyCard } from "./companies";
 import { emptyContract, type ContractData } from "./types";
 import type { StoredRecord } from "../../lib/storage";
 
-const runtime = vi.hoisted(() => ({ values: [] as unknown[], refs: [] as Array<{ current: unknown }>, stateIndex: 0, refIndex: 0,
+const runtime = vi.hoisted(() => ({ editor: true, values: [] as unknown[], refs: [] as Array<{ current: unknown }>, stateIndex: 0, refIndex: 0,
   displayed: [] as CompanyCard[], records: [] as StoredRecord<ContractData>[], fresh: [] as CompanyCard[], read: vi.fn(), save: vi.fn(), batch: vi.fn(), update: vi.fn() }));
 vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useEffect: vi.fn(), useId: () => "company-selection",
   useCallback: (fn: unknown) => fn, useMemo: (fn: () => unknown) => fn(),
@@ -14,11 +14,11 @@ vi.mock("react", async (original) => ({ ...await original<typeof import("react")
   useState: (initial: unknown) => { const index = runtime.stateIndex++; if (!(index in runtime.values)) runtime.values[index] = typeof initial === "function" ? initial() : initial;
     return [runtime.values[index], (next: unknown) => { runtime.values[index] = typeof next === "function" ? next(runtime.values[index]) : next; }]; },
 }));
-vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: true, message: "" }) }));
+vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: runtime.editor, message: "" }) }));
 vi.mock("../../lib/networkDiagnostics", async (original) => ({ ...await original<typeof import("../../lib/networkDiagnostics")>(), networkAccessIsPaused: () => false }));
 vi.mock("../../hooks/useRecords", async (original) => ({ ...await original<typeof import("../../hooks/useRecords")>(), useUiListSnapshot: () => ({ data: { records: runtime.records, directory: { schemaVersion: 3, companies: runtime.displayed } }, loading: false, refreshing: false, stale: false, error: "", reload: vi.fn() }) }));
 vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(),
-  readContractWorkspace: runtime.read, saveContractWithCompanyDirectoryAtomic: runtime.save,
+  readContractWorkspace: runtime.read, listRecords: async () => runtime.records, saveContractWithCompanyDirectoryAtomic: runtime.save,
   importContractsWithCompanyDirectoryAtomic: runtime.batch, updateContractsAndCompanyDirectoryAtomic: runtime.update,
 }));
 
@@ -36,9 +36,72 @@ const contract = (): ContractData => ({ ...emptyContract(), performingLegalEntit
 function render<T>(fn: () => T): T { runtime.stateIndex = 0; runtime.refIndex = 0; return fn(); }
 
 describe("company ambiguity in actual controls and persistence boundaries", () => {
-  beforeEach(() => { runtime.values = []; runtime.refs = []; runtime.displayed = companies(); runtime.records = []; runtime.fresh = companies();
+  beforeEach(() => { runtime.editor = true; runtime.values = []; runtime.refs = []; runtime.displayed = companies(); runtime.records = []; runtime.fresh = companies();
     runtime.read.mockReset().mockImplementation(async () => ({ records: [], directory: { schemaVersion: 3, companies: runtime.fresh } }));
     runtime.save.mockReset().mockResolvedValue({ id: "saved" }); runtime.batch.mockReset().mockResolvedValue(undefined); runtime.update.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("keeps the original editor snapshot after a refresh, including when a card disappears", async () => {
+    const company = runtime.displayed[0];
+    const onSave = vi.fn();
+    const form = () => render(() => CompanyEditor({ company, companies: runtime.displayed, onSave, onClose: vi.fn() }));
+    find(form(), (type, props) => type === "input" && props.value === company.name)!.onChange!({ target: { value: "Переименовано" } });
+    runtime.displayed = [];
+    find(form(), (type, props) => type === "button" && text(props.children) === "Сохранить компанию")!.onClick!();
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ name: "Переименовано" }), undefined, company);
+    runtime.fresh = [];
+    const directory = render(() => useCompanyDirectory([]));
+    await expect(directory.save(onSave.mock.calls[0][0], onSave.mock.calls[0][2])).rejects.toThrow("больше не найдена");
+    expect(runtime.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects concurrent edits, access changes, and archive selection changes without partial writes", async () => {
+    const directory = render(() => useCompanyDirectory([]));
+    const previous = directory.companies[0];
+    runtime.fresh[0].contact = "Изменено в другом окне";
+    await expect(directory.save({ ...previous, notes: "Старая форма" }, previous)).rejects.toThrow("в другом сеансе");
+    runtime.fresh[0].accessDenied = true;
+    await expect(directory.save(previous, previous)).rejects.toThrow("недоступна");
+    const ids = directory.companies.map(c => c.id);
+    await expect(directory.setCompaniesArchived(ids, true)).rejects.toThrow("Состав");
+    await expect(directory.deleteArchivedCompanies(ids, [])).rejects.toThrow("Состав");
+    expect(runtime.update).not.toHaveBeenCalled();
+  });
+
+  it("blocks write handlers for a viewer before network access", async () => {
+    runtime.editor = false;
+    const directory = render(() => useCompanyDirectory([]));
+    const current = directory.companies[0];
+    await expect(directory.save(current, current)).rejects.toThrow("редактору");
+    await expect(directory.setCompaniesArchived([current.id], true)).rejects.toThrow("редактор");
+    await expect(directory.deleteArchivedCompanies([current.id], [])).rejects.toThrow("редактор");
+    expect(runtime.read).not.toHaveBeenCalled();
+    expect(runtime.update).not.toHaveBeenCalled();
+  });
+
+  it("archives only checked IDs, protects incoming links and restores without changing the relation", async () => {
+    const directory = render(() => useCompanyDirectory([]));
+    const target = directory.companies[0];
+    runtime.fresh[1].affiliations = [{ id: "ref", type: "Филиал", targetCompanyId: target.id, note: "" }];
+    await directory.setCompaniesArchived([target.id], true);
+    runtime.fresh = runtime.update.mock.calls[0][1].companies;
+    expect(runtime.fresh.map(c => c.archived)).toEqual([true, false]);
+    await expect(directory.deleteArchivedCompanies([target.id], [])).rejects.toThrow("ссылается другая компания");
+    expect(runtime.update).toHaveBeenCalledOnce();
+    await directory.setCompaniesArchived([target.id], false);
+    expect(runtime.update.mock.calls[1][1].companies).toMatchObject([{ archived: false }, { archived: false, affiliations: [{ targetCompanyId: target.id }] }]);
+  });
+
+  it("restores a historical name while keeping current permissions and hidden registration", async () => {
+    const current = { ...companies()[0], restrictedFields: ["inn"], exportForbidden: true };
+    runtime.fresh = runtime.displayed = [current];
+    const directory = render(() => useCompanyDirectory([]));
+    const old = { ...companies()[0], name: "Первое имя", inn: "0123456789" };
+    await directory.save(old, current, [], { restoring: true });
+    expect(runtime.update).toHaveBeenCalledWith([], expect.objectContaining({ companies: [expect.objectContaining({
+      name: old.name, inn: current.inn, restrictedFields: ["inn"], exportForbidden: true,
+      nameHistory: [expect.objectContaining({ name: current.name })],
+    })] }), expect.objectContaining({ restoreCompanyId: current.id }));
   });
 
   it.each([false, true])("shows an unselected placeholder, both INNs/IDs and preserves text until an explicit selection (reverse=%s)", (reverse) => {

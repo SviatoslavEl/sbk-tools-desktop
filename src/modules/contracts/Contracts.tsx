@@ -67,7 +67,7 @@ import {
 import { contractBalance, contractChecks, effectiveAmount } from "./validation";
 import { compareContractAmount, amountSearchText, matchContract, type ContractSelectionCriteria } from "./selection";
 import { CompanyNameField, useCompanyDirectory } from "./CompanyDirectory";
-import { contractCompanySelectionErrors, normalizeCompanyName, resolveCompanyReference, type CompanyCard } from "./companies";
+import { contractCompanySelectionErrors, normalizeCompanyName, resolveCompanyReference, visibleRegistration, type CompanyCard } from "./companies";
 import { ContractReadCard } from "./RegistryReadCard";
 import { contractAmountText, currencyLabel, parseContractCurrency } from "./contractAmount";
 import { useRegistryColumnWidths } from "./RegistryColumnWidths";
@@ -1274,7 +1274,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
               <label>Уточнение исполнителя по ИНН
                 <select value={selectionCriteria.legalEntityId||""} onChange={e=>setSelectionCriteria({...selectionCriteria,legalEntityId:e.target.value})}>
                 <option value="">Не уточнять</option>
-                {companyDirectory.companies.filter(c=>c.scope==="internal"&&!c.archived&&!c.accessDenied).map(c=><option key={c.id} value={c.id}>{c.name} · {c.inn||c.id}</option>)}
+                {companyDirectory.companies.filter(c=>c.scope==="internal"&&!c.archived&&!c.accessDenied).map(c=><option key={c.id} value={c.id}>{c.name} · {visibleRegistration(c).inn||c.id}</option>)}
                 </select>
               </label>
               <label>Счётная единица<select value={unit} onChange={event=>setUnit(event.target.value as ExperienceUnit)}>

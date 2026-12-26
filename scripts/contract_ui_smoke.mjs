@@ -33,7 +33,7 @@ try {
     const button = name => page.getByRole("button", { name, exact: true });
     await page.goto("http://127.0.0.1:1428");
     await page.locator(".pay-review").waitFor();
-    assert.equal(await page.locator(".workspace-access-chip").innerText(), editor ? "Режим редактора" : "Режим просмотра");
+    assert.equal(await page.locator(".workspace-access-chip strong").innerText(), editor ? "Режим редактора" : "Режим просмотра");
     assert.equal(await page.locator(".pay-review tbody tr").count(), 20);
     await button("Показать ещё").click();
     assert.equal(await page.locator(".pay-review tbody tr").count(), 40);

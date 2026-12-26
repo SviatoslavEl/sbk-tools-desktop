@@ -76,6 +76,14 @@ export function companyAttachmentsChanged(before: CompanyCard, current: CompanyC
     || changed(before.authorizedSigners, current.authorizedSigners);
 }
 
+// Old contract-derived cards can receive a new timestamp and temporary row
+// IDs on each read. Compare editable content, including access and archive state.
+export function companyContentChanged(before: CompanyCard, current: CompanyCard) {
+  const content = ({ createdAt: _created, updatedAt: _updated, authorizedSigners: _signers, documents: _documents, decisionMakers, ...card }: CompanyCard) =>
+    JSON.stringify({ ...card, decisionMakers: decisionMakers.map(({ id: _id, ...person }) => person) });
+  return content(before) !== content(current);
+}
+
 export interface CompanyCard {
   legalType?: "domestic" | "foreign" | "branch" | "individual";
   accessDenied?: boolean;
@@ -118,7 +126,8 @@ export const normalizeCompanyName = (value: string | null | undefined) => (value
   .replace(/[«»„“”\"']/g, "")
   .replace(/[‐‑‒–—-]/g, " ")
   .replace(/[.,;:()[\]{}]/g, " ")
-  .replace(/\s+/g, " ");
+  .replace(/\s+/g, " ")
+  .trim();
 
 export const normalizeInn = (value: string) => value.replace(/\D/g, "");
 
@@ -145,6 +154,29 @@ export function visibleRegistration(card:CompanyCard) {
     ogrn:hidden("ogrn") ? "" : card.ogrn,
     nameHistory:card.nameHistory?.map(h=>({...h,inn:hidden("inn")?"":h.inn,ogrn:hidden("ogrn")?"":h.ogrn})),
   };
+}
+
+// The same projection is used for preview and restore. Older snapshots may
+// predate field restrictions. Never roll back permissions or a hidden value.
+export function restorableCompany(snapshot: CompanyCard, current: CompanyCard): CompanyCard {
+  if (current.accessDenied || snapshot.accessDenied) return current;
+  const restored = {
+    ...snapshot,
+    id: current.id,
+    accessDenied: current.accessDenied,
+    exportForbidden: current.exportForbidden,
+    restrictedFields: current.restrictedFields,
+    nameHistory: current.nameHistory,
+  };
+  const hidden = new Set([...(snapshot.restrictedFields ?? []), ...(current.restrictedFields ?? [])]);
+  for (const key of ["inn", "kpp", "ogrn", "address", "name", "shortName"] as const) {
+    if (hidden.has(key)) restored[key] = current[key];
+  }
+  if (hidden.has("contacts") || hidden.has("contact")) restored.contact = current.contact;
+  if (["contacts", "makers", "email", "phone"].some((key) => hidden.has(key))) {
+    restored.decisionMakers = current.decisionMakers;
+  }
+  return restored;
 }
 
 export const emptyCompany = (now: string = new Date().toISOString(), id: string = crypto.randomUUID()): CompanyCard => ({
@@ -442,7 +474,7 @@ export function updateContractCompanyReference(contract: ContractData, previous:
 }
 
 export function companyRelationshipLabel(company: CompanyCard, companies: CompanyCard[]): string[] {
-  const byId = new Map(companies.map((item) => [item.id, item.name]));
+  const byId = new Map(companies.filter((item) => !item.accessDenied).map((item) => [item.id, item.name]));
   return company.affiliations
     .filter((item) => byId.has(item.targetCompanyId))
     .map((item) => `${item.type}: ${byId.get(item.targetCompanyId)}${item.note.trim() ? ` — ${item.note.trim()}` : ""}`);
