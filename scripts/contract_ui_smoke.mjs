@@ -349,8 +349,20 @@ async function checkContractActions({page, editor, check, rows, table, toolbar, 
   const pick = dialog(page, "Подбор договоров под закупку");
   await check(btn(toolbar, "Подбор под закупку"), "проверить доступ к критериям отбора", async () => {
     await pick.locator(".contract-selection-controls").waitFor();
-    assert.equal(await pick.getByRole("combobox", { name: "Счётная единица", exact: true }).inputValue(), "contract");
+    await pick.getByRole("textbox", { name: "Название закупки", exact: true }).waitFor();
   });
+  const criteria = pick.locator(".experience-options");
+  const unit = pick.getByRole("combobox", { name: "Счётная единица", exact: true });
+  await check(criteria.locator("summary"), "раскрыть условия и сверить исходное значение", async () => {
+    await unit.waitFor();
+    assert.equal(await unit.inputValue(), "contract");
+  });
+  for (const value of ["assignment", "project", "milestone", "contract"]) {
+    await check(unit, "переключить счётную единицу на " + value, async () => {
+      assert.equal(await unit.inputValue(), value);
+      assert.deepEqual(await saved(page), rows);
+    }, c => c.selectOption(value));
+  }
   await check(btn(pick, "Закрыть"), "вернуться к списку без записи", async () => {
     await hidden(pick);
     await expectRows(sorted);

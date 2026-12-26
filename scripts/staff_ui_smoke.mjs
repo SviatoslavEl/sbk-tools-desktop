@@ -157,11 +157,22 @@ async function run(editor) {
       assert.equal(await box.isChecked(), true);
       if (label === "ФИО") {
         assert.equal(await box.isDisabled(), true);
-        await check(box, "подпись не отключает обязательный идентификатор", async () => {
+        await check(box, "щелчок по недоступному флажку не скрывает ФИО", async () => {
           assert.equal(await box.isDisabled(), true);
           assert.equal(await box.isChecked(), true);
           assert.deepEqual(await headings(), full);
-        }, c => c.locator("..").click());
+        }, async c => {
+          // A locator click waits for disabled controls to become enabled. Send
+          // a real pointer click only if this checkbox is under the pointer.
+          await c.scrollIntoViewIfNeeded();
+          const point = await c.evaluate(e => {
+            const r = e.getBoundingClientRect();
+            const x = r.x + r.width / 2, y = r.y + r.height / 2;
+            return document.elementFromPoint(x, y) === e ? { x, y } : null;
+          });
+          assert.ok(point, "Флажок ФИО перекрыт");
+          await page.mouse.click(point.x,point.y);
+        });
         continue;
       }
       for (const show of [false,true]) await check(box, show ? "вернуть столбец" : "скрыть столбец", async () => {
