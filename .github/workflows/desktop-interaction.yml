@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   frontend:
-    if: github.event_name != 'push' || (!startsWith(github.event.head_commit.message, 'Тесты справочника') && !startsWith(github.event.head_commit.message, 'Проверка геометрии'))
+    if: github.event_name != 'push' || (!startsWith(github.event.head_commit.message, 'Сравнить экраны') && !startsWith(github.event.head_commit.message, 'Тесты справочника') && !startsWith(github.event.head_commit.message, 'Проверка геометрии'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(startsWith(github.event.head_commit.message, 'Тесты справочника') && '["companies"]' || startsWith(github.event.head_commit.message, 'Проверка геометрии') && '["geometry"]' || '["geometry", "workspace", "payment", "staff", "contract", "archive", "intelligence", "visual", "inventory", "acceptance", "navigation", "proposals", "controls", "scanner", "dashboard", "calculator", "companies", "procurement"]') }}
+        suite: ${{ fromJSON(startsWith(github.event.head_commit.message, 'Сравнить экраны') && '["visual_more","visual_extra"]' || startsWith(github.event.head_commit.message, 'Тесты справочника') && '["companies"]' || startsWith(github.event.head_commit.message, 'Проверка геометрии') && '["geometry"]' || '["geometry", "workspace", "payment", "staff", "contract", "archive", "intelligence", "visual", "visual_more", "visual_extra", "inventory", "acceptance", "navigation", "proposals", "controls", "scanner", "dashboard", "calculator", "companies", "procurement"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -56,7 +56,7 @@ jobs:
           server=$!
           trap 'kill "$server" || true' EXIT
           curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:1428/ -o /dev/null
-          if [[ "$SUITE" == visual ]]; then
+          if [[ "$SUITE" == visual* ]]; then
             git fetch --no-tags --depth=1 https://github.com/SviatoslavEl/sbk-tools-desktop.git def16fda08e106cb408a303143c24073f9540c98
             git worktree add --detach "$RUNNER_TEMP/base" def16fda08e106cb408a303143c24073f9540c98
             cp -a "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/base/node_modules"
@@ -65,13 +65,14 @@ jobs:
             trap 'kill "$server" "$base_server" || true' EXIT
             curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:1429/ -o /dev/null
           fi
-          node "scripts/${SUITE}_ui_smoke.mjs"
+          if [[ "$SUITE" == visual_extra ]]; then node scripts/visual_more_ui_smoke.mjs
+          else node "scripts/${SUITE}_ui_smoke.mjs"; fi
 
       - name: Save synthetic before and after screens
-        if: matrix.suite == 'visual' && always()
+        if: startsWith(matrix.suite, 'visual') && always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: SBK-UI-comparison
+          name: SBK-UI-comparison-${{ matrix.suite }}
           path: ${{ runner.temp }}/ui
           retention-days: 14
 
