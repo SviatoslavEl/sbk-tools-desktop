@@ -21,9 +21,13 @@ def main(action: str):
                  unlimited=False, relativePath="staff/attachments/qa-proof.txt", fileName=attachment.name,
                  sizeBytes=len(source), sha256=hashlib.sha256(source).hexdigest(),
                  mimeType="text/plain", comment="", disclosureBlocked=True)
-    payload = dict(fullName=name, birthDate="", role="Аналитик", grade="", skills=[], qualification="",
+    job = dict(id="qa-job", legalEntity="Учебная организация", department="Проекты", position="Аналитик",
+               engagementType="Трудовой договор", engagementOther="", status="Работает", basisNumber="",
+               startDate="", endDate="", isPrimary=True, notes="")
+    grade = "Контроль 2" if action in ("update", "restart") else "Контроль 1" if action != "seed" else ""
+    payload = dict(fullName=name, birthDate="", role="Аналитик", grade=grade, skills=[], qualification="",
                    primarySpecialization="", additionalSpecializations=[], competencies=[], industries=[],
-                   location="", travelReadiness="", organizationalAssignments=[], basis="Не указано",
+                   location="", travelReadiness="", organizationalAssignments=[job], basis=job["engagementType"],
                    basisOther="", basisNumber="", startDate="", endDate="", status="Работает", phone="",
                    email="", experienceYears=2, experienceNotes="", availableFrom="", availableTo="",
                    hourlyRate=0, disclosureAllowed=False, documents=[proof], notes="")
@@ -44,7 +48,14 @@ def main(action: str):
     assert attachment.read_bytes() == source
     with sqlite3.connect(staff.as_uri()+"?mode=ro", uri=True) as conn:
         title,body,archived = conn.execute("SELECT title,payload,archived FROM records WHERE id=?", (record_id,)).fetchone()
-        assert (title, json.loads(body), archived) == (name,payload,0)
+        data=json.loads(body)
+        assert title == name and not archived
+        assert data["grade"] == grade, (action, data["grade"],grade)
+        assert all(data[k]==v for k,v in payload.items() if k != "documents"), [k for k,v in payload.items() if data.get(k)!=v]
+        assert len(data["documents"]) == 1
+        assert all(data["documents"][0].get(k)==v for k,v in proof.items())
+        if action != "seed":
+            assert conn.execute("SELECT COUNT(*) FROM history WHERE record_id=?", (record_id,)).fetchone()[0] >= 1
     with sqlite3.connect(settings.as_uri()+"?mode=ro", uri=True) as conn:
         assert conn.execute("SELECT payload FROM drafts WHERE key='qa-upgrade-marker'").fetchone()[0] == '{"size":125}'
     databases=list(root.glob("*/data.sqlite3"))

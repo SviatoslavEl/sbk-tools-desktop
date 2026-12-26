@@ -18,7 +18,8 @@ export async function collectInteractions(page) {
     const selector="button, input:not([type=hidden]), textarea, select, summary, a[href], [role=button], [role=switch], [role=tab], [contenteditable=true]";
     function describe(e) {
       const area=e.closest('[role=dialog],dialog,.sidebar,.topbar,.drawer,.pay-tabs,.pc-tabs,.pay-filters,table,form,.tool-content,.workspace');
-      const areaTitle=area?.getAttribute("aria-label")||area?.querySelector("h2,h3,legend")?.textContent||area?.classList[0]||area?.tagName||"Окно";
+      const section=area?.matches(".tool-content,.workspace") ? document.querySelector(".topbar h1") : area?.querySelector("h2,h3,legend");
+      const areaTitle=area?.getAttribute("aria-label")||(section?.getClientRects().length ? section.textContent : null)||area?.classList[0]||area?.tagName||"Окно";
       const label=e.getAttribute("aria-label")||e.getAttribute("title")||e.labels?.[0]?.innerText||e.getAttribute("placeholder")||e.innerText||e.name||e.id||e.classList[0]||"Без подписи";
       const compact=s=>String(s).replace(/\s+/g," ").trim().slice(0,120);
       const mode=document.querySelector(".workspace-access-chip strong")?.textContent||"Запуск";

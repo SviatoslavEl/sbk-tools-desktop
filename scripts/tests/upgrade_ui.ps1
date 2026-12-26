@@ -43,3 +43,31 @@ if ($Phase -ne 'initialize') {
   $null = Find-Control 'Учебная карточка обновления'
   Write-Host "PASS $Phase staff record visible"
 }
+
+function Open-StaffItem {
+  Use-Control 'Редактировать сотрудника Учебная карточка обновления'
+  $null = Find-Control 'Сохранить карточку'
+  $condition = [Windows.Automation.AndCondition]::new(
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Грейд'),
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit))
+  $field = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+  if (!$field) { throw 'No grade input' }
+  return $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+}
+if ($Phase -ne 'initialize') {
+  $value = Open-StaffItem
+  $before = switch ($Phase) { 'original' { '' } 'update' { 'Контроль 1' } 'restart' { 'Контроль 2' } }
+  if ($value.Current.Value -ne $before) { throw "Unexpected grade in $Phase" }
+  if ($Phase -ne 'restart') {
+    $expected = if ($Phase -eq 'original') { 'Контроль 1' } else { 'Контроль 2' }
+    $value.SetValue($expected)
+    Start-Sleep -Milliseconds 400
+    if ($value.Current.Value -ne $expected) { throw 'Value did not survive re-render' }
+    Use-Control 'Сохранить карточку'
+    $null = Find-Control 'Редактировать сотрудника Учебная карточка обновления'
+    $again = Open-StaffItem
+    if ($again.Current.Value -ne $expected) { throw 'Value did not survive save' }
+  }
+  Use-Control 'Закрыть карточку сотрудника'
+  Write-Host "PASS $Phase staff field value after reopening"
+}

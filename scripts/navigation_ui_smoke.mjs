@@ -21,7 +21,8 @@ try {
       const { demoProcurements } = await import("/src/modules/procurement/demo.ts");
       const rows=demoProcurements().map(({id,item},i)=>{
         const title="Учебная заявка 00"+(i+1);
-        return {id,title,payload:{...item,name:title},archived:false,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+        return {id,title,payload:{...item,name:title},archived:false,createdAt:"2026-01-01T10:00:00Z",
+          updatedAt:i===1?"2026-01-03T10:00:00Z":"2026-01-02T10:00:00Z"};
       });
       localStorage.setItem("sbk-tools:records:procurement",JSON.stringify(rows));
       return JSON.stringify(rows);
@@ -83,7 +84,11 @@ try {
       await search.locator("input").first().fill("Учебная заявка");
       await search.locator("select").first().selectOption("procurement");
       await search.locator(".search-result").nth(2).waitFor();
-      const title="Учебная заявка 00"+i;
+      // Ties by title, after the more recently updated entry. Verify the
+      // visible row before the physical click as well as the received record.
+      const order=[2,1,3].map(n=>"Учебная заявка 00"+n);
+      assert.deepEqual(await search.locator(".search-result strong").allTextContents(),order);
+      const title=order[i-1];
       await click(search.locator(".search-result").nth(i-1),async()=>{
         await page.locator(".procurement-drawer").waitFor();
         assert.equal(await page.locator(".bid-heading h2").innerText(),title);
