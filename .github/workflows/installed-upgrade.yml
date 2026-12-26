@@ -8,6 +8,9 @@ on:
 permissions:
   actions: read
   contents: read
+env:
+  CANDIDATE_RUN: "51942026500"
+  CANDIDATE_COMMIT: "565f9779a112c6a7f8a54e9c2f291bd94a3e6c2b"
 jobs:
   verify:
     runs-on: windows-latest
@@ -83,6 +86,15 @@ jobs:
           path: ${{ runner.temp }}/sbk-scanner-results
           retention-days: 7
 
+      - name: Require all dashboard and registry assertions
+        if: always() && env.CANDIDATE_RUN != ''
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'qa-supplement-errors.txt'
+          if (Test-Path -LiteralPath $log) {
+            Get-Content -LiteralPath $log
+            throw 'Supplementary installed UI checks failed'
+          }
   clean:
     if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Испытать установщик')
     runs-on: windows-latest

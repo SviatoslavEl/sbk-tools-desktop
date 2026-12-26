@@ -81,6 +81,22 @@ function Test-PaymentCard([string]$Mode) {
   $null = Find-Control 'Этапы и оплаты по договору 00042'
   Write-Host "PASS $Phase $Mode return to registry and unchanged contract"
 }
+# Keep independent measurements even when a supplementary UI check fails.
+# The workflow still fails on any reported issue after verifying the restart.
+function Test-ExtraView([string]$View, [string]$Mode) {
+  if ($Phase -ne 'update') { return }
+  try {
+    if ($View -eq 'dashboard') {
+      & (Join-Path $PSScriptRoot 'upgrade_dashboard.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode $Mode
+    } elseif ($View -eq 'contract') {
+      & (Join-Path $PSScriptRoot 'upgrade_contract.ps1') -Child $Child -Revision $Revision -Mode $Mode
+    } else { throw 'Unknown check' }
+  } catch {
+    $message = "$View $Mode $($_.Exception.Message) $($_.ScriptStackTrace)"
+    Write-Warning $message
+    Add-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'qa-supplement-errors.txt') -Value $message -Encoding UTF8
+  }
+}
 Use-Control 'О программе'
 Use-Control 'Техническая справка о сборке'
 $info = Find-Control 'Информация о сборке'
@@ -126,7 +142,7 @@ if ($Phase -ne 'initialize') {
   Use-Control 'Закрыть карточку сотрудника'
   Write-Host "PASS $Phase staff field value after reopening"
   Test-PaymentCard 'editor'
-  if ($Phase -eq 'update') { & (Join-Path $PSScriptRoot 'upgrade_contract.ps1') -Child $Child -Revision $Revision -Mode editor }
+  Test-ExtraView 'contract' 'editor'
 }
 
 # Exercise both UI modes before and after the upgrade, with a disposable unlocked folder.
@@ -146,6 +162,7 @@ if ($Phase -in @('original','update')) {
   if ($command -and $command.Current.IsEnabled) { throw 'Save available to viewer' }
   Use-Control 'Закрыть просмотр'
   & (Join-Path $PSScriptRoot 'upgrade_staff.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode viewer
+  Test-ExtraView 'dashboard' 'viewer'
   $viewerFailure = $null
   try {
     & (Join-Path $PSScriptRoot 'upgrade_layout.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode viewer
@@ -155,7 +172,7 @@ if ($Phase -in @('original','update')) {
     Write-Warning $_
   }
   Test-PaymentCard 'viewer'
-  if ($Phase -eq 'update') { & (Join-Path $PSScriptRoot 'upgrade_contract.ps1') -Child $Child -Revision $Revision -Mode viewer }
+  Test-ExtraView 'contract' 'viewer'
   Use-Control 'Настройки'
   Use-Control 'Войти в режим редактирования'
   $null = Find-Control 'Перейти в режим просмотра'
@@ -163,6 +180,7 @@ if ($Phase -in @('original','update')) {
   $null = Find-Control 'Редактировать сотрудника Учебная карточка обновления'
   Write-Host "PASS $Phase viewer card, no active save, editor reacquired"
   & (Join-Path $PSScriptRoot 'upgrade_staff.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode editor
+  Test-ExtraView 'dashboard' 'editor'
   & (Join-Path $PSScriptRoot 'upgrade_layout.ps1') -Child $Child -Revision $Revision -Phase $Phase
   if ($Phase -eq 'update' -or !$env:CANDIDATE_RUN) { & (Join-Path $PSScriptRoot 'upgrade_displays.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode editor }
   if ($viewerFailure) { throw $viewerFailure }
