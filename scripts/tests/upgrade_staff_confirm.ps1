@@ -182,7 +182,20 @@ function Close-StaffConfirmCard {
     } while ($timer.ElapsedMilliseconds -lt 6000)
     throw 'Failed to close unsaved staff card'
 }
-function Invoke-StaffConfirmDialog([ValidateSet('Cancel','OK')][string]$Decision) {
+function Find-StaffConfirmClose($NativeDialog) {
+    # Only the caption button of this owned dialog. Never close the application
+    # window, send keys, or treat Cancel as proof that the X button works.
+    $titles = @($NativeDialog.FindAll($scope, [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::TitleBar)))
+    if ($titles.Count -ne 1 -or $titles[0].Current.ProcessId -ne $app.Id) { return $null }
+    $controls = @($titles[0].FindAll($scope,[Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty,$button)) | Where-Object {
+        $_.Current.ProcessId -eq $app.Id -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
+        ($_.Current.AutomationId -eq 'Close' -or $_.Current.Name -in @('Close','Закрыть'))
+    })
+    if ($controls.Count -eq 1) { return $controls[0] }
+}
+function Invoke-StaffConfirmDialog([ValidateSet('Cancel','Close','OK')][string]$Decision) {
     Assert-StaffConfirmDocument
     if ([StaffConfirmOwner]::Find($handle,$app.Id,$caption) -ne [IntPtr]::Zero) {
         throw 'Unexpected open popup before removal'
@@ -220,7 +233,19 @@ function Invoke-StaffConfirmDialog([ValidateSet('Cancel','OK')][string]$Decision
         if ($timer.ElapsedMilliseconds -gt 5500) { throw 'BLOCKED: exact removal message and OK/Cancel controls required' }
         Start-Sleep -Milliseconds 100
     } while ($true)
-    $command = if ($Decision -eq 'Cancel') { $cancel[0] } else { $accept[0] }
+    $command = if ($Decision -eq 'Close') {
+        $closeButton = Find-StaffConfirmClose $native
+        if (!$closeButton -or [Windows.Automation.Automation]::Compare($closeButton,$cancel[0]) -or
+            [Windows.Automation.Automation]::Compare($closeButton,$accept[0])) {
+            # Clean up only the already verified prompt, then fail this case.
+            if (!$app.HasExited -and [StaffConfirmOwner]::Find($handle,$app.Id,$caption) -eq $popup -and
+                $cancel[0].Current.ProcessId -eq $app.Id -and $cancel[0].Current.IsEnabled -and !$cancel[0].Current.IsOffscreen) {
+                $cancel[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            }
+            throw 'BLOCKED: no unique caption Close button on the owned native confirmation'
+        }
+        $closeButton
+    } elseif ($Decision -eq 'Cancel') { $cancel[0] } else { $accept[0] }
     $invoke = $command.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
     if ($app.HasExited -or [StaffConfirmOwner]::Find($handle,$app.Id,$caption) -ne $popup -or
         $command.Current.ProcessId -ne $app.Id -or !$command.Current.IsEnabled -or $command.Current.IsOffscreen) {
@@ -233,14 +258,14 @@ function Invoke-StaffConfirmDialog([ValidateSet('Cancel','OK')][string]$Decision
         Start-Sleep -Milliseconds 100
     }
     Write-Host "PASS staff confirm $Phase $Decision exact owned #32770, matching certificate message, native OK/Cancel"
-    if ($Decision -eq 'Cancel') {
+    if ($Decision -ne 'OK') {
         # Allow the WebView2 promise continuation and any delayed render to complete.
         Start-Sleep -Milliseconds 600
         if (Test-StaffConfirmRemoved) {
-            throw 'CANCEL_IGNORED: certificate removed despite explicit refusal'
+            throw "$($Decision.ToUpperInvariant())_IGNORED: certificate removed despite explicit refusal"
         }
         Assert-StaffConfirmDocument
-        Write-Host "PASS staff confirm $Phase Cancel retained certificate 001, issuer and attachment"
+        Write-Host "PASS staff confirm $Phase $Decision retained certificate 001, issuer and attachment"
     } else {
         $null = Get-StaffTestNode $empty
         Get-StaffTestNode $remove $button -Gone
@@ -280,6 +305,7 @@ function Test-StaffTestApp {
         Invoke-StaffTestNode $document $button
         try {
             Invoke-StaffConfirmDialog 'Cancel'
+            Invoke-StaffConfirmDialog 'Close'
             Invoke-StaffConfirmDialog 'OK'
             if (!(Close-StaffConfirmCard)) { throw 'No unsaved changes prompt after confirmed removal' }
             $null = Get-StaffTestNode 'Есть файл · 1'
@@ -323,7 +349,7 @@ try {
     } finally {
         Test-StaffConfirmData 'verify'
     }
-    Write-Host "PASS staff confirm $Phase native Cancel, OK and discard, no persisted changes revision=$revision"
+    Write-Host "PASS staff confirm $Phase native Cancel, caption Close, OK and discard, no persisted changes revision=$revision"
 } finally {
     foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }
 }

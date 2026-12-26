@@ -130,8 +130,40 @@ function Wait-ScanNode([string]$Name, $Kind = $null, $Enabled = $null, [switch]$
 }
 function Assert-ScanOwner($Node) {
     if ($app.HasExited -or $window.Current.ProcessId -ne $app.Id -or
-        $window.Current.NativeWindowHandle -ne $handle.ToInt32() -or $Node.Current.ProcessId -ne $app.Id) {
-        throw "BLOCKED scanner: unexpected control or owner PID (app=$($app.Id), control=$($Node.Current.ProcessId))"
+        $window.Current.NativeWindowHandle -ne $handle.ToInt32()) {
+        throw 'BLOCKED scanner: unexpected root window'
+    }
+    # WebView2 may serve web controls from its own browser/renderer process.
+    # This exception only applies to nodes found under this application's root.
+    # File pickers use the stricter native PID and HWND checks in upgrade_owned_dialog.
+    $controlId = $Node.Current.ProcessId
+    if ($controlId -eq $app.Id) { return }
+    if (!$webProcesses.ContainsKey($controlId)) {
+        $control = Get-Process -Id $controlId -ErrorAction SilentlyContinue
+        if (!$control -or $control.ProcessName -ine 'msedgewebview2' -or $control.StartTime -lt $app.StartTime) {
+            throw "BLOCKED scanner: unexpected web control process (app=$($app.Id), control=$controlId)"
+        }
+        $browserId = $controlId
+        $verified = $false
+        for ($depth=0; $depth -lt 4; $depth++) {
+            $browser = Get-CimInstance Win32_Process -Filter "ProcessId = $browserId" -Property Name,ParentProcessId,CommandLine
+            if (!$browser -or $browser.Name -ine 'msedgewebview2.exe') { break }
+            if ($browser.ParentProcessId -eq $app.Id) {
+                if ($browser.CommandLine -match '(?:^|\s)--user-data-dir=(?:"([^"]+)"|(\S+))') {
+                    $profile = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+                    $expected = $env:WEBVIEW2_USER_DATA_FOLDER.TrimEnd('\') + '\'
+                    $verified = ([IO.Path]::GetFullPath($profile).TrimEnd('\') + '\').StartsWith($expected,[StringComparison]::OrdinalIgnoreCase)
+                }
+                break
+            }
+            $browserId = [int]$browser.ParentProcessId
+        }
+        if (!$verified) { throw "BLOCKED scanner: WebView2 ancestry or isolated profile not confirmed (app=$($app.Id), control=$controlId)" }
+        $webProcesses[$controlId] = $control
+        Write-ScanEvent 'webview-owner' 'pass' @{ app=$app.Id; control=$controlId; browser=$browserId; isolatedProfile=$true }
+    }
+    if ($app.HasExited -or $webProcesses[$controlId].HasExited -or $Node.Current.ProcessId -ne $controlId) {
+        throw 'BLOCKED scanner: WebView2 owner changed before action'
     }
 }
 function Invoke-Scan([string]$Name) {
@@ -332,6 +364,7 @@ function Test-ScanDocument {
 
 function Test-ScanSession([string]$Mode) {
     if (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) { throw 'Previous application still running' }
+    $webProcesses = @{}
     $folder = Join-Path $testRoot $Mode
     $env:SBK_TOOLS_WORKSPACE = Join-Path $folder 'ProductData'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $folder 'BrowserProfile'
@@ -382,6 +415,7 @@ function Test-ScanSession([string]$Mode) {
             Write-ScanEvent 'close' 'error' @{ reason=$_.Exception.Message }
             if (!$failure) { throw }
         } finally {
+            foreach ($webProcess in $webProcesses.Values) { $webProcess.Dispose() }
             $app.Dispose()
         }
     }

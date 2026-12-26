@@ -58,6 +58,16 @@ public static class UpgradeDialogOwner {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,int relation);
     [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr control);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr control);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr control);
+    delegate bool ChildProc(IntPtr window,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent,ChildProc visit,IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr control,uint message,IntPtr count,string text,uint flags,uint timeout,out IntPtr result);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr control,uint message,IntPtr count,StringBuilder text,uint flags,uint timeout,out IntPtr result);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window,StringBuilder name,int size);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window,StringBuilder name,int size);
     public static bool Owned(IntPtr owner,IntPtr dialog,int child,string title) {
@@ -74,6 +84,70 @@ public static class UpgradeDialogOwner {
     public static IntPtr Find(IntPtr owner,int child,string title) {
         IntPtr dialog = GetWindow(owner,6); // GW_ENABLEDPOPUP
         return Owned(owner,dialog,child,title) ? dialog : IntPtr.Zero;
+    }
+    // Some CI images expose only the shell list and search in the UIA tree.
+    // Restrict native fallback to visible child HWNDs of this exact modal window.
+    static string ClassOf(IntPtr window) {
+        var name = new StringBuilder(128);
+        return GetClassName(window,name,name.Capacity)>0 ? name.ToString() : "";
+    }
+    static bool ChildOf(IntPtr dialog,IntPtr control,int child) {
+        int pid;
+        return control!=IntPtr.Zero && IsChild(dialog,control) && IsWindowVisible(control)
+            && GetWindowThreadProcessId(control,out pid)!=0 && pid==child;
+    }
+    static bool FileName(IntPtr dialog,IntPtr control,int child) {
+        if(ClassOf(control)!="Edit") return false;
+        if(GetDlgCtrlID(control)==1152 && GetParent(control)==dialog) return true; // edt1
+        IntPtr parent=GetParent(control);
+        for(int i=0;i<4 && ChildOf(dialog,parent,child);i++,parent=GetParent(parent)) {
+            string kind=ClassOf(parent);
+            if((kind=="ComboBox" || kind=="ComboBoxEx32") && GetDlgCtrlID(parent)==1148) return true; // cmb13
+        }
+        return false;
+    }
+    public static IntPtr Control(IntPtr owner,IntPtr dialog,int child,string title,bool edit) {
+        if(!Owned(owner,dialog,child,title)) return IntPtr.Zero;
+        IntPtr found=IntPtr.Zero;
+        int count=0;
+        EnumChildWindows(dialog,delegate(IntPtr w,IntPtr data) {
+            if(ChildOf(dialog,w,child) && (edit ? FileName(dialog,w,child)
+                    : ClassOf(w)=="Button" && GetDlgCtrlID(w)==1)) {
+                found=w; count++;
+            }
+            return true;
+        },IntPtr.Zero);
+        return count==1 && Owned(owner,dialog,child,title) && ChildOf(dialog,found,child) ? found : IntPtr.Zero;
+    }
+    public static string Describe(IntPtr owner,IntPtr dialog,int child,string title) {
+        if(!Owned(owner,dialog,child,title)) return "owner changed";
+        var result=new StringBuilder();
+        EnumChildWindows(dialog,delegate(IntPtr w,IntPtr data) {
+            if(ChildOf(dialog,w,child)) {
+                string kind=ClassOf(w);
+                if(kind=="Edit" || kind=="Button" || kind=="ComboBox" || kind=="ComboBoxEx32")
+                    result.AppendFormat("{0}#{1} parent={2}#{3} ",kind,GetDlgCtrlID(w),ClassOf(GetParent(w)),GetDlgCtrlID(GetParent(w)));
+            }
+            return true;
+        },IntPtr.Zero);
+        return result.ToString();
+    }
+    public static bool SetFileName(IntPtr owner,IntPtr dialog,int child,string title,IntPtr edit,string path) {
+        IntPtr result;
+        if(edit==IntPtr.Zero || Control(owner,dialog,child,title,true)!=edit || !IsWindowEnabled(edit)) return false;
+        // WM_SETTEXT. No keyboard, pointer, activation or foreground routing.
+        return SendMessageTimeout(edit,0x000C,IntPtr.Zero,path,2,2000,out result)!=IntPtr.Zero && result!=IntPtr.Zero;
+    }
+    public static bool CheckFileName(IntPtr owner,IntPtr dialog,int child,string title,IntPtr edit,string path) {
+        IntPtr result;
+        var value=new StringBuilder(path.Length+2);
+        return edit!=IntPtr.Zero && Control(owner,dialog,child,title,true)==edit &&
+            SendMessageTimeout(edit,0x000D,(IntPtr)value.Capacity,value,2,2000,out result)!=IntPtr.Zero && value.ToString()==path; // WM_GETTEXT
+    }
+    public static bool Confirm(IntPtr owner,IntPtr dialog,int child,string title,IntPtr button) {
+        IntPtr result;
+        return button!=IntPtr.Zero && Control(owner,dialog,child,title,false)==button && IsWindowEnabled(button) &&
+            SendMessageTimeout(button,0x00F5,IntPtr.Zero,(string)null,2,5000,out result)!=IntPtr.Zero; // BM_CLICK on IDOK only
     }
 }
 '@
@@ -157,6 +231,9 @@ public static class UpgradeDialogOwner {
     try {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $buttonId = if ($Action -eq 'Cancel') { '2' } else { '1' }
+        $nativeEdit = [IntPtr]::Zero
+        $nativeConfirm = [IntPtr]::Zero
+        $fileName = $null
         do {
             # Refresh the UIA provider after the shell has populated DirectUI.
             if (![UpgradeDialogOwner]::Owned($Handle,$dialogHandle,$Child,$Title)) {
@@ -165,20 +242,37 @@ public static class UpgradeDialogOwner {
             $dialog = [Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
             Assert-DialogWindow
             $command = Get-DialogButton $buttonId
-            if ($Action -ne 'Cancel') { $fileName = Get-DialogFileName }
-            if ($command -and ($Action -eq 'Cancel' -or $fileName)) { break }
+            if ($Action -eq 'Cancel') {
+                if ($command -or $clock.ElapsedMilliseconds -gt 1000) { break }
+            } else {
+                $fileName = Get-DialogFileName
+                if ($fileName -and $fileName.Current.ProcessId -ne $Child) { $fileName = $null }
+                if (!$fileName) { $nativeEdit = [UpgradeDialogOwner]::Control($Handle,$dialogHandle,$Child,$Title,$true) }
+                if (!$command) { $nativeConfirm = [UpgradeDialogOwner]::Control($Handle,$dialogHandle,$Child,$Title,$false) }
+                if (($command -or $nativeConfirm -ne [IntPtr]::Zero) -and ($fileName -or $nativeEdit -ne [IntPtr]::Zero)) { break }
+            }
             Start-Sleep -Milliseconds 150
         } while ($clock.ElapsedMilliseconds -lt 5000)
         if ($Action -ne 'Cancel') {
-            if (!$command) { throw 'BLOCKED dialog: no standard native confirmation command' }
-            if (!$fileName) { throw 'BLOCKED dialog: no native file-name edit in its expected host' }
-            $value = $fileName.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-            if ($value.Current.IsReadOnly) { throw 'BLOCKED dialog: file-name input is read-only' }
-            Assert-DialogOwner $fileName
-            $value.SetValue($Path)
+            if (!$command -and $nativeConfirm -eq [IntPtr]::Zero) { throw 'BLOCKED dialog: no standard native confirmation command' }
+            Assert-DialogWindow
+            if ($fileName) {
+                $value = $fileName.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+                if ($value.Current.IsReadOnly) { throw 'BLOCKED dialog: file-name input is read-only' }
+                Assert-DialogOwner $fileName
+                $value.SetValue($Path)
+            } elseif (![UpgradeDialogOwner]::SetFileName($Handle,$dialogHandle,$Child,$Title,$nativeEdit,$Path)) {
+                throw 'BLOCKED dialog: no writable native file-name edit in its expected host'
+            }
             Start-Sleep -Milliseconds 200
-            Assert-DialogOwner $fileName
-            if ($value.Current.Value -cne $Path) { throw 'BLOCKED dialog: unexpected file-name value' }
+            Assert-DialogWindow
+            if ($fileName) {
+                Assert-DialogOwner $fileName
+                if ($value.Current.Value -cne $Path) { throw 'BLOCKED dialog: unexpected file-name value' }
+            } elseif (![UpgradeDialogOwner]::CheckFileName($Handle,$dialogHandle,$Child,$Title,$nativeEdit,$Path)) {
+                throw 'BLOCKED dialog: native file-name readback mismatch'
+            }
+            if ($Action -eq 'Save' -and (Test-Path -LiteralPath $Path)) { throw 'BLOCKED dialog: output now exists' }
         }
         $invoke = $null
         if ($command -and $command.Current.IsEnabled -and
@@ -187,6 +281,12 @@ public static class UpgradeDialogOwner {
             $invoke.Invoke()
         } elseif ($Action -eq 'Cancel') {
             Close-VerifiedPicker
+        } elseif (!$command -and $nativeConfirm -ne [IntPtr]::Zero) {
+            Assert-DialogWindow
+            if (![UpgradeDialogOwner]::Confirm($Handle,$dialogHandle,$Child,$Title,$nativeConfirm)) {
+                throw 'BLOCKED dialog: native IDOK no longer available'
+            }
+            Write-Host "Owned dialog $Action invoked by verified IDOK (pid=$Child)"
         } else {
             throw 'BLOCKED dialog: disabled confirmation button or missing invoke pattern'
         }
@@ -199,10 +299,11 @@ public static class UpgradeDialogOwner {
     } catch {
         Write-Warning "Owned dialog $Action failed at line $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)"
         if ([UpgradeDialogOwner]::Owned($Handle,$dialogHandle,$Child,$Title)) {
+            Write-Host ('Owned native controls: ' + [UpgradeDialogOwner]::Describe($Handle,$dialogHandle,$Child,$Title))
             $kinds = @([Windows.Automation.ControlType]::Button,[Windows.Automation.ControlType]::Edit,[Windows.Automation.ControlType]::ComboBox)
             $diag = @($dialog.FindAll($scope,[Windows.Automation.Condition]::TrueCondition) | Where-Object {
-              $_.Current.ControlType -in $kinds -and $_.Current.ProcessId -eq $Child
-            } | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName)=$($_.Current.AutomationId) off=$($_.Current.IsOffscreen)" })
+              $_.Current.ControlType -in $kinds
+            } | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName)=$($_.Current.AutomationId) off=$($_.Current.IsOffscreen) pid=$($_.Current.ProcessId)" })
             Write-Host "Owned dialog controls: $($diag -join ', ')"
         }
         throw
