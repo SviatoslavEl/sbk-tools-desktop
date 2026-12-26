@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import io
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from copy import deepcopy
 from pathlib import Path
 
 from docx import Document
 from docx.document import Document as DocumentType
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph as DocxParagraph
@@ -75,6 +77,31 @@ def _iter_blocks(parent: DocumentType):
 
 def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _paragraph_pages(paragraph: DocxParagraph) -> Iterator[DocxParagraph]:
+    # Run.text omits hard page breaks. Split the XML first, retaining formatting
+    # and image relationships on the correct side of each break.
+    if not paragraph._p.xpath("./w:r/w:br[@w:type='page']"):
+        yield paragraph
+        return
+    page = DocxParagraph(OxmlElement("w:p"), paragraph._parent)
+    for run in paragraph.runs:
+        target = None
+        for node in run._r:
+            if node.tag == qn("w:rPr"):
+                continue
+            if node.tag == qn("w:br") and node.get(qn("w:type")) == "page":
+                yield page
+                page = DocxParagraph(OxmlElement("w:p"), paragraph._parent)
+                target = None
+                continue
+            if target is None:
+                target = page.add_run()._r
+                if run._r.rPr is not None:
+                    target.append(deepcopy(run._r.rPr))
+            target.append(deepcopy(node))
+    yield page
 
 
 def _paragraph_markup(paragraph: DocxParagraph) -> str:
@@ -188,18 +215,25 @@ def _convert_docx_with_basic_layout(source: Path, destination: Path) -> list[str
         story = []
         for block in _iter_blocks(document):
             if isinstance(block, DocxParagraph):
-                if "pageBreakBefore" in block._p.xml and story:
+                if block.paragraph_format.page_break_before and story and not isinstance(story[-1], PageBreak):
                     story.append(PageBreak())
-                images = _extract_inline_images(block, available_width)
-                text = _paragraph_markup(block)
-                paragraph = Paragraph(text, _paragraph_style(block, available_width))
-                story.append(KeepTogether([paragraph, *images]) if images else paragraph)
-                if not block.text and not images:
-                    story.append(Spacer(1, 3))
+                style = _paragraph_style(block, available_width)
+                for index, part in enumerate(_paragraph_pages(block)):
+                    if index:
+                        story.append(PageBreak())
+                    if part is not block and not part.runs:
+                        continue
+                    images = _extract_inline_images(part, available_width)
+                    paragraph = Paragraph(_paragraph_markup(part), style)
+                    story.append(KeepTogether([paragraph, *images]) if images else paragraph)
+                    if not part.text and not images:
+                        story.append(Spacer(1, 3))
             else:
                 story.append(_table_flowable(block, available_width))
                 story.append(Spacer(1, 6))
 
+        if story and isinstance(story[-1], PageBreak):
+            story.append(Spacer(1, 1))  # Keep a deliberately blank last page.
         header_text = _section_text(section, "header")
         footer_text = _section_text(section, "footer")
         footer_style = getSampleStyleSheet()["Normal"]

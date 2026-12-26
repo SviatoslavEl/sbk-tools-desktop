@@ -314,3 +314,125 @@
     padding-inline: 6px;
   }
 }
+
+/* Only the contract register has long identifiers and three independent rates. */
+.pay-contract-register :is(th, td) {
+  padding-inline: 6px;
+  overflow-wrap: normal;
+}
+.pay-contract-register th button,
+.pay-contract-register .pay-register-due,
+.pay-contract-register .pay-register-action .secondary {
+  white-space: nowrap;
+}
+.pay-contract-register th.num button {
+  margin-inline-start: auto;
+}
+.pay-contract-register .pay-register-contract {
+  width: 27%;
+}
+.pay-contract-register .pay-register-action {
+  width: 16%;
+  min-width: 136px;
+}
+.pay-contract-register .pay-register-contract :is(button, small),
+.pay-contract-register .pay-register-action .pay-text {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pay-register-name span {
+  display: block;
+}
+.pay-register-name span + span {
+  color: var(--text);
+  font-weight: 500;
+}
+.pay-register-progress dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 8px;
+  margin: 0 0 3px;
+  color: var(--text-secondary);
+}
+.pay-register-progress dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 600;
+  color: var(--text);
+}
+.pay-contract-register .num small {
+  white-space: normal;
+}
+.pay-register-source strong {
+  white-space: nowrap;
+}
+
+/* Reflow the same checkboxes, sort buttons and rows without a second list. */
+@container (max-width: 980px) {
+  .pay-contract-register,
+  .pay-contract-register :is(thead, tbody) {
+    display: block;
+  }
+  .pay-contract-register thead {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--surface-muted);
+  }
+  .pay-contract-register thead tr {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .pay-contract-register thead th,
+  .pay-contract-register tbody td,
+  .pay-contract-register :is(.pay-register-contract, .pay-register-action) {
+    position: static;
+    width: auto;
+    min-width: 0;
+    padding: 5px 7px;
+    border-bottom: none;
+  }
+  .pay-contract-register th:not(:has(button, input)) {
+    display: none;
+  }
+  .pay-contract-register tbody tr {
+    display: grid;
+    grid-template-columns: 32px repeat(4, minmax(0, 1fr));
+    grid-template-areas:
+      "check contract contract progress action"
+      ". price remaining due overdue";
+    align-items: start;
+    border-top: 1px solid var(--line);
+    padding-block: 4px;
+  }
+  .pay-contract-register tbody td:first-child { grid-area: check; }
+  .pay-register-contract { grid-area: contract; }
+  .pay-register-progress { grid-area: progress; }
+  .pay-register-action { grid-area: action; }
+  .pay-register-price { grid-area: price; }
+  .pay-register-remaining { grid-area: remaining; }
+  .pay-register-due { grid-area: due; }
+  .pay-register-overdue { grid-area: overdue; }
+  .pay-contract-register td[data-label] {
+    text-align: left;
+  }
+  .pay-contract-register td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+}
+@container (max-width: 730px) {
+  .pay-contract-register tbody tr {
+    grid-template-columns: 32px repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "check contract contract"
+      ". price remaining"
+      ". due overdue"
+      ". progress action";
+  }
+}

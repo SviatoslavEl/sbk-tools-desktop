@@ -85,6 +85,34 @@ describe("Главная · графики контроля оплат", () => {
       "Валюта показателей",
     );
   });
+  it("не выдаёт неподтверждённое сальдо за оборот и поясняет отсутствие валюты", () => {
+    const { records, query } = controlExample();
+    const card = records[0].payload;
+    delete card.payments;
+    card.paidAmount = 2500;
+    const render = (currency: string) => {
+      card.currency = currency;
+      const snapshot = calculatePayments(records, [], query);
+      return renderToStaticMarkup(<PaymentPulse receipts={snapshot} loading={false} error={false} go={() => {}} />);
+    };
+    const missing = render("");
+    expect(missing).toContain("Валюта не указана");
+    expect(missing).toContain("Сверено 0 из 1");
+    expect(missing).toContain('aria-label="Открыть сводку"');
+    expect(missing).not.toMatch(/0,00|нет движения|₽/);
+    const known = render("RUB");
+    expect(known).toContain("Поступило за месяц · На сверку");
+    expect(known).not.toContain("Пока нет движения");
+  });
+  it("показывает реальные платежи и отличает сверенный нулевой оборот от пропусков", () => {
+    const { records, query, operations } = controlExample();
+    const render = (ops: typeof operations) => renderToStaticMarkup(
+      <PaymentPulse receipts={calculatePayments(records, ops, query)} loading={false} error={false} />,
+    );
+    expect(render([])).toContain("Поступило за месяц · 0,00");
+    records[0].payload.payments!.reconciled = false;
+    expect(render(operations).replace(/\s/g, "")).toContain("Поступилозамесяц·100000,00");
+  });
   it("отличает отсутствие договоров от неподтверждённых и загрузки", () => {
     const { records, operations, query } = paymentBenchmarkFixture(1);
     const empty = calculatePayments([], [], query);

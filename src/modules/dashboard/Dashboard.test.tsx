@@ -66,7 +66,9 @@ describe("dashboard overview", () => {
     } finally { cleanup.forEach(stop => stop()); vi.unstubAllGlobals(); }
   });
   it("offers real navigation actions with accessible text", () => {
-    const html = renderToStaticMarkup(<Dashboard onNavigate={vi.fn()} />);
+    const html = renderToStaticMarkup(<Dashboard onNavigate={vi.fn()} onOpenBackups={vi.fn()} />);
+    expect(html).toContain("Состояние резервных копий");
+    expect(html).toContain("Управление резервными копиями");
     expect(html).toContain("Подготовить документ");
     expect(html).toContain("Подобрать опыт");
     expect(html).toContain("Подобрать команду");

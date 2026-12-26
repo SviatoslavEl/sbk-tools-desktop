@@ -3,13 +3,19 @@ import { useViewState } from "../../hooks/useViewState";
 import { dateText, title, percent } from "./selection";
 import { formatMoney } from "./money";
 import type { ViewActions } from "./Overview";
-import type { Ledger, Operation } from "./types";
+import type { ContractResult, Ledger, Operation } from "./types";
 import type { PaymentDialogProps } from "./PaymentDialog";
 
 interface RowProps extends ViewActions {
   selected: string[];
   select: (ids: string[]) => void;
 }
+// A draft from the old contract card can have a real price even when its
+// currency is missing. Sort by the displayed value without changing the ledger.
+function registerPrice(c: ContractResult) {
+  return c.base || (!c.excluded && c.plan.legacy ? c.terms.amount : 0);
+}
+
 export function Register({ snapshot: s, selected, select, open, pay }: RowProps) {
   const [limit, more] = useState(60);
   const [sort, setSort] = useViewState("payments.sort", "overdue");
@@ -23,7 +29,7 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
             : sort === "nextDue"
               ? (a.nextDue || "9999").localeCompare(b.nextDue || "9999")
               : sort === "base"
-                ? b.base - a.base
+                ? registerPrice(b) - registerPrice(a)
                 : sort === "remaining"
                   ? b.remaining - a.remaining
                   : b.overdue - a.overdue;
@@ -33,18 +39,25 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
   );
   const active = rows.filter((c) => !c.excluded),
     all = active.length > 0 && active.every((c) => selected.includes(c.id));
-  function head(name: string, label: string) {
+  function head(name: string, label: string, className = "") {
+    const ascending = (name === "customer" || name === "nextDue") !== reverse;
     return (
-      <button
-        className="pay-text"
-        onClick={() => {
-          flip(sort === name ? !reverse : false);
-          setSort(name);
-        }}
+      <th
+        scope="col"
+        className={className}
+        aria-sort={sort === name ? (ascending ? "ascending" : "descending") : undefined}
       >
-        {label}
-        {sort === name ? (reverse ? " ↑" : " ↓") : ""}
-      </button>
+        <button
+          className="pay-text"
+          onClick={() => {
+            flip(sort === name ? !reverse : false);
+            setSort(name);
+          }}
+        >
+          {label}
+          {sort === name && <span aria-hidden="true">{ascending ? " ↑" : " ↓"}</span>}
+        </button>
+      </th>
     );
   }
   return (
@@ -57,7 +70,7 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
         </span>
       </div>
       <div className="pay-scroll">
-        <table className="pay-table">
+        <table className="pay-table pay-contract-register" aria-label="Договоры и этапы">
           <thead>
             <tr>
               <th>
@@ -69,19 +82,28 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                   onChange={() => select(all ? [] : active.map((c) => c.id))}
                 />
               </th>
-              <th>{head("customer", "Договор и заказчик")}</th>
-              <th className="num">{head("base", "Цена")}</th>
-              <th>Вып. / принято / оплачено</th>
-              <th className="num">{head("remaining", "Осталось")}</th>
-              <th>{head("nextDue", "Открытый срок")}</th>
-              <th className="num">{head("overdue", "Просрочено")}</th>
-              <th>Действие</th>
+              {head("customer", "Договор и заказчик", "pay-register-contract")}
+              {head("base", "Цена", "num")}
+              <th scope="col">Исполнение</th>
+              {head("remaining", "Осталось", "num")}
+              {head("nextDue", "Ближайший срок", "pay-register-due")}
+              {head("overdue", "Просрочено", "num")}
+              <th scope="col" className="pay-register-action">
+                Действие
+              </th>
             </tr>
           </thead>
           <tbody>
             {rows.slice(0, limit).map((c) => {
               const p = c.record.payload,
                 m = (n: number | null) => formatMoney(n, c.currency);
+              const price = registerPrice(c);
+              const legacy = c.plan.legacy;
+              const oldPaid =
+                !c.excluded && c.paidPct === null && legacy && !legacy.asOf && legacy.paidAmount > 0
+                  ? legacy.paidAmount
+                  : null;
+              const late = c.lines.filter((l) => l.overdue > 0).length;
               return (
                 <tr key={c.id}>
                   <td>
@@ -95,9 +117,10 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                       }
                     />
                   </td>
-                  <td>
-                    <button className="pay-text" onClick={() => open(c.id)}>
-                      {title(c)} · {p.customer}
+                  <td className="pay-register-contract">
+                    <button className="pay-text pay-register-name" onClick={() => open(c.id)}>
+                      <span>{title(c)}</span>
+                      {p.customer && <span>{p.customer}</span>}
                     </button>
                     <small>{p.responsible || "Без ответственного"}</small>
                     <details>
@@ -109,30 +132,50 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                       ))}
                     </details>
                   </td>
-                  <td className="num">
-                    {m(c.base || null)}
+                  <td className="num pay-register-price" data-label="Цена">
+                    {m(price || null)}
+                    {!c.base && price > 0 && <small>{p.payments ? "По условиям" : "Из карточки"}</small>}
                     {c.plan.limit != null && <small>Лимит {m(c.plan.limit)}</small>}
                     {c.groupTotal != null && <small>Заказы {m(c.groupTotal)}</small>}
                   </td>
-                  <td>
-                    {[c.progressPct, c.acceptedPct, c.paidPct].map((v) => (v == null ? "—" : percent(v))).join(" / ")}
+                  <td className="pay-register-progress">
+                    {oldPaid !== null && (
+                      <div className="pay-register-source">
+                        <small>Оплачено по карточке</small>
+                        <strong>{m(oldPaid)}</strong>
+                      </div>
+                    )}
+                    {[c.progressPct, c.acceptedPct, c.paidPct].some((v) => v !== null) && (
+                      <dl>
+                        <dt>Выполнено</dt>
+                        <dd>{c.progressPct === null ? "—" : percent(c.progressPct)}</dd>
+                        <dt>Принято</dt>
+                        <dd>{c.acceptedPct === null ? "—" : percent(c.acceptedPct)}</dd>
+                        <dt>Оплачено</dt>
+                        <dd>{c.paidPct === null ? "—" : percent(c.paidPct)}</dd>
+                      </dl>
+                    )}
                     <small>
                       {c.excluded ? "Вне итога" : c.needsReview ? "На сверку" : c.record.payload.actsStatus}
                     </small>
                   </td>
-                  <td className="num">
+                  <td className="num pay-register-remaining" data-label="Осталось">
                     {c.paidPct === null ? "Нет данных" : m(c.remaining)}
                     {c.excess > 0 && <small>Переплата {m(c.excess)}</small>}
                   </td>
-                  <td>
+                  <td className="pay-register-due" data-label="Ближайший срок">
                     {dateText(c.nextDue)}
-                    <small>{c.lines.filter((l) => l.overdue > 0).length || "Нет"} просроч.</small>
+                    {late > 0 ? (
+                      <small>Просрочено · {late}</small>
+                    ) : (
+                      c.paidPct !== null && !c.needsReview && <small>Без просрочек</small>
+                    )}
                   </td>
-                  <td className={"num " + (c.overdue ? "pay-late" : "")}>
+                  <td className={"num pay-register-overdue" + (c.overdue ? " pay-late" : "")} data-label="Просрочено">
                     {c.paidPct == null ? "На сверку" : m(c.overdue)}
                     {c.firstOverdue && <small>срок {dateText(c.firstOverdue)}</small>}
                   </td>
-                  <td>
+                  <td className="pay-register-action">
                     <button className="pay-text" onClick={() => open(c.id)}>
                       {c.action || "Открыть"}
                     </button>

@@ -1,4 +1,4 @@
-import {todayIso} from "../payments/calendar";
+import { todayIso } from "../payments/calendar";
 import type { StoredRecord } from "../../lib/storage";
 import type { ContractData } from "../contracts/types";
 import type { StaffData } from "../staff/types";
@@ -31,9 +31,29 @@ export function buildTaskQueue(procurements: StoredRecord<ProcurementData>[], co
     if (!receipts && !["Полностью оплачено", "Не применяется"].includes(item.paymentStatus)) add({ id: `payment:${record.id}`, tool: "contracts", recordId: record.id, title: item.number || record.title, action: "Проверить оплату договора", date: item.paymentPlannedDate, responsible: item.responsible });
     if (!["Закрыт", "Выполнен", "Расторгнут"].includes(item.stage)) add({ id: `contract:${record.id}`, tool: "contracts", recordId: record.id, title: item.number || record.title, action: "Проверить завершение договора", date: item.endDate, responsible: item.responsible });
   }
-  const reportDate=todayIso(paymentZone,now);
-  for(const c of receipts??[])if(!c.excluded&&c.paidPct!=null)for(const l of c.lines){
-    if(l.remaining && !l.needsAllocation && l.due && (l.overdue>0||l.due>=reportDate)) add({id:"due:"+c.id+":"+l.id,tool:"payments",recordId:c.id,title:[c.record.payload.number||c.record.title,c.record.payload.customer].filter(Boolean).join(" · "),action:l.action||"Проверить срок",date:l.due,responsible:l.manager},paymentZone);
+  const reportDate = todayIso(paymentZone, now);
+  for (const c of receipts ?? []) {
+    if (c.excluded) continue;
+    const item = c.record.payload;
+    const title = [item.number || c.record.title, item.customer].filter(Boolean).join(" · ");
+    if (c.paidPct == null) {
+      // A legacy planned date is a reminder to check the card, not evidence of debt.
+      if (!item.payments && !["Полностью оплачено", "Не применяется"].includes(item.paymentStatus)) {
+        add({
+          id: "payment:" + c.id, tool: "payments", recordId: c.id, title,
+          action: "Сверить оплату по карточке", date: item.paymentPlannedDate, responsible: item.responsible,
+        }, paymentZone);
+      }
+      continue;
+    }
+    for (const line of c.lines) {
+      if (line.remaining && !line.needsAllocation && line.due && (line.overdue > 0 || line.due >= reportDate)) {
+        add({
+          id: "due:" + c.id + ":" + line.id, tool: "payments", recordId: c.id, title,
+          action: line.action || "Проверить срок", date: line.due, responsible: line.manager,
+        }, paymentZone);
+      }
+    }
   }
   for (const record of staff.filter((entry) => !entry.archived && entry.payload.status !== "Сотрудничество завершено")) for (const document of record.payload.documents) {
     if (!document.unlimited) add({ id: `staff:${record.id}:${document.id}`, tool: "staff", recordId: record.id, title: record.payload.fullName, action: `Обновить документ: ${document.name || document.type}`, date: document.expiresDate, responsible: "" });

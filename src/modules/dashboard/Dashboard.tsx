@@ -34,10 +34,11 @@ const date = (value: string) => (value ? new Date(`${value}T00:00:00`).toLocaleD
 interface DashboardProps {
   layout?: DashboardLayout;
   calendar?: ReactNode;
-  onNavigate?: (tool: DashboardTool | (typeof shortcutLinks)[number][0], recordId?: string) => void;
+  onOpenBackups?: () => void;
+  onNavigate?: (tool: DashboardTool | "status" | (typeof shortcutLinks)[number][0], recordId?: string) => void;
 }
 
-export function Dashboard({ onNavigate, layout = standardLayout, calendar }: DashboardProps) {
+export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, calendar }: DashboardProps) {
   const sources = dashboardSources(layout);
   const visible = layout.order.filter((id) => !layout.hidden.includes(id));
   const alertVisible = (key: keyof typeof alertTitles) =>
@@ -406,7 +407,20 @@ export function Dashboard({ onNavigate, layout = standardLayout, calendar }: Das
               <strong>{workspace ? (workspace.portable ? "Переносимый" : "Выбранная папка") : "—"}</strong>
             </div>
           </div>
-          <p className="help-text">Создание, проверка и восстановление резервной копии доступны в настройках.</p>
+          <div className="button-row">
+            {onNavigate && (
+              <button type="button" className="link-button" onClick={() => onNavigate("status")}>
+                Состояние резервных копий
+              </button>
+            )}
+            {onOpenBackups ? (
+              <button type="button" className="secondary" onClick={onOpenBackups}>
+                Управление резервными копиями
+              </button>
+            ) : (
+              <p className="help-text">Управление копиями доступно в настройках.</p>
+            )}
+          </div>
         </div>
       </details>
     ),

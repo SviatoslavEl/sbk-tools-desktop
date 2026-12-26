@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getWorkspaceInfo, switchWorkspaceMode, type WorkspaceInfo } from "../../lib/storage";
 import { Settings } from "./Settings";
 
-const state = vi.hoisted(() => ({ updates: [] as unknown[] }));
+const state = vi.hoisted(() => ({ updates: [] as unknown[], fields: [] as unknown[], cursor: 0 }));
 
 // Exercise the component's actual async click handler, without a browser or
 // native calls. Effects are deliberately excluded; rendering is tested apart.
@@ -12,10 +12,11 @@ vi.mock("react", async (importOriginal) => ({
   useEffect: vi.fn(),
   useRef: (value: unknown) => ({ current: value }),
   useState: (initial: unknown) => {
-    let value = typeof initial === "function" ? initial() : initial;
-    return [value, (next: unknown) => {
-      value = typeof next === "function" ? next(value) : next;
-      state.updates.push(value);
+    const index = state.cursor++;
+    if (!(index in state.fields)) state.fields[index] = typeof initial === "function" ? initial() : initial;
+    return [state.fields[index], (next: unknown) => {
+      state.fields[index] = typeof next === "function" ? next(state.fields[index]) : next;
+      state.updates.push(state.fields[index]);
     }];
   },
 }));
@@ -77,8 +78,51 @@ function settingsAction(snapshot: WorkspaceInfo, label: string) {
   return { click, onWorkspaceChange };
 }
 
+type PasswordField = {
+  autoComplete?: string;
+  children?: ReactNode;
+  value: string;
+  onChange(event: { target: { value: string } }): void;
+  onKeyDown(event: { key: string; repeat: boolean; nativeEvent: { isComposing: boolean }; preventDefault: () => void }): void;
+};
+
+function passwordField(snapshot: WorkspaceInfo) {
+  state.cursor = 0;
+  const tree = Settings({ collapsed: false, onCollapsed: vi.fn(), workspace: snapshot, onWorkspaceChange: vi.fn() });
+  const find = (node: ReactNode): PasswordField | undefined => {
+    if (Array.isArray(node)) return node.map(find).find(Boolean);
+    if (!isValidElement<PasswordField>(node)) return;
+    if (node.type === "input" && node.props.autoComplete === "current-password") return node.props;
+    return find(node.props.children);
+  };
+  const input = find(tree);
+  if (!input) throw new Error("Missing current workspace password field");
+  return input;
+}
+
 describe("settings release retry async operation", () => {
-  beforeEach(() => { vi.clearAllMocks(); state.updates.length = 0; });
+  beforeEach(() => { vi.clearAllMocks(); state.updates.length = 0; state.fields.length = 0; state.cursor = 0; });
+
+  it("uses Enter only for a valid explicit login, never for a repeat, input composition or sign-out", async () => {
+    const viewer = workspace({ accessControlled: true });
+    const editor = workspace({ accessControlled: true, editor: true, editorBusy: true });
+    const enter = { key: "Enter", repeat: false, nativeEvent: { isComposing: false }, preventDefault: vi.fn() };
+    vi.mocked(getWorkspaceInfo).mockResolvedValueOnce(viewer).mockResolvedValueOnce(editor);
+    vi.mocked(switchWorkspaceMode).mockResolvedValue(undefined);
+    passwordField(viewer).onChange({ target: { value: "bad" } });
+    passwordField(viewer).onKeyDown(enter);
+    passwordField(viewer).onChange({ target: { value: "test-password" } });
+    passwordField(viewer).onKeyDown({ ...enter, repeat: true });
+    passwordField(viewer).onKeyDown({ ...enter, nativeEvent: { isComposing: true } });
+    expect(getWorkspaceInfo).not.toHaveBeenCalled();
+    passwordField(viewer).onKeyDown(enter);
+    await vi.waitFor(() => expect(state.updates[state.updates.length - 1]).toBe(false));
+    expect(switchWorkspaceMode).toHaveBeenCalledExactlyOnceWith(true, "test-password");
+    expect(passwordField(editor).value).toBe("");
+    passwordField(editor).onChange({ target: { value: "test-password" } });
+    passwordField(editor).onKeyDown(enter);
+    expect(getWorkspaceInfo).toHaveBeenCalledTimes(2);
+  });
 
   it("refuses a switch when the freshly read folder is different", async () => {
     vi.mocked(getWorkspaceInfo).mockResolvedValue(workspace({ root: "/different" }));

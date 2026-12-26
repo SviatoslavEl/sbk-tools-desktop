@@ -7,6 +7,7 @@ import {
   type NetworkAccessStatus,
 } from "./networkDiagnostics";
 import { chooseDirectory, chooseOpenPath, chooseSavePath } from "./files";
+import { saveRecord, switchWorkspaceMode, workspaceAccessInvalidatedEvent } from "./storage";
 import { open, save } from "@tauri-apps/plugin-dialog";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -21,6 +22,19 @@ beforeEach(() => {
 afterEach(() => { applyNetworkAccessStatus(status("connected")); vi.unstubAllGlobals(); });
 
 describe("network diagnostics native contract and UI gate", () => {
+  it("refreshes once per confirmed mode change and immediately invalidates access on a refused write", async () => {
+    const refresh = vi.fn();
+    const invalidate = vi.fn();
+    window.addEventListener("sbk-workspace-refresh", refresh);
+    window.addEventListener(workspaceAccessInvalidatedEvent, invalidate);
+    vi.mocked(nativeInvoke).mockResolvedValueOnce(undefined);
+    await switchWorkspaceMode(false, "synthetic");
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(invalidate).not.toHaveBeenCalled();
+    vi.mocked(nativeInvoke).mockRejectedValueOnce(new Error("Владелец отозвал текущий режим редактора"));
+    await expect(saveRecord("staff", "Test", {})).rejects.toThrow("отозвал");
+    expect(invalidate).toHaveBeenCalledOnce();
+  });
   it.each([
     { ctrlKey: true, metaKey: false, key: "D", code: "KeyD" },
     { ctrlKey: false, metaKey: true, key: "D", code: "KeyD" },

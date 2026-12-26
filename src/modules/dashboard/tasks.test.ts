@@ -4,6 +4,8 @@ import { emptyStaff, emptyStaffDocument } from "../staff/types";
 import { emptyChecklist, emptyProcurement, emptyRequirement, procurementStatuses } from "../procurement/types";
 import type { StoredRecord } from "../../lib/storage";
 import { buildTaskQueue } from "./tasks";
+import { calculatePayments } from "../payments/engine";
+import { controlExample } from "../payments/fixture";
 
 const record = <T,>(id: string, payload: T, archived = false): StoredRecord<T> => ({ id, title: id, payload, archived, createdAt: "2026-09-17T00:00:00Z", updatedAt: "2026-09-17T00:00:00Z" });
 const now = new Date(2026, 8, 17, 23);
@@ -31,6 +33,29 @@ describe("actionable dashboard queue", () => {
       { ...emptyRequirement(), id: "done", internalDeadline: "2026-09-16", status: "Подтверждено" as const },
     ] };
     expect(buildTaskQueue([record("p", payload)], [], [], now).map((task) => [task.action, task.responsible])).toEqual([["Допуск", "Общий"], ["Подписать", "Петров"]]);
+  });
+  it("возвращает только напоминание о сверке старой карточки с плановой датой", () => {
+    const { records, query } = controlExample();
+    const [active] = records;
+    const managed = structuredClone(active);
+    managed.id = "managed";
+    managed.payload.payments!.reconciled = false;
+    managed.payload.paymentPlannedDate = query.date;
+    const p = active.payload;
+    delete p.payments;
+    p.currency = "";
+    p.paymentStatus = "Частично оплачено";
+    p.paidAmount = 2500;
+    p.paymentPlannedDate = query.date;
+    records.push(managed, record("paid", { ...p, paymentStatus: "Полностью оплачено" }),
+      record("na", { ...p, paymentStatus: "Не применяется" }), record("gone", p, true),
+      record("without-date", { ...p, paymentPlannedDate: "" }));
+    const s = calculatePayments(records, [], query);
+    const queue = buildTaskQueue([], records, [], new Date("2026-12-24T22:00:00Z"), s.contracts, "Europe/Moscow");
+    expect(queue.filter((task) => task.tool === "payments")).toMatchObject([
+      { recordId: active.id, action: "Сверить оплату по карточке", period: "today", days: 0 },
+    ]);
+    expect(s.contracts[0].overdue).toBe(0);
   });
   it("links payments and expiring staff documents, skipping settled/closed/ended records", () => {
     const contract = { ...emptyContract(), number: "Д-1", responsible: "Сидоров", paymentPlannedDate: "2026-09-16", endDate: "2026-09-16" };

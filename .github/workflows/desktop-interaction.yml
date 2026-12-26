@@ -1,0 +1,57 @@
+name: Desktop interaction tests
+on:
+  workflow_dispatch:
+  push:
+    branches: ["codex/installer-and-workspace-qa"]
+    paths:
+      - "src/**"
+      - "scripts/*_ui_smoke.mjs"
+      - ".github/workflows/desktop-interaction.yml"
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test -- --maxWorkers=3 --minWorkers=1
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [workspace, payment]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Run isolated UI scenarios on synthetic records
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/qa" --ignore-scripts --no-save playwright@1.56.1
+          export NODE_PATH="$RUNNER_TEMP/qa/node_modules"
+          export CHROME_BIN="$(command -v google-chrome)"
+          export SBK_PAYMENT_REPORTS="$RUNNER_TEMP/payments" SBK_UI_REPORTS="$RUNNER_TEMP/ui"
+          export SBK_PAYMENT_FIXTURE="$RUNNER_TEMP/fixture.json"
+          node_modules/.bin/vite-node scripts/payment_demo.ts
+          node_modules/.bin/vite --host 127.0.0.1 --port 1428 --strictPort &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:1428/ -o /dev/null
+          node "scripts/${SUITE}_ui_smoke.mjs"

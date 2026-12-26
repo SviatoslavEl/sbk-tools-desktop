@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def process_is_alive(pid: int) -> bool:
-    """Check a PID without sending a signal on Windows."""
+    """Keep the owner's files unless its process is known to have exited."""
     if pid <= 0:
         return False
     if pid == os.getpid():
@@ -27,21 +27,25 @@ def process_is_alive(pid: int) -> bool:
             kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
             kernel32.CloseHandle.restype = wintypes.BOOL
             synchronize = 0x00100000
-            wait_timeout = 0x00000102
+            error_invalid_parameter = 87  # OpenProcess: no matching PID
+            wait_object_0 = 0  # A signalled process has exited.
             handle = kernel32.OpenProcess(synchronize, False, pid)
             if not handle:
-                return False
+                return ctypes.get_last_error() != error_invalid_parameter
             try:
-                return kernel32.WaitForSingleObject(handle, 0) == wait_timeout
+                return kernel32.WaitForSingleObject(handle, 0) != wait_object_0
             finally:
                 kernel32.CloseHandle(handle)
-        except (AttributeError, OSError, ValueError):
-            return False
+        except (AttributeError, OSError, ValueError, OverflowError):
+            return True
     try:
         os.kill(pid, 0)
         return True
-    except (OSError, ValueError):
+    except ProcessLookupError:
         return False
+    except (OSError, ValueError, OverflowError):
+        # A sandbox can deny the probe even while the other worker is writing.
+        return True
 
 
 class SecureWorkspace:

@@ -23,12 +23,16 @@ export function paymentPulse(receipts: Snapshot, currency: string) {
   };
   const flow = Array<number>(daysBetween(snapshot.from, snapshot.date) + 1).fill(0);
   const due = Array<number>(5).fill(0);
+  let hasMonthlyEntries = false;
   let oldest = 0;
   let next = "";
   const end = addDays(snapshot.date, 29);
   for (const c of snapshot.contracts) {
     for (const f of c.flows)
-      if (f.date >= snapshot.from && f.date <= snapshot.date) flow[daysBetween(snapshot.from, f.date)] += f.amount;
+      if (f.date >= snapshot.from && f.date <= snapshot.date) {
+        hasMonthlyEntries = true;
+        flow[daysBetween(snapshot.from, f.date)] += f.amount;
+      }
     if (c.paidPct === null) continue;
     for (const line of c.lines) {
       if (line.overdue > 0) oldest = Math.max(oldest, line.daysLate);
@@ -39,7 +43,7 @@ export function paymentPulse(receipts: Snapshot, currency: string) {
   }
   const accumulated = [0];
   for (const amount of flow) accumulated.push(accumulated[accumulated.length - 1] + amount);
-  return { snapshot, accumulated, due, oldest, next, ages: aging(snapshot) };
+  return { snapshot, accumulated, due, oldest, next, ages: aging(snapshot), hasMonthlyEntries };
 }
 
 function Inflow({ values, from, to, currency }: { values: number[]; from: string; to: string; currency: string }) {
@@ -216,6 +220,8 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
   const currency = total?.currency ?? "";
   const pulse = useMemo(() => paymentPulse(receipts, currency), [receipts, currency]);
   const { accumulated, due, oldest, next, ages, snapshot } = pulse;
+  const available = (key: Measure) =>
+    !!currency && (!!total?.checked || (key === "turnover" && pulse.hasMonthlyEntries));
   const stamp = dateText(receipts.date);
   const visible = [...new Set(visibleMeasures)].filter((key): key is Measure => allMeasures.some((id) => id === key));
   if (!visible.length) return null;
@@ -260,18 +266,25 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
           </button>
         )}
       </div>
-      {total ? (
+      {total && !currency ? (
+        <p className="home-no-contracts">
+          <span className="home-measure-icon">
+            <DashboardIcon name="warning" />
+          </span>
+          Валюта не указана. Для расчёта итогов откройте сводку и проверьте условия договоров.
+        </p>
+      ) : total ? (
         <div className="home-pulse" data-count={visible.length}>
           {visible.map((key) => {
-            const available = key === "turnover" || total.checked > 0;
-            const amount = available ? formatChartMoney(total[key], currency) : "На сверку";
+            const ready = available(key);
+            const amount = ready ? formatChartMoney(total[key], currency) : "На сверку";
             return (
               <button
                 type="button"
                 className={"home-measure " + key}
                 key={key}
                 onClick={() => pick(key)}
-                disabled={!available}
+                disabled={!ready}
                 aria-label={measures[key] + " · " + amount}
               >
                 <span className="home-key">
@@ -279,10 +292,10 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
                     <DashboardIcon name={key} />
                   </span>
                   {measures[key]}
-                  {available && <ToolIcon name="arrow-right" width={15} height={15} />}
+                  {ready && <ToolIcon name="arrow-right" width={15} height={15} />}
                 </span>
                 <strong className={amount.length > 18 ? "home-long" : undefined}>{amount}</strong>
-                {!available ? (
+                {!ready ? (
                   <span className="home-none">Подтвердите поступления по договорам</span>
                 ) : key === "turnover" ? (
                   <>
@@ -338,7 +351,7 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
               : "Суммы появятся после добавления договоров в реестр."}
         </p>
       )}
-      {total && kind && visible.includes(kind) && (
+      {total && kind && available(kind) && visible.includes(kind) && (
         <Drill kind={kind} snapshot={snapshot} go={go} close={() => pick(undefined)} />
       )}
     </section>
