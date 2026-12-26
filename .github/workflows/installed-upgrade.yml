@@ -130,6 +130,10 @@ jobs:
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calculator.ps1
+      - name: Verify isolated contract payments, balances, history and restart
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_payments.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify keyboard focus, clipboard and search in both installed roles
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell

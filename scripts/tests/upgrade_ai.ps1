@@ -52,15 +52,36 @@ function Assert-AiChild {
 }
 function Wait-AiNode([string]$Label, $Kind = $null, [switch]$Gone, $Enabled = $null) {
     $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Label)
+    # The installed 7b8c091e uses U+FF0B, newer builds render a decorative SVG.
+    # Restrict both exact alternatives to buttons to exclude the heading and dialog.
+    if ($Kind -eq $button -and $Label -in @('Новый чат','Новый проект')) {
+        $query = [Windows.Automation.OrCondition]::new($query,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, "＋ $Label"))
+    }
     if ($Kind) {
         $query = [Windows.Automation.AndCondition]::new($query,
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $Kind))
     }
+    # On a narrow client the drawer closes on each folder or chat selection.
+    # Reopen at most once per lookup, and only if both the requested item and
+    # the always-present history search field are missing.
+    $canOpen = !$Gone -and ($Label -in @($search,'Новый чат','Новый проект','Чаты','Архив чатов',
+        'Пока нет чатов',$project) -or $Label.StartsWith('Действия: QA '))
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         Assert-AiChild
         try {
             $item = $window.FindFirst($scope, $query)
+            if (!$item -and $canOpen) {
+                $toggle = [Windows.Automation.AndCondition]::new(
+                    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'История'),
+                    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $button))
+                $field = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $search)
+                if ($window.FindFirst($scope,$toggle) -and !$window.FindFirst($scope,$field)) {
+                    $canOpen = $false
+                    Invoke-AiNode 'История'
+                }
+            }
             if ($Gone -and !$item) { return }
             if (!$Gone -and $item -and ($null -eq $Enabled -or $item.Current.IsEnabled -eq $Enabled)) { return $item }
         } catch [Windows.Automation.ElementNotAvailableException] { }
@@ -70,7 +91,7 @@ function Wait-AiNode([string]$Label, $Kind = $null, [switch]$Gone, $Enabled = $n
 }
 function Invoke-AiNode([string]$Label, $Kind = $button) {
     $allowed = @('О программе','Техническая справка о сборке','Настройки','Войти в режим редактирования',
-        'Перейти в режим просмотра','ИИ-помощник','Новый чат','Чаты','Архив чатов',$project,$closeProject,
+        'Перейти в режим просмотра','ИИ-помощник','Новый чат','Чаты','История','Архив чатов',$project,$closeProject,
         'Переименовать','Архивировать чат','Вернуть из архива','Удалить чат…','Отмена','Удалить чат')
     if ($Label -notin $allowed -and !$Label.StartsWith('Действия: QA ')) { throw 'Unexpected AI action' }
     $item = Wait-AiNode $Label $Kind -Enabled $true
@@ -133,6 +154,8 @@ function Send-AiKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focu
 
 # Read every row action in UIA tree order, including off-screen items. Compare exact titles and multiplicity.
 function Assert-AiRows([string[]]$Expected) {
+    # A closed drawer must never pass an empty-list assertion.
+    $null = Wait-AiNode $search $edit
     $buttons = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
     $cache = [Windows.Automation.CacheRequest]::new()
     $cache.Add([Windows.Automation.AutomationElement]::NameProperty)
@@ -165,7 +188,8 @@ function Open-AiHistory([bool]$Editor) {
     Invoke-AiNode 'ИИ-помощник' $null
     $null = Wait-AiNode 'Модель не выбрана'
     $null = Wait-AiNode $noModel
-    $null = Wait-AiNode 'Новый чат' $button -Enabled $true
+    $chatButton = Wait-AiNode 'Новый чат' $button -Enabled $true
+    Write-Host "AI history command exposed as '$($chatButton.Current.Name)'"
     if ($Editor) {
         $null = Wait-AiNode 'Пока нет чатов'
         Assert-AiRows @()

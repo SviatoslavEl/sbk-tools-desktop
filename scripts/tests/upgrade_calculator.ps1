@@ -113,6 +113,13 @@ function Test-CalculatorField([string]$Label, [string]$Expected, [switch]$Write)
     throw "Calculator input mismatch for $Label. Expected $Expected, received $actual"
 }
 function Assert-CalculatorText([string[]]$Expected) {
+    # This pinned installer predates the Russian decimal separator in percent().
+    # Keep the precise amount and the locale contract for every newer build.
+    if ($env:CANDIDATE_COMMIT -ceq '7b8c091e35e9bb99a89747cb716db1156c6fcb54') {
+        $Expected = @($Expected | ForEach-Object {
+            if ($_ -cmatch '^Маржа -?[0-9]+,[0-9]%$') { $_.Replace(',', '.') } else { $_ }
+        })
+    }
     # Match the complete label and amount, even when WebView2 splits them across nodes.
     $filter = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
@@ -126,10 +133,14 @@ function Assert-CalculatorText([string[]]$Expected) {
         finally { $active.Dispose() }
         $text = (($nodes | ForEach-Object { $_.Cached.Name }) -join '') -replace '\s','' -replace '−','-'
         $missing = @($Expected | Where-Object { !$text.Contains(($_ -replace '\s','')) })
-        if (!$missing.Count) { return }
+        if (!$missing.Count) {
+            Write-Host "PASS calculator UIA: $($Expected -join ', ')"
+            return
+        }
         Start-Sleep -Milliseconds 110
     } while ($timer.ElapsedMilliseconds -lt 4500)
-    throw "Calculator UI readback failed. Missing $($missing -join ', ')"
+    $margins = [regex]::Matches($text, 'Маржа-?[0-9]+[.,][0-9]+%') | ForEach-Object { $_.Value }
+    throw "Calculator UI readback failed. Missing $($missing -join ', '). Displayed margins: $($margins -join ', ')"
 }
 function Test-CalculatorEditor {
     $null = Wait-CalculatorNode $save $button $true
