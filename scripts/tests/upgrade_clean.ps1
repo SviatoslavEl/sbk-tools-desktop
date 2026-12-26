@@ -112,7 +112,21 @@ function Test-Application([string]$Stage) {
     } else {
         Start-Process -FilePath $appExe -PassThru
     }
-    if ($app.Path -ne $appExe) { throw 'Unexpected application executable' }
+    # Start-Process can return before the image path becomes queryable.
+    # Refetch this exact PID and require the expected path before using its window.
+    $started = [Diagnostics.Stopwatch]::StartNew()
+    $pidToCheck = $app.Id
+    do {
+        if ($app.HasExited) { throw "Early exit at $Stage before image verification, status $($app.ExitCode)" }
+        $owner = Get-Process -Id $pidToCheck -ErrorAction Stop
+        if ($owner.Path) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($started.Elapsed.TotalSeconds -lt 10)
+    if ($owner.Path -ne $appExe -or $app.HasExited) {
+        throw "Unexpected executable at $Stage for PID $pidToCheck, reported '$($owner.Path)', expected '$appExe'"
+    }
+    Write-Host "PASS $Stage confirmed PID $pidToCheck path $($owner.Path) in $($started.ElapsedMilliseconds) ms"
+    $app = $owner
     try {
         $deadline = (Get-Date).AddSeconds(60)
         do {
