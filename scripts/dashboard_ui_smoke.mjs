@@ -586,8 +586,144 @@ async function run(editor) {
   assert.deepEqual(await snapshot(), before);
   await page.close();
 }
+// Use a clean page and a running timer for each screen. The fixed-time suite above
+// must remain independent. Yekaterinburg is two hours ahead of the tender's clock.
+async function deadlineTransition(editor, tool) {
+  const page = await browser.newPage({ viewport, timezoneId: "Asia/Yekaterinburg", locale: "ru-RU" });
+  const mode = editor ? "Режим редактора" : "Режим просмотра";
+  const home = tool === "dashboard";
+  const bidKey = "sbk-tools:records:procurement";
+  const Moscow = "Заявка МСК", local = "Старая зона", noTime = "Без времени";
+  const checklist = "Подготовить документ", nextDay = "Следующий день", sent = "Поданная заявка";
+  const pick = period => page.locator(".home-filters button." + period);
+  const status = page.getByLabel("Статус закупки", { exact: true });
+  const list = page.locator(".procurement-overview-table tbody tr");
+  const stats = page.locator(".bid-stats strong");
+  const pending = [];
+  try {
+    await collectInteractions(page);
+    page.setDefaultTimeout(7500);
+    page.on("pageerror", e => errors.push(String(e)));
+    if (!editor) await page.route(/\/src\/lib\/storage\.ts(?:\?.*)?$/, async route => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace("editor: true,", "editor: false,");
+      await route.fulfill({ response, body });
+    });
+    await page.clock.install({ time: new Date("2026-12-25T09:55:00Z") });
+    await page.clock.pauseAt(new Date("2026-12-25T09:58:30Z"));
+    await page.goto(origin);
+    await page.locator(".dashboard-module").waitFor();
+    const before = await page.evaluate(async ({ tool, bidKey, Moscow, local, noTime, checklist, nextDay, sent }) => {
+      const { emptyProcurement, emptyChecklist } = await import("/src/modules/procurement/types.ts");
+      const date = "2026-12-25", stamp = date + "T08:00:00Z";
+      const bid = (id, name, submissionTime, timeZone, extra = {}) => ({
+        id, title: name, archived: false, createdAt: stamp, updatedAt: stamp,
+        payload: { ...emptyProcurement(), name, submissionDeadline: date, submissionTime, timeZone, ...extra },
+      });
+      const data = JSON.stringify([
+        bid("msk", Moscow, "13:00", "МСК", { status: "Подготовка",
+          checklist: [{ ...emptyChecklist(), text: checklist, dueDate: date }] }),
+        bid("legacy", local, "15:01", "Unknown/Legacy"),
+        bid("untimed", noTime, "", "МСК"),
+        bid("tomorrow", nextDay, "00:00", "MSK", { submissionDeadline: "2026-12-26" }),
+        bid("sent", sent, "12:00", "МСК", { status: "Подана" }),
+      ]);
+      localStorage.setItem(bidKey, data);
+      localStorage.setItem("sbk-tools:last-tool", tool);
+      return data;
+    }, { tool, bidKey, Moscow, local, noTime, checklist, nextDay, sent });
+    await page.reload();
+    await page.clock.runFor(250);
+    await (home ? pick("all").locator("strong") : stats.first()).filter({ hasText: /^5$/ }).waitFor();
+    assert.equal(await page.locator(".page-symbol").getAttribute("data-tool"), tool);
+    assert.equal(await page.locator(".workspace-access-chip strong").innerText(), mode);
+    await page.evaluate(() => {
+      window.deadlineFocusCount = 0;
+      window.addEventListener("focus", () => window.deadlineFocusCount++);
+    });
+    const checkQueue = async (period, late) => {
+      await pick("overdue").locator("strong").filter({ hasText: String(late) }).waitFor();
+      assert.deepEqual(await page.locator(".home-filters strong").allTextContents(), ["5", String(late), String(4 - late), "1"]);
+      const selected = page.locator(".home-filters [aria-pressed=true]");
+      assert.equal(await selected.count(), 1);
+      assert.ok(await selected.evaluate((e, name) => e.classList.contains(name), period));
+      const expected = [
+        [Moscow, late >= 1 ? "overdue" : "today"], [local, late >= 2 ? "overdue" : "today"],
+        [noTime, "today"], [checklist, "today"], [nextDay, "week"],
+      ].filter(([, group]) => period === "all" || group === period);
+      const tasks = await page.locator(".home-tasks button.dashboard-task").evaluateAll((buttons, checklist) =>
+        buttons.map(button => {
+          const action = button.querySelector(".home-task-subject strong").textContent;
+          const name = button.querySelector(".home-task-subject small span").textContent;
+          return [action === checklist ? action : name, button.querySelector(".dashboard-task-date small").textContent];
+        }), checklist);
+      const labels = { today: "Сегодня", overdue: "Срок истёк", week: "Через 1 дн." };
+      assert.deepEqual(tasks.sort(), expected.map(([name, group]) => [name, labels[group]]).sort());
+    };
+    const checkRegistry = async (filtered, late) => {
+      await stats.nth(1).filter({ hasText: String(late) }).waitFor();
+      assert.deepEqual(await stats.allTextContents(), ["5", String(late), String(4 - late), "1", "0"]);
+      assert.equal(await status.inputValue(), filtered ? "Подготовка" : "");
+      assert.equal(await list.count(), filtered ? 1 : 5);
+      const row = name => list.filter({ has: page.getByText(name, { exact: true }) }).locator(".bid-col-deadline");
+      assert.equal(await row(Moscow).locator("small").innerText(), late ? "срок истёк" : "сегодня");
+      assert.equal(await row(Moscow).locator(late ? ".danger" : ".warning").count(), 1);
+      if (!filtered) {
+        assert.equal(await row(local).locator("small").innerText(), late >= 2 ? "срок истёк" : "сегодня");
+        assert.equal(await row(noTime).locator("small").innerText(), "сегодня");
+        assert.equal(await row(nextDay).locator("small").innerText(), "через 1 дн.");
+        assert.equal(await row(sent).locator("small").count(), 0);
+      }
+    };
+    const changeFilter = async (value, late) => {
+      const control = home ? pick(value) : status;
+      const key = await control.evaluate(e => window.qaTarget(e));
+      assert.equal(key[0], tool);
+      assert.equal(key[1], mode);
+      if (home) {
+        await control.press("Enter");
+        await checkQueue(value, late);
+      } else {
+        await control.selectOption(value);
+        await checkRegistry(!!value, late);
+      }
+      pending.push([...key, "Фильтр при переходе срока заявки", viewport.width, viewport.height]);
+    };
+    const advance = async (ms, time, late, period) => {
+      const focused = await page.evaluate(() => window.deadlineFocusCount);
+      await page.clock.fastForward(ms);
+      assert.equal(await page.evaluate(() => new Date().toISOString()), "2026-12-25T" + time + "Z");
+      if (home) await checkQueue(period, late);
+      else await checkRegistry(true, late);
+      assert.equal(await page.evaluate(() => window.deadlineFocusCount), focused);
+      assert.equal(await page.evaluate(k => localStorage.getItem(k), bidKey), before);
+      assert.deepEqual(errors, []);
+      console.log("PASS deadline timer", mode, tool, time, "overdue", late);
+    };
+    await changeFilter(home ? "today" : "Подготовка", 0);
+    await advance(29_750, "09:59:00.000", 0, "today");
+    await advance(59_999, "09:59:59.999", 0, "today");
+    await advance(1, "10:00:00.000", 1, "today");
+    if (home) await changeFilter("overdue", 1);
+    await advance(60_000, "10:01:00.000", 2, "overdue");
+    if (home) {
+      for (const period of ["today", "week", "all"]) await changeFilter(period, 2);
+    } else await changeFilter("", 2);
+    assert.equal(await page.evaluate(k => localStorage.getItem(k), bidKey), before);
+    assert.deepEqual(errors, []);
+    results.push(...pending);
+    console.log("PASS deadline filters, local fallback and unchanged records", mode, tool);
+  } finally {
+    await page.close();
+  }
+}
+
 try {
   for (const editor of [false, true]) await run(editor);
+  for (const editor of [false, true]) {
+    await deadlineTransition(editor, "dashboard");
+    await deadlineTransition(editor, "procurement");
+  }
   assert.deepEqual(errors, []);
   console.log("Dashboard assertions passed", results.length);
 } finally {

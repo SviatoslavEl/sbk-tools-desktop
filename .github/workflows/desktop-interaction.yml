@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   frontend:
-    if: github.event_name != 'push' || (!startsWith(github.event.head_commit.message, 'Сравнить экраны') && !startsWith(github.event.head_commit.message, 'Тесты справочника') && !startsWith(github.event.head_commit.message, 'Проверка геометрии'))
+    if: github.event_name != 'push' || (!startsWith(github.event.head_commit.message, 'Отладить диалоги Windows и таймер') && !startsWith(github.event.head_commit.message, 'Сравнить экраны') && !startsWith(github.event.head_commit.message, 'Тесты справочника') && !startsWith(github.event.head_commit.message, 'Проверка геометрии'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(startsWith(github.event.head_commit.message, 'Сравнить экраны') && '["visual_more","visual_extra"]' || startsWith(github.event.head_commit.message, 'Тесты справочника') && '["companies"]' || startsWith(github.event.head_commit.message, 'Проверка геометрии') && '["geometry"]' || '["geometry", "workspace", "payment", "staff", "contract", "archive", "intelligence", "visual", "visual_more", "visual_extra", "inventory", "acceptance", "navigation", "proposals", "controls", "scanner", "dashboard", "calculator", "companies", "procurement"]') }}
+        suite: ${{ fromJSON(startsWith(github.event.head_commit.message, 'Отладить диалоги Windows и таймер') && '["dashboard"]' || startsWith(github.event.head_commit.message, 'Сравнить экраны') && '["visual_more","visual_extra"]' || startsWith(github.event.head_commit.message, 'Тесты справочника') && '["companies"]' || startsWith(github.event.head_commit.message, 'Проверка геометрии') && '["geometry"]' || '["geometry", "workspace", "payment", "staff", "contract", "archive", "intelligence", "visual", "visual_more", "visual_extra", "inventory", "acceptance", "navigation", "proposals", "controls", "scanner", "dashboard", "calculator", "companies", "procurement"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
