@@ -205,6 +205,22 @@ describe("Календарь тендеров", () => {
 });
 
 describe("Команды календаря", () => {
+  it("предлагает назначить закупку только редактору на вкладке календаря", () => {
+    const hint = "Чтобы назначить закупку, дважды щёлкните по дню или выберите его и нажмите Enter.";
+    expect(text(page())).toContain(hint);
+    for (const tab of ["Распределение", "Загрузка специалистов"]) {
+      button(page(), tab).onClick!();
+      expect(text(page())).not.toContain(hint);
+    }
+    button(page(), "Календарь").onClick!();
+    env.editor = false;
+    expect(text(page())).not.toContain(hint);
+    expect(day("2026-03-31")["aria-label"]).toBe("День 2026-03-31");
+    env.editor = true;
+    expect(text(page())).toContain(hint);
+    expect(day("2026-03-31")["aria-label"]).toContain("назначить закупку");
+  });
+
   it.each([true, false])("переходит через конец года и обратно, открывает все вкладки, редактор %s", isEditor => {
     env.editor = isEditor;
     vi.setSystemTime(new Date(2026, 11, 31, 12));

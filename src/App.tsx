@@ -825,7 +825,6 @@ function App() {
                 <Dashboard onOpenBackups={() => selectSettingsSection("backups")} onNavigate={selectTool} layout={homeLayout} calendar={
                   <section className="dashboard-calendar" aria-label="Календарь тендеров">
                     <h2>Календарь тендеров</h2>
-                    <p className="help-text">Дважды щёлкните по дню, чтобы назначить закупку. С клавиатуры — Enter на выбранном дне.</p>
                     <TenderCalendar />
                   </section>
                 } />

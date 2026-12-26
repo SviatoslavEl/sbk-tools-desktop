@@ -135,7 +135,10 @@ export function TenderCalendar() {
   const errors = sources.filter(({ data }) => data.error);
   const create = () => { setSelectedDate(""); setEditing("new"); };
 
-  return (
+  return (<>
+    {!readOnly && view === "calendar" && (
+      <p className="help-text">Чтобы назначить закупку, дважды щёлкните по дню или выберите его и нажмите Enter.</p>
+    )}
     <div className="module-stack tender-calendar-module">
       <div className="stats-row calendar-stats">
         <div className="stat">
@@ -499,7 +502,7 @@ export function TenderCalendar() {
         />
       )}
     </div>
-  );
+  </>);
 }
 
 function EmptyCalendar({ onCreate }: { onCreate: () => void }) {
