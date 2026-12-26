@@ -254,7 +254,10 @@ def select_components(tree):
     message(tree, 0x110B, 9, desktop)  # TVM_SELECTITEM, TVGN_CARET
     if message(tree, 0x110A, 9) != desktop:
         raise RuntimeError("Could not select desktop shortcut")
-    for expected in ([2, 1] if phase == "cancel" else [2]):
+    # In the optional second clean run, actively toggle the option off before
+    # installing. The cancellation rehearsal exercises both states in every job.
+    leave_unchecked = phase == "cancel" or (phase == "clean" and os.environ.get("SBK_QA_NO_DESKTOP") == "1")
+    for expected in ([2, 1] if leave_unchecked else [2]):
         message(tree, 0x0102, 32, 1)  # WM_CHAR VK_SPACE, NSIS tree subclass
         until("desktop shortcut toggle", lambda: states() == (5, expected))
         print(f"PASS required component checked and locked, desktop selected={expected == 2}")

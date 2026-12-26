@@ -26,6 +26,10 @@ $menu = Join-Path ([Environment]::GetFolderPath('Programs')) $name
 $desktop = [Environment]::GetFolderPath('Desktop')
 $shortcut = Join-Path $desktop "$name.lnk"
 $legacy = Join-Path $desktop ($name + ' ' + [char]0x2014 + ' быстрый запуск.lnk')
+if ($env:SBK_QA_NO_DESKTOP -and $env:SBK_QA_NO_DESKTOP -notin @('0', '1')) {
+    throw 'Set SBK_QA_NO_DESKTOP to 1 for the unchecked clean install, 0 or unset for the default'
+}
+$noDesktop = $env:SBK_QA_NO_DESKTOP -eq '1'
 $env:SBK_TOOLS_WORKSPACE = Join-Path $root 'ProductData'
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'BrowserProfile'
@@ -41,6 +45,9 @@ function Assert-NoInstallation {
 
 function Assert-Proof {
     if ((Get-FileHash -LiteralPath $proof).Hash -ne $hash) { throw 'Synthetic workspace file changed' }
+    if ($noDesktop -and ((Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $legacy))) {
+        throw 'A desktop shortcut appeared despite the unchecked option'
+    }
     if ((Test-Path -LiteralPath "$install\.sbk-tools-fast-update-pending") -or
         (Get-ChildItem -LiteralPath $root -Force | Where-Object Name -Match '^\.sbk-tools-fast-(installing|previous)-')) {
         throw 'Installation left a recovery journal or staging directories'
@@ -82,7 +89,9 @@ function Assert-Installation {
     # Read the stored Unicode paths without resolving, executing or repairing the .lnk.
     Add-Type -Path (Join-Path $PSScriptRoot 'InstallerRegressionShortcuts.cs')
     $shell = New-Object -ComObject WScript.Shell
-    foreach ($link in @($shortcut, "$menu\$name.lnk", "$menu\Удалить $name.lnk")) {
+    $links = @("$menu\$name.lnk", "$menu\Удалить $name.lnk")
+    if (!$noDesktop) { $links = @($shortcut) + $links }
+    foreach ($link in $links) {
         $target = if ($link -eq "$menu\Удалить $name.lnk") { $uninstallExe } else { $appExe }
         if (!(Test-Path -LiteralPath $link -PathType Leaf)) { throw "Shortcut absent: $link" }
         $info = [InstallerRegressionShortcuts]::Read($link)
@@ -102,7 +111,9 @@ function Assert-Installation {
         python -I "$PSScriptRoot/../stage_$component.py" --root $install --verify
         if ($LASTEXITCODE -ne 0) { throw "Invalid installed component: $component" }
     }
-    Write-Host "PASS $version registration, desktop and Start menu shortcut targets, licences and packaged assistants"
+    $checked = if ($noDesktop) { 'no desktop shortcut and both Start menu shortcut targets' }
+               else { 'desktop and Start menu shortcut targets' }
+    Write-Host "PASS $version registration, $checked, licences and packaged assistants"
 }
 
 function Test-Application([string]$Stage) {

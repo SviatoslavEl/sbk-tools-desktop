@@ -201,6 +201,19 @@ def browse_copy(package, folder, env, logs):
     return len(str(selected))
 
 
+def shortcut_paths(no_desktop):
+    desktop = Path(os.environ["USERPROFILE"]) / "Desktop"
+    menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs" / PRODUCT
+    links = (menu / f"{PRODUCT}.lnk", menu / f"Удалить {PRODUCT}.lnk")
+    current = desktop / f"{PRODUCT}.lnk"
+    if no_desktop:
+        legacy = desktop / f"{PRODUCT} \u2014 быстрый запуск.lnk"
+        require(desktop.is_dir() and not os.path.lexists(current) and not os.path.lexists(legacy),
+                "Unexpected desktop shortcut after unchecked installation")
+        return links
+    return (current, *links)
+
+
 def main():
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_OS") == "Windows" and os.environ.get("GITHUB_JOB") == "clean"
@@ -227,9 +240,7 @@ def main():
     fingerprint = digest(package)
     require(sidecar.read_text(encoding="utf-8-sig").strip() == f"{fingerprint}  {package.name}",
             "Wrong package fingerprint")
-    desktop = Path(os.environ["USERPROFILE"]) / "Desktop"
-    menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs" / PRODUCT
-    links = (desktop / f"{PRODUCT}.lnk", menu / f"{PRODUCT}.lnk", menu / f"Удалить {PRODUCT}.lnk")
+    no_desktop = os.environ.get("SBK_QA_NO_DESKTOP") == "1"
     env = dict(os.environ, SBK_TOOLS_WORKSPACE=str(data), WEBVIEW2_USER_DATA_FOLDER=str(browser),
                WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--force-renderer-accessibility")
     work = base / "qa-clean-followup"
@@ -237,16 +248,16 @@ def main():
     work.mkdir()
     for folder in (cancel, launch, browse):
         folder.mkdir()
-    report = {"revision": revision, "version": version, "sha256": fingerprint}
+    report = {"revision": revision, "version": version, "sha256": fingerprint, "desktopRequested": not no_desktop}
     try:
         print(f"Verified package {package.name} SHA256={fingerprint}")
-        before = snapshot(install, data, *links)
+        before = snapshot(install, data, *shortcut_paths(no_desktop))
         external = verified_copy(uninstall, cancel, before[uninstall])
         # _?= prevents delegation. Send only IDCANCEL, never the confirmation button.
         with child_process(external, f" _?={install}", cancel, env) as wizard:
             wizard.click(wizard.dialog(1, 2), 2)
             wizard.exit(1)
-        require(snapshot(install, data, *links) == before, "Cancellation changed files, links or data")
+        require(snapshot(install, data, *shortcut_paths(no_desktop)) == before, "Cancellation changed files, links or data")
         check_registration(install, version)
         report["cancelUninstall"] = {"exitCode": 1, "unchangedEntries": len(before)}
         print(f"PASS uninstall cancelled, registration and {len(before)} paths and file hashes unchanged")
@@ -257,7 +268,7 @@ def main():
         setup = verified_copy(package, browse, fingerprint)
         current_data = snapshot(data)
         length = browse_copy(setup, browse, env, logs)
-        require(snapshot(data) == current_data and snapshot(install, *links)
+        require(snapshot(data) == current_data and snapshot(install, *shortcut_paths(no_desktop))
                 == {p: v for p, v in before.items() if not p.is_relative_to(data)}, "Browse altered a test tree")
         check_registration(install, version)
         report["browse"] = {"pathLength": length, "exitCode": 1}
