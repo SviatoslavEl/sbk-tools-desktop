@@ -151,4 +151,5 @@ if ($Phase -in @('original','update')) {
   Use-Control 'Кадры'
   $null = Find-Control 'Редактировать сотрудника Учебная карточка обновления'
   Write-Host "PASS $Phase viewer card, no active save, editor reacquired"
+  & (Join-Path $PSScriptRoot 'upgrade_layout.ps1') -Child $Child -Revision $Revision -Phase $Phase
 }
