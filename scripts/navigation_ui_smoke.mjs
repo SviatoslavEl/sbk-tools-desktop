@@ -81,13 +81,23 @@ try {
       await nav("Главная").click();
       await page.keyboard.press("Control+k");
       const search=page.locator(".global-search");
-      await search.locator("input").first().fill("Учебная заявка");
-      await search.locator("select").first().selectOption("procurement");
+      const term=search.locator("input").first();
+      const scope=search.locator("select").first();
+      const termKey=await term.evaluate(e=>window.qaTarget(e));
+      await term.fill("Учебная заявка 003");
+      await search.locator(".search-result strong").filter({hasText:"Учебная заявка 003"}).waitFor();
+      assert.deepEqual(await search.locator(".search-result strong").allTextContents(),["Учебная заявка 003"]);
+      results.push([...termKey,"search-query",1366,768]);
+      await term.fill("Учебная заявка");
+      const scopeKey=await scope.evaluate(e=>window.qaTarget(e));
+      await scope.selectOption("procurement");
+      assert.equal(await scope.inputValue(),"procurement");
       await search.locator(".search-result").nth(2).waitFor();
       // Ties by title, after the more recently updated entry. Verify the
       // visible row before the physical click as well as the received record.
       const order=[2,1,3].map(n=>"Учебная заявка 00"+n);
       assert.deepEqual(await search.locator(".search-result strong").allTextContents(),order);
+      results.push([...scopeKey,"search-scope",1366,768]);
       const title=order[i-1];
       await click(search.locator(".search-result").nth(i-1),async()=>{
         await page.locator(".procurement-drawer").waitFor();
@@ -103,7 +113,7 @@ try {
     await page.close();
   }
   assert.deepEqual(errors,[]);
-  assert.equal(results.length,(14*21+3)*2);
+  assert.equal(results.length,(14*21+9)*2);
 } finally {
   emitQa("QA_VERIFIED",results);
   await browser.close();

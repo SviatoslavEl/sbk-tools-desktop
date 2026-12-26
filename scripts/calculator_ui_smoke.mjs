@@ -181,6 +181,8 @@ async function run(editor) {
       assert.equal(number(await el(".result-panel .hero-number").innerText()), 1220);
     });
     await check(button("Пошаговый расчёт"), "вернуться к параметрам", async () => {
+      await el(".calculator-guide").waitFor();
+      console.log("Guided layout",await calc.evaluate(e=>Array.from(e.querySelectorAll(".calculator-main,.calculator-layout,.input-column,.calc-inputs input,.calculator-guide [aria-current]")).map(s=>[s.className,s.hidden,s.getBoundingClientRect().toJSON(),getComputedStyle(s).display,getComputedStyle(s).gridTemplateColumns])));
       await step(0);
       assert.equal(await button("Пошаговый расчёт").getAttribute("aria-pressed"), "true");
       await totals(1220, 200);
