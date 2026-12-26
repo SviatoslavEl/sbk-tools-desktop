@@ -1,4 +1,4 @@
-import { activateCell } from "../../components/selectableCell";
+import { selectableCell } from "../../components/selectableCell";
 import { contractLabel } from "./contractLabel";
 import { Fragment, useState } from "react";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
@@ -532,7 +532,7 @@ export function ContractPayments({
               type="button"
               className="link-button"
               aria-expanded={details}
-              onClick={activateCell(() => expand(details ? "" : row.id))}
+              {...selectableCell(() => expand(details ? "" : row.id))}
             >
               {details ? "▾" : "▸"} {row.name}
             </button>

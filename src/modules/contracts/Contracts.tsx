@@ -1,5 +1,5 @@
 import { useDrawerError } from "../../hooks/useDrawerError";
-import { activateCell } from "../../components/selectableCell";
+import { selectableCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import {todayIso} from "../payments/calendar";
 import {formatMoney,parseMoney} from "../payments/money";
@@ -1033,7 +1033,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                         <button
                           className="link-button"
                           type="button"
-                          onClick={activateCell(() => setEditing(record))}
+                          {...selectableCell(() => setEditing(record))}
                         >
                           <strong>{item.number}</strong>
                           <small>{date(item.date)}</small>

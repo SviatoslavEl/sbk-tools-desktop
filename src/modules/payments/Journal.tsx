@@ -1,4 +1,4 @@
-import { activateCell } from "../../components/selectableCell";
+import { selectableCell } from "../../components/selectableCell";
 import { useMemo, useState } from "react";
 import { useViewState } from "../../hooks/useViewState";
 import { dateText, title, percent } from "./selection";
@@ -119,7 +119,7 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                     />
                   </td>
                   <td className="pay-register-contract">
-                    <button className="pay-text pay-register-name" onClick={activateCell(() => open(c.id))}>
+                    <button className="pay-text pay-register-name" {...selectableCell(() => open(c.id))}>
                       <span>{title(c)}</span>
                       {p.customer && <span>{p.customer}</span>}
                     </button>

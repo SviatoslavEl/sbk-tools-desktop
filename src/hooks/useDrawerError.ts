@@ -8,8 +8,7 @@ export function useDrawerError() {
   useEffect(() => {
     if (!failure?.reveal || !panel.current) return;
     panel.current.focus({ preventScroll: true });
-    const body = panel.current.closest(".drawer-body");
-    if (body) body.scrollTop = 0;
+    panel.current.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
   }, [failure]);
   return [failure?.message ?? "", setError, panel] as const;
 }

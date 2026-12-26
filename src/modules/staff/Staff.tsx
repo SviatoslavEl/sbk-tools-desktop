@@ -1,4 +1,5 @@
-import { activateCell } from "../../components/selectableCell";
+import { useDrawerError } from "../../hooks/useDrawerError";
+import { selectableCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -1010,7 +1011,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                           <button
                             className="link-button"
                             type="button"
-                            onClick={activateCell(() => setEditing(record))}
+                            {...selectableCell(() => setEditing(record))}
                           >
                             <span className="person-initials" aria-hidden="true">{(item.fullName || "").trim().split(/\s+/).slice(0, 2).map(part => part.charAt(0)).join("").toUpperCase()}</span>
                             <span>
@@ -1976,7 +1977,7 @@ export function StaffEditor({
   const [savedSnapshot, setSavedSnapshot] = useState(() => initialValue && !record && !importMode ? "" : JSON.stringify(item));
   const [tab, setTab] = useState<StaffTab>(focus?.tab||"general");
   const [expanded,expand]=useState(false);
-  const [error, setError] = useState("");
+  const [error, setError, errorPanel] = useDrawerError();
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [saving, setSaving] = useState(false);
   const saveInFlight = useRef(false);
@@ -2002,7 +2003,7 @@ export function StaffEditor({
   const emailValidation = validateStaffEmail(item.email, record?.payload.email);
   const emailMessage = emailValidation.error || emailValidation.warning;
   useEffect(() => {
-    if (record) void recordHistory("staff", record.id).then(setHistory).catch((reason) => setError(`Не удалось загрузить историю: ${String(reason)}`));
+    if (record) void recordHistory("staff", record.id).then(setHistory).catch((reason) => setError(`Не удалось загрузить историю: ${String(reason)}`, false));
     void getWorkspaceInfo().then((workspace) => setWorkspacePath(workspace.root)).catch(() => undefined);
   }, [record]);
   useEffect(
@@ -2194,7 +2195,7 @@ export function StaffEditor({
         ))}
       </nav>
       <div className="drawer-body">
-        {error && <div className="notice error" role="alert">{error}</div>}
+        {error && <div className="notice error" role="alert" ref={errorPanel} tabIndex={-1}>{error}</div>}
         {!editorAccess.editor && <p className="notice warning" role="status">Редактирование недоступно. Введённые данные сохранены в открытой форме; не закрывайте её, если хотите продолжить после возврата доступа.</p>}
         <p className="registry-save-status" role="status">{attaching ? "Прикрепляем файл…" : saving ? "Сохраняем карточку… Не закрывайте программу." : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений"}{workspacePath && <><br />Рабочая папка: {workspacePath}</>}</p>
         <fieldset className="registry-editor-fields" disabled={saving || attaching || !editorAccess.editor}>

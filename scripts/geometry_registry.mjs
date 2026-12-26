@@ -109,6 +109,7 @@ export async function testRegistry({ page, result, shot, kind, drag, visible }) 
   result.errorFocused = await alert.evaluate(el => document.activeElement === el);
   result.scrollAfterSave = await body.evaluate(el => el.scrollTop);
   await shot("after-save");
+  assert.ok(result.errorVisibleImmediately && result.errorFocused, "Write error is hidden or unfocused");
   assert.equal(await input.inputValue(), entry.value);
   assert.equal(await read(), before);
   result.draftRetained = true;

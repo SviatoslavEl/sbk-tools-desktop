@@ -1,4 +1,4 @@
-import { activateCell } from "../../components/selectableCell";
+import { selectableCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -155,7 +155,7 @@ export function CounterpartiesRegistry({ onPayments, openRecordId, onRecordOpene
           </tr></thead>
           <tbody>{visible.map((company) => <tr key={company.id}>
             <td className="selection-cell"><input type="checkbox" aria-label={`Выбрать контрагента ${company.name}`} checked={selected.has(company.id)} onChange={(event) => setSelected((current) => { const next = new Set(current); if (event.target.checked) next.add(company.id); else next.delete(company.id); return next; })} /></td>
-            <td className="sticky-cell"><button className="link-button" type="button" onClick={activateCell(() => setEditing(company))}><RegistryIcon name="company"/><strong>{company.shortName || company.name}</strong>{company.shortName && <small>{company.name}</small>}</button><span className={`status ${company.scope === "internal" ? "success" : "neutral"}`}>{company.scope === "internal" ? "Внутренняя" : "Внешняя"}</span></td>
+            <td className="sticky-cell"><button className="link-button" type="button" {...selectableCell(() => setEditing(company))}><RegistryIcon name="company"/><strong>{company.shortName || company.name}</strong>{company.shortName && <small>{company.name}</small>}</button><span className={`status ${company.scope === "internal" ? "success" : "neutral"}`}>{company.scope === "internal" ? "Внутренняя" : "Внешняя"}</span></td>
             <td>{company.restrictedFields?.includes("inn") ? "ИНН скрыт" : company.inn ? <>ИНН {company.inn}{visibleRegistration(company).kpp ? <><br />КПП {company.kpp}</> : null}</> : "—"}</td>
             <td>{company.decisionMakers.length ? company.decisionMakers.map((person) => <div className="decision-maker-summary" key={person.id}><strong>{person.fullName || "Без имени"}{person.isPrimary ? " ★" : ""}</strong><small>{person.position || person.department || "Должность не указана"}</small></div>) : "—"}</td>
             <td>{company.scope === "internal" && company.authorizedSigners.length ? company.authorizedSigners.map((person) => <div className="decision-maker-summary" key={person.id}><strong>{person.fullName}</strong><small>{person.powerOfAttorneyNumber ? `Доверенность ${person.powerOfAttorneyNumber}` : "Номер не указан"}{person.document.fileName ? ` · ${person.document.fileName}` : ""}</small></div>) : "—"}</td>

@@ -1,4 +1,5 @@
-import { activateCell } from "../../components/selectableCell";
+import { useDrawerError } from "../../hooks/useDrawerError";
+import { selectableCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import { BidFold, RequirementFold } from "./BidFold";
 import { procurementCurrency, rubleNmc } from "./invitationPrice";
@@ -260,7 +261,7 @@ export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, o
                         <button
                           className="link-button"
                           type="button"
-                          onClick={activateCell(() => setEditing(record))}
+                          {...selectableCell(() => setEditing(record))}
                         >
                           <strong className="registry-identifier-text" title={item.name}>{item.name}</strong>
                           <small>{record.updatedAt.slice(0, 10)}</small>
@@ -427,7 +428,7 @@ export function ProcurementEditor({
   }
   const activeStage = workflowStage(tab);
   const expertSection = stage2Section(tab);
-  const [error, setError] = useState("");
+  const [error, setError, errorPanel] = useDrawerError();
   const [validationAttempted, setValidationAttempted] = useState(false);
   const [focusRequest, setFocusRequest] = useState(0);
   const focusField = useRef<RequiredProcurementField | null>(null);
@@ -750,7 +751,7 @@ export function ProcurementEditor({
           return !row || !!snapshotDifferences(l.snapshot,row.payload)?.length;
         })&&<div className="notice warning">Реестр изменился или недоступен. Выводы по снимкам требуют проверки. <button type="button" className="secondary small" onClick={()=>setTab("links")}>Сверить опыт и команду</button><button type="button" className="secondary small" onClick={()=>setTab("calculations")}>Сверить расчёты</button></div>}
         {exporting && <div className="notice" role="status">Подготовка документа…</div>}
-        {error && <div className="notice error" role="alert">{error}</div>}
+        {error && <div className="notice error" role="alert" ref={errorPanel} tabIndex={-1}>{error}</div>}
         {savedMessage && <div className="notice success" role="status">{savedMessage}</div>}
         {validationAttempted && blockingWarnings.length > 0 && (
           <div className="notice error procurement-validation-summary" role="alert" aria-label="Ошибки сохранения закупки" tabIndex={-1} ref={validationSummaryRef}>

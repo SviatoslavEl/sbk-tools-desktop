@@ -1,4 +1,5 @@
-import { activateCell } from "../../components/selectableCell";
+import { useDrawerError } from "../../hooks/useDrawerError";
+import { selectableCell } from "../../components/selectableCell";
 import { preservePaymentFields } from "./paymentGuard";
 import { contractImportKey, contractUpdateLookup, type ContractImportUpdate } from "./importUpdates";
 import { validateStaffEmail } from "../staff/emailValidation";
@@ -562,7 +563,7 @@ export function CompanyDirectoryDialog({
                             <button
                               className="link-button"
                               type="button"
-                              onClick={activateCell(() => setEditing(company))}
+                              {...selectableCell(() => setEditing(company))}
                             >
                               <strong>
                                 {company.shortName || company.name}
@@ -678,7 +679,7 @@ export function CompanyEditor({
   const [existingAffiliationIds] = useState(() => new Set(company.affiliations.map((relation) => relation.id)));
   const [revealInvalidBlocks, setRevealInvalidBlocks] = useState(0);
   const [savedSnapshot, setSavedSnapshot] = useState(() => unsavedSeed ? "" : JSON.stringify(item));
-  const [error, setError] = useState("");
+  const [error, setError, errorPanel] = useDrawerError();
   const [saving, setSaving] = useState(false);
   const saveInFlight = useRef(false);
   const [attachmentSessionId] = useState(() => crypto.randomUUID());
@@ -776,7 +777,7 @@ export function CompanyEditor({
         </button>
       </header>
       <fieldset className="drawer-body company-editor-fieldset" disabled={readOnly || saving || uploading}>
-        {error && <div className="notice error" role="alert">{error}</div>}
+        {error && <div className="notice error" role="alert" ref={errorPanel} tabIndex={-1}>{error}</div>}
         {readOnly && <p className="notice warning" role="status">Редактирование недоступно. Введённые данные остались в открытой форме.</p>}
         <p className="registry-save-status" role="status">{saving ? "Сохраняем компанию…" : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений"}</p>
         {receipts}
