@@ -1421,3 +1421,93 @@ describe('proposal signer attachments', () => {
     expect(runtime.deleteRecord).not.toHaveBeenCalled();
   });
 });
+
+describe('proposal save ownership and rapid commands', () => {
+  it.each(['changed', 'archived', 'reopened'] as const)('rejects a stale change without losing either copy (%s)', async mode => {
+    const { saveRecord } = await vi.importActual<typeof import('../../lib/storage')>('../../lib/storage');
+    vi.stubGlobal('window', new EventTarget());
+    const current = record('saved',proposal('Первая версия'));
+    const remote = { ...current, updatedAt: '2026-09-20', archived: mode === 'archived', payload: { ...current.payload, title:'Версия коллеги' } };
+    let database = JSON.stringify([remote]);
+    vi.stubGlobal('localStorage', { getItem: () => database, setItem: (_key: string, value: string) => { database = value; } });
+    runtime.store.save.mockImplementation((title: string, data: ProposalData,id?:string, stamp?:string) => saveRecord('commercial-proposals',title,data,id,stamp));
+    if (mode === 'reopened') {
+      runtime.readDraft.mockImplementation(async (_module, key) => key === 'proposal:saved'
+        ? { kind:'proposal-draft', schemaVersion:1, recordId:current.id, baseUpdatedAt:current.updatedAt, data: { ...current.payload, title:'Черновик' } } : null);
+    }
+    runtime.store.records = [mode === 'reopened' ? remote : current];
+    render({ openRecordId: current.id }); await flush();
+    await edit('proposal-title','Мои изменения');
+    runtime.store.records = [remote]; render(); await flush();
+    await vi.advanceTimersByTimeAsync(600); await flush();
+    await click('Сохранить КП');
+    expect(JSON.parse(database)).toEqual([remote]);
+    expect(text()).toContain('изменилась');
+    expect(input('proposal-title').props.value).toBe('Мои изменения');
+    expect(runtime.clearDraft).not.toHaveBeenCalled();
+    expect(runtime.saveDraft.mock.lastCall?.[1]).toMatchObject({baseUpdatedAt:current.updatedAt, data:{title:'Мои изменения'}});
+  });
+
+  it('uses the returned revision on each save and never duplicates an in-flight write', async () => {
+    const saved = record('saved', proposal());
+    runtime.store.records = [saved];
+    render({openRecordId:saved.id}); await flush();
+    await edit('proposal-title','Первая правка');
+    const pending = deferred<StoredRecord<ProposalData>>();
+    runtime.store.save.mockReturnValueOnce(pending.promise);
+    const submit = button('Сохранить КП').props.onClick!;
+    submit(); submit(); await flush();
+    expect(runtime.store.save).toHaveBeenCalledTimes(1);
+    expect(runtime.store.save.mock.calls[0][3]).toBe(saved.updatedAt);
+    pending.resolve({...saved,updatedAt:'2026-09-21',payload:{...saved.payload,title:'Первая правка'}});
+    await flush(); await edit('proposal-title','Вторая правка'); await click('Сохранить КП');
+    expect(runtime.store.save.mock.calls[1][3]).toBe('2026-09-21');
+  });
+
+  it.each(['Скачать DOCX','Скачать PDF','Предпросмотр PDF'])('starts one render on rapid repeated %s and permits retry', async label => {
+    const pending = deferred<ProposalRenderResult>();
+    runtime.invoke.mockImplementationOnce(() => pending.promise);
+    await seed(); await click('5. Проверка и экспорт');
+    const submit = button(label).props.onClick!;
+    submit(); submit(); await flush();
+    expect(renderCalls()).toHaveLength(1);
+    pending.reject(new Error('Тестовый сбой генератора')); await flush();
+    expect(text()).toContain('Тестовый сбой генератора');
+    expect(button(label).props.disabled).toBe(false);
+    await click(label); expect(renderCalls()).toHaveLength(2);
+  });
+});
+
+describe('proposal registry selection', () => {
+  for (const filtered of [false,true]) {
+    it.each([0,1,2])('opens and archives the exact row %i, filtered ' + String(filtered), async index => {
+      const rows = Array.from({length:9},(_,i) => {
+        const data = proposal('Позиция ' + i);
+        data.number = 'УЧ-' + i;
+        data.recipient.name = i % 3 === 1 ? 'Образец' : 'Получатель';
+        return record('item-' + i, data);
+      });
+      runtime.store.records = rows;
+      runtime.store.archive.mockImplementation(async (id:string) => {runtime.store.records=rows.filter(entry => entry.id!==id);});
+      render(); await flush();
+      const row = filtered ? 1 + index*3 : index*4;
+      const selection = rows[row];
+      if (filtered) {
+        const query = nodes().find(node => node.props['aria-label']==='Поиск КП')!;
+        query.props.onChange!({target:{value:'   ОБРАЗЕЦ   '}}); await flush();
+      }
+      const controls = (name:string) => nodes().filter(node => node.type==='button' && node.props['aria-label']?.startsWith(name));
+      const position = filtered ? index : row;
+      expect(controls('Открыть КП ')).toHaveLength(filtered ? 3 : 9);
+      controls('Открыть КП ')[position].props.onClick!(); await flush();
+      expect(input('proposal-title').props.value).toBe(selection.payload.title);
+      await click('К списку');
+      expect(controls('Архивировать КП ')).toHaveLength(filtered ? 3 : 9);
+      controls('Архивировать КП ')[position].props.onClick!(); await flush();
+      expect(archiveConfirmation()!.props.message).toContain(selection.payload.number);
+      await archiveConfirmation()!.props.onConfirm!(); await flush();
+      expect(runtime.store.archive).toHaveBeenCalledExactlyOnceWith(selection.id);
+      expect(runtime.store.records).toEqual(rows.filter(entry => entry.id!==selection.id));
+    });
+  }
+});

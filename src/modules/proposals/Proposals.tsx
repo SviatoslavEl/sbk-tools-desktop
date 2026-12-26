@@ -38,6 +38,7 @@ interface Session {
     writeId: string;
     data: ProposalData;
     savedJson: string;
+    baseUpdatedAt?: string;
     local: boolean;
     draftKey: string;
     persistedStatus: ProposalStatus;
@@ -64,7 +65,7 @@ const statuses: Record<ProposalStatus, string> = { draft: "Черновик", re
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
 const snapshot = proposalTaskFingerprint;
 const canChooseStarter = (data?: ProposalData) => !data?.commercialDocument && !data?.source && !data?.analysisProvenance;
-type ProposalDraft = ProposalData | { kind: "proposal-draft"; schemaVersion: 1; recordId: string; data: ProposalData; taskOrigin?: TaskDocumentOrigin; savedRecordId?: string };
+type ProposalDraft = ProposalData | { kind: "proposal-draft"; schemaVersion: 1; recordId: string; data: ProposalData; taskOrigin?: TaskDocumentOrigin; savedRecordId?: string; baseUpdatedAt?: string };
 const checkedDraft = (stored: ProposalDraft | null, expectedOrigin?: TaskDocumentOrigin) => {
     const value = stored?.kind === "proposal-draft" ? stored.data : stored;
     if (!value) return null;
@@ -79,7 +80,9 @@ const checkedDraft = (stored: ProposalDraft | null, expectedOrigin?: TaskDocumen
     if (expectedOrigin && legacyOwners.some((owner) => owner !== recordId)) throw new Error("Временные вложения черновика задачи принадлежат другой карточке. Запись остановлена.");
     const savedRecordId = stored?.kind === "proposal-draft" ? stored.savedRecordId : undefined;
     if (savedRecordId !== undefined && (!expectedOrigin || savedRecordId !== recordId)) throw new Error("Сохранённая карточка черновика задачи не совпадает с его владельцем.");
-    return { data: value, recordId, savedRecordId };
+    const baseUpdatedAt = stored?.kind === "proposal-draft" ? stored.baseUpdatedAt : undefined;
+    if (baseUpdatedAt !== undefined && (typeof baseUpdatedAt !== "string" || !baseUpdatedAt.trim())) throw new Error("Не удалось определить версию карточки КП, для которой создан черновик.");
+    return { data: value, recordId, savedRecordId, baseUpdatedAt };
 };
 async function restageAsset(asset: AttachmentInfo, recordId: string, expectedRoot?: string): Promise<AttachmentInfo> {
     if (!asset.relativePath.startsWith("attachment-staging/")) return asset;
@@ -231,7 +234,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
     const taskCallbacks = useRef({ onTaskSessionChange, onTaskLocalChange, onReturnToTask });
     taskCallbacks.current = { onTaskSessionChange, onTaskLocalChange, onReturnToTask };
     const notifyTask = (entry?: ProposalTaskEntry) => { if (entry && mounted.current) taskCallbacks.current.onTaskSessionChange?.({ session: entry.session, data: structuredClone(entry.data), writeId: entry.writeId, ...(entry.recordId ? { recordId: entry.recordId } : {}) }); };
-    const taskBinding = (current: Session): ProposalTaskEditorBinding => ({ data: current.data, writeId: current.writeId, recordId: current.id, draftKey: current.draftKey, savedJson: current.savedJson, local: current.local, persistedStatus: current.persistedStatus });
+    const taskBinding = (current: Session): ProposalTaskEditorBinding => ({ data: current.data, writeId: current.writeId, recordId: current.id, draftKey: current.draftKey, savedJson: current.savedJson, baseUpdatedAt: current.baseUpdatedAt, local: current.local, persistedStatus: current.persistedStatus });
     const syncTask = (current: Session, root: string) => {
         if (!current.taskOrigin) return undefined;
         const previous = taskBridge.current.get(current.taskOrigin);
@@ -386,6 +389,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
                 if (current.taskOrigin) await freshTaskWorkspace(current.taskOrigin, true);
                 if (!ownsSession()) throw new Error("Сеанс редактора изменился. Черновик остался в окне.");
                 return saveDraft("commercial-proposals", { kind: "proposal-draft", schemaVersion: 1, recordId: current.id || current.writeId, data: current.data,
+                    ...(current.id && current.baseUpdatedAt ? { baseUpdatedAt: current.baseUpdatedAt } : {}),
                     ...(current.taskOrigin ? { taskOrigin: current.taskOrigin, ...(current.id ? { savedRecordId: current.id } : {}) } : {}) }, current.draftKey);
             })();
         });
@@ -502,7 +506,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
                 let next: Session;
                 let restoredDraft = false;
                 if (entry.session.accepted) {
-                    next = { id: entry.recordId, writeId: entry.writeId, data: structuredClone(entry.data), savedJson: entry.savedJson, local: entry.local, draftKey: entry.draftKey, persistedStatus: entry.persistedStatus, taskOrigin: origin };
+                    next = { id: entry.recordId, writeId: entry.writeId, data: structuredClone(entry.data), savedJson: entry.savedJson, baseUpdatedAt: entry.baseUpdatedAt, local: entry.local, draftKey: entry.draftKey, persistedStatus: entry.persistedStatus, taskOrigin: origin };
                 } else {
                     const draftKey = entry.draftKey;
                     const draft = !entry.local ? checkedDraft(await readProposalDraft(draftKey), origin) : null;
@@ -514,7 +518,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
                         value.attachments = await Promise.all(value.attachments.map((file) => restageAsset(file, writeId, root)));
                         if (value.template.logo) value.template.logo = await restageAsset(value.template.logo, writeId, root);
                     }
-                    next = { id: draft?.savedRecordId, data: value, writeId, savedJson: savedRecord ? snapshot(savedRecord.payload) : "", local: entry.local, draftKey, persistedStatus: savedRecord?.payload.status || "draft", taskOrigin: origin };
+                    next = { id: draft?.savedRecordId, data: value, writeId, savedJson: savedRecord ? snapshot(savedRecord.payload) : "", baseUpdatedAt: draft?.baseUpdatedAt ?? savedRecord?.updatedAt, local: entry.local, draftKey, persistedStatus: savedRecord?.payload.status || "draft", taskOrigin: origin };
                 }
                 await freshTaskWorkspace(origin, !next.local);
                 // Admission must be the last awaited guard. A newer handoff
@@ -569,7 +573,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         const record = target.record;
         await ownerRoot(guard?.root);
         const draft = access.editor && record.payload.status === "draft" ? checkedDraft(await readProposalDraft(`proposal:${record.id}`)) : null;
-        install({ id: record.id, writeId: record.id, data: structuredClone(draft?.data || record.payload), savedJson: snapshot(record.payload), local: false, draftKey: `proposal:${record.id}`, persistedStatus: record.payload.status }, Boolean(draft));
+        install({ id: record.id, writeId: record.id, data: structuredClone(draft?.data || record.payload), savedJson: snapshot(record.payload), baseUpdatedAt: draft?.baseUpdatedAt ?? record.updatedAt, local: false, draftKey: `proposal:${record.id}`, persistedStatus: record.payload.status }, Boolean(draft));
         if (draft)
             setNotice("Открыта карточка с ранее сохранённым черновиком изменений.");
     };
@@ -757,13 +761,15 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         try {
         if (commercialEditPending(current)) throw new Error("Во время ожидания появились неприменённые правки. Карточка не записана; примените или отмените их.");
         if (!ownsSession()) throw new Error("Сеанс редактора изменился. Сохранение остановлено.");
-        const saved = await store.save(`${current.data.number} · ${current.data.title || "Черновик КП"}`, current.data, current.id || current.writeId);
+        // Bind to the version originally opened, never to a later list refresh.
+        if (current.id && !current.baseUpdatedAt) throw new Error("Не удалось проверить версию КП. Создайте копию или заново откройте карточку.");
+        const saved = await store.save(`${current.data.number} · ${current.data.title || "Черновик КП"}`, current.data, current.id || current.writeId, current.id ? current.baseUpdatedAt : undefined);
         // A failed draft cleanup must not report the successful record write as lost.
         // Saving promotes attachment-staging paths to permanent attachments.
         // Continue with the returned snapshot; the old form paths no longer exist.
         const savedData = saved.payload as ProposalData;
         assertProposalAnalysisProvenance(savedData);
-        const next = { ...current, id: saved.id, data: savedData, savedJson: snapshot(savedData), draftKey: current.taskOrigin ? current.draftKey : `proposal:${saved.id}`, persistedStatus: savedData.status };
+        const next = { ...current, id: saved.id, data: savedData, savedJson: snapshot(savedData), baseUpdatedAt: saved.updatedAt, draftKey: current.taskOrigin ? current.draftKey : `proposal:${saved.id}`, persistedStatus: savedData.status };
         if (current.taskOrigin && taskAttempt) {
             const root = await freshTaskWorkspace(current.taskOrigin, true);
             if (generation.current !== currentGeneration || !sameTaskEditor(current) || saved.id !== (current.id || current.writeId)) throw new Error("Сохранение завершилось после смены документа или вернуло другой ID. Текущая форма и статус задачи не заменены; проверьте реестр КП.");

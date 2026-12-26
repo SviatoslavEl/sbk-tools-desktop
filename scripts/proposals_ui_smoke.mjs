@@ -101,7 +101,12 @@ async function exercise(editor, viewport) {
         assert.equal(saved[4].id,before[4].id);
         assert.deepEqual(saved.filter((_,i)=>i!==4),before.filter((_,i)=>i!==4));
       },"dblclick");
-      await page.reload(); await enter(); await open(5,changed); await close(9);
+      // The application restores the last active tool, not the dashboard.
+      await page.reload();
+      await tool.waitFor();
+      assert.equal(await page.locator(".page-symbol").getAttribute("data-tool"),"proposals");
+      assert.equal(await page.locator(".workspace-access-chip strong").innerText(),"Режим редактора");
+      await count(9); await open(5,changed); await close(9);
     } else {
       assert.equal(await button(tool,"Сохранить КП").isEnabled(),false);
       await close(3);

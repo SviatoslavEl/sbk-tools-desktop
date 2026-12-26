@@ -158,3 +158,40 @@ describe('controlled proposal lines', () => {
     add.onClick!(); click(tree, 'Копировать: Позиция 1'); expect(onChange).not.toHaveBeenCalled();
   });
 });
+
+describe('line selection in standard and document forms', () => {
+  for (const documentForm of [false,true]) {
+    it.each([0,2,4])('targets only the requested line %i, document form ' + String(documentForm), index => {
+      const lines = Array.from({length:5}, (_,i) => ({...createProposalLine(), title:'Работа ' + i, unitPrice:String(i+1)}));
+      const original = structuredClone(lines), onChange = vi.fn();
+      const tree = ProposalLinesEditor({lines, onChange, documentForm});
+      const label = 'Позиция ' + (index + 1);
+      const output = () => onChange.mock.lastCall![0] as ProposalLine[];
+      change(tree,label + ': Наименование','Новая работа «А»');
+      expect(output()).toEqual(lines.map((item,i)=>i===index ? {...item,title:'Новая работа «А»'} : item));
+      for (const rate of ['none', ...VAT_RATES.map(String)]) {
+        change(tree,label + ': НДС',rate);
+        expect(output()).toEqual(lines.map((item,i)=>i===index ? {...item,tax:rate==='none' ? {kind:'none'} : {kind:'vat',rate:Number(rate)}} : item));
+      }
+      click(tree,'Копировать: ' + label);
+      expect(output()).toHaveLength(6);
+      expect(output()[index+1]).toEqual({...lines[index],id:expect.any(String)});
+      expect(new Set(output().map(line=>line.id)).size).toBe(6);
+      click(tree,'Удалить: ' + label);
+      expect(output()).toEqual(lines.filter((_,i)=>i!==index));
+      for (const offset of [-1,1]) {
+        const action = (offset === -1 ? 'Переместить вверх: ' : 'Переместить вниз: ') + label;
+        const expected = [...lines];
+        const target=index + offset;
+        if (target<0 || target>=lines.length) {
+          expect(field(tree,action).disabled).toBe(true);
+          onChange.mockClear(); click(tree,action); expect(onChange).not.toHaveBeenCalled();
+        } else {
+          [expected[index],expected[target]] = [expected[target],expected[index]];
+          click(tree,action); expect(output()).toEqual(expected);
+        }
+      }
+      expect(lines).toEqual(original);
+    });
+  }
+});

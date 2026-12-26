@@ -34,7 +34,12 @@ $text = $info.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Curr
 if (-not $text.Contains($Revision)) { throw "Wrong installed application revision: $text" }
 Write-Host "PASS $Phase installed UI revision $Revision"
 if ($Phase -ne 'initialize') {
-  Use-Control 'Кадры'
+  foreach ($screen in @('Главная','ИИ-помощник','Закупки','Калькулятор','Коммерческие предложения','Сканер документов','Контрагенты','Реестр договоров','Контроль оплат','Центр состояния','Архив','Настройки','О программе','Кадры')) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Use-Control $screen
+    $null = Find-Control "Открыть справку: $screen"
+    Write-Host "PASS $Phase route to $screen in $($clock.ElapsedMilliseconds) ms"
+  }
   $null = Find-Control 'Учебная карточка обновления'
   Write-Host "PASS $Phase staff record visible"
 }

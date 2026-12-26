@@ -13,6 +13,7 @@ export interface ProposalTaskEditorBinding {
     readonly recordId?: string;
     readonly draftKey: string;
     readonly savedJson: string;
+    readonly baseUpdatedAt?: string;
     readonly local: boolean;
     readonly persistedStatus: ProposalStatus;
 }

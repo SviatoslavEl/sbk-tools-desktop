@@ -16,6 +16,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pypdf==5.6.0 python-docx==1.2.0
       - name: Fetch checksum-pinned original installer
         shell: pwsh
         run: |
@@ -42,3 +51,15 @@ jobs:
         if: env.CANDIDATE_RUN != ''
         shell: pwsh
         run: ./scripts/tests/upgrade_probe.ps1
+
+      - name: Compare totals and client content in twelve DOCX and PDF pairs
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'qa-upgrade\App'
+          $worker = Get-ChildItem $app -Recurse -Filter sbk-scanner-worker.exe | Select-Object -First 1
+          $manifest = Get-ChildItem $app -Recurse -Filter resource-manifest.json | Select-Object -First 1
+          if (!$worker -or !$manifest) { throw 'Installed scanner runtime is missing' }
+          python scripts/check_proposal_price_chain.py --worker $worker.FullName --runtime $manifest.Directory.Parent.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'DOCX/PDF comparison failed' }

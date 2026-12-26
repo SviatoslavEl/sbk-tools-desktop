@@ -500,3 +500,110 @@ describe("calculator session data safety", () => {
     expect(runtime.clearDraft).not.toHaveBeenCalled();
   });
 });
+
+describe("isolated calculator storage", () => {
+  async function connect() {
+    // Exercise storage.ts (including optimistic concurrency) with a fresh
+    // preview store per case. No Tauri session or global user data.
+    const storage = await vi.importActual<typeof import("../../lib/storage")>("../../lib/storage");
+    const rows = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => rows.get(key) ?? null,
+      setItem: (key: string, value: string) => rows.set(key, value),
+      removeItem: (key: string) => rows.delete(key),
+    });
+    runtime.readDraft.mockImplementation(storage.readDraft);
+    runtime.saveDraft.mockImplementation(storage.saveDraft);
+    runtime.clearDraft.mockImplementation(storage.clearDraft);
+    runtime.store.save.mockImplementation((title, data, id, revision) => storage.saveRecord("calculator", title, data, id, revision));
+    runtime.store.archive.mockImplementation(id => storage.archiveRecord("calculator", id, true));
+    return storage;
+  }
+
+  async function reopen(id: string, onCreateProposal?: NonNullable<Props>["onCreateProposal"]) {
+    for (const slot of runtime.slots) slot.cleanup?.();
+    runtime.slots = [];
+    const storage = await vi.importActual<typeof import("../../lib/storage")>("../../lib/storage");
+    runtime.store.records = await storage.listRecords<CalculatorData>("calculator");
+    render({ openRecordId: id, onCreateProposal }); await flush();
+    expect(sessionDisabled()).toBe(false);
+  }
+
+  it.each(["changed", "archived"])("protects the newer record when another action has %s it", async action => {
+    const storage = await connect();
+    const first = await storage.saveRecord("calculator", "Исходная", payload("Исходная"));
+    await reopen(first.id);
+    nameInput().props.onChange?.({ target: { value: "Локальная версия" } }); await flush();
+    await vi.advanceTimersByTimeAsync(500); await flush();
+    if (action === "archived") await storage.archiveRecord("calculator", first.id);
+    else await storage.saveRecord("calculator", "Последняя версия", payload("Последняя версия"), first.id);
+    runtime.store.records = await storage.listRecords<CalculatorData>("calculator");
+    render(); await flush();
+    button("Сохранить в базу").props.onClick?.(); await flush();
+    const records = await storage.listRecords<CalculatorData>("calculator", true);
+    expect(records).toHaveLength(1);
+    expect(records[0].archived).toBe(action === "archived");
+    expect(records[0].title).toBe(action === "archived" ? "Исходная" : "Последняя версия");
+    expect(nameInput().props.value).toBe("Локальная версия");
+    expect(text()).toContain("изменилась");
+    expect(runtime.clearDraft).not.toHaveBeenCalled();
+    button("Сохранить как копию").props.onClick?.(); await flush();
+    const all = await storage.listRecords<CalculatorData>("calculator", true);
+    expect(all).toHaveLength(2);
+    expect(all.find(item => item.id !== first.id)?.payload.name).toBe("Локальная версия");
+    if (action === "changed") {
+      await reopen(first.id);
+      expect(text()).toContain("Устаревший черновик");
+      expect(nameInput().props.value).toBe("Локальная версия");
+      button("Открыть из базы").props.onClick?.(); await flush();
+      expect(nameInput().props.value).toBe("Последняя версия");
+    }
+  });
+
+  it("does not revive a discarded intermediate draft on reopening", async () => {
+    const storage = await connect();
+    const first = await storage.saveRecord("calculator", "Исходная", payload("Исходная"));
+    await reopen(first.id);
+    for (const name of ["Промежуточная", "Исходная"]) {
+      nameInput().props.onChange?.({ target: { value: name } }); await flush();
+      await vi.advanceTimersByTimeAsync(500); await flush();
+    }
+    await reopen(first.id);
+    expect(nameInput().props.value).toBe("Исходная");
+    expect(button("Сохранить в базу").props.disabled).toBe(true);
+    expect(runtime.store.save).not.toHaveBeenCalled();
+  });
+
+  it("carries the exact price from both calculator modes to КП after saving and reopening", async () => {
+    const storage = await connect();
+    const create = vi.fn();
+    const original = { ...payload("Первый расчёт"), cost: 800, targetValue: 20, expenses: [] };
+    await storage.saveDraft("calculator", original, "new");
+    render({ onCreateProposal: create }); await flush();
+    button("Сохранить в базу").props.onClick?.(); await flush();
+    const [saved] = await storage.listRecords<CalculatorData>("calculator");
+    expect(await storage.readDraft("calculator", "new")).toBeNull();
+    const longName = "Расчёт «А & Б» № 1 • " + "Объект / ".repeat(35);
+    await reopen(saved.id, create);
+    for (const name of [longName, "Исправлено"]) {
+      await vi.advanceTimersByTimeAsync(1);
+      nameInput().props.onChange?.({ target: { value: name } }); await flush();
+      button("Сохранить в базу").props.onClick?.(); await flush();
+      expect((await storage.listRecords<CalculatorData>("calculator"))[0].title).toBe(name.trim());
+    }
+    await reopen(saved.id, create);
+    expect(nameInput().props.value).toBe("Исправлено");
+    button("Создать КП").props.onClick?.(); await flush();
+    button("Экспертный режим").props.onClick?.(); await flush();
+    const expert = nodes().filter(node => node.type === "button" && text(node.props.children) === "Создать КП");
+    expect(expert).toHaveLength(1);
+    expert[0].props.onClick?.(); await flush();
+    expect(create).toHaveBeenCalledTimes(2);
+    for (const [proposal] of create.mock.calls) {
+      expect(proposal.lines[0].unitPrice).toBe("1220.00");
+      expect(proposal.source.wasUnsaved).toBe(false);
+      expect(proposal).not.toHaveProperty("cost");
+    }
+    expect(await storage.listRecords("calculator")).toHaveLength(1);
+  });
+});

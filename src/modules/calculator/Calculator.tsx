@@ -151,10 +151,13 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   const currentAccess = useRef(editorSession);
   currentAccess.current = editorSession;
   const [loadedAccess, setLoadedAccess] = useState(editorSession);
-  const detached = editorSession.editor && loadedAccess !== editorSession;
+  const [staleDraft, setStaleDraft] = useState(false);
+  const detached = staleDraft || (editorSession.editor && loadedAccess !== editorSession);
   const syncedData = useRef(data);
   const [draftReady, setDraftReady] = useState(Boolean(chatSession));
   const [recordId, setRecordId] = useState<string | undefined>();
+  // Use the revision originally opened, never one received by a later list refresh.
+  const [recordRevision, setRecordRevision] = useState<string | undefined>();
   const [savedStatus, setSavedStatus] = useState("Загружаем черновик…");
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -179,12 +182,18 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
         throw new Error("Сеанс редактора изменился. Расчёт остался в окне.");
       }
       if (syncedData.current === payload) return;
-      await saveDraft("calculator", payload, id);
+      if (id !== "new" && JSON.stringify(payload) === savedPayload) {
+        // Undoing all edits must also discard a previously autosaved version.
+        await clearDraft("calculator", id);
+      } else {
+        const draft = id === "new" ? payload : { ...payload, draftRecordUpdatedAt: recordRevision };
+        await saveDraft("calculator", draft, id);
+      }
       if (currentAccess.current === editorSession) syncedData.current = payload;
     });
     draftQueue.current = next;
     return next;
-  }, [editorSession, detached]);
+  }, [editorSession, detached, recordRevision, savedPayload]);
   const [invalidNumberFields, setInvalidNumberFields] = useState<Set<string>>(new Set());
   const [activeChart, setActiveChart] = useState<"structure" | "scenario" | "competitors">("structure");
   const result = useMemo(() => calculate(data), [data]);
@@ -234,8 +243,10 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   useEffect(() => {
     if (!draftReady || !workspaceAccess.editor || busy || chatSession || detached) return;
     let active = true;
-    if (recordId && !hasRecordChanges) { setSavedStatus("Все изменения сохранены в общей базе"); return; }
-    if (syncedData.current === data) return;
+    if (syncedData.current === data) {
+      if (recordId && !hasRecordChanges) setSavedStatus("Все изменения сохранены в общей базе");
+      return;
+    }
     if (!calculationValid) {
       setSavedStatus(draftInvalid);
       return;
@@ -244,7 +255,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
     const timer = setTimeout(() => {
       draftTimer.current = undefined;
       void queueDraft(data, recordId || "new")
-        .then(() => { if (active) setSavedStatus("Черновик сохранён · запись в базе не изменена"); })
+        .then(() => { if (active) setSavedStatus(hasRecordChanges ? "Черновик сохранён · запись в базе не изменена" : "Все изменения сохранены в общей базе"); })
         .catch(() => { if (active) setSavedStatus(draftFailed); });
     }, 450);
     draftTimer.current = timer;
@@ -280,22 +291,26 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
       throw new Error("Переход отменён.");
     }
   };
-  const loadCalculation = async (id: string, preserve = true, fromDashboard = false) => {
+  const loadCalculation = async (id: string, preserve = true, fromDashboard = false, skipStaleDraft = false) => {
     initialReadGeneration.current += 1;
     return runOperation(async () => {
       const records = detached ? await listRecords<CalculatorData>("calculator") : saved.records;
       const record = records.find((item) => item.id === id);
       if (!record) throw new Error("Расчёт не найден. Возможно, его перенесли в архив.");
       if (preserve) await preserveCurrent();
-      const draft = await readDraft<unknown>("calculator", record.id);
+      const draft = await readDraft<CalculatorData & { draftRecordUpdatedAt?: string }>("calculator", record.id);
       if (fromDashboard && latestRecordRequest.current !== id) return;
       const payload = restoredCalculatorData(record.payload);
-      const restored = draft ? restoredCalculatorData(draft) : payload;
+      const stale = Boolean(draft?.draftRecordUpdatedAt && draft.draftRecordUpdatedAt !== record.updatedAt);
+      const useDraft = draft && !(stale && skipStaleDraft);
+      const restored = useDraft ? restoredCalculatorData(draft) : payload;
+      setStaleDraft(Boolean(stale && useDraft));
+      setRecordRevision(record.updatedAt);
       syncedData.current = restored;
       setLoadedAccess(editorSession);
       setData(restored);
       setRecordId(record.id); setSavedPayload(JSON.stringify(payload));
-      setSavedStatus(draft ? "Восстановлен черновик · нажмите «Сохранить в базу», чтобы обновить запись" : "Открыта сохранённая запись");
+      setSavedStatus(useDraft ? "Восстановлен черновик · нажмите «Сохранить в базу», чтобы обновить запись" : "Открыта сохранённая запись");
     });
   };
   useEffect(() => {
@@ -312,7 +327,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   }, [openRecordId, saved.loading, saved.error, initialRetry, busy]);
 
   const reopenShared = () => {
-    if (recordId) return loadCalculation(recordId);
+    if (recordId) return loadCalculation(recordId, true, false, staleDraft);
     return runOperation(async () => {
       await preserveCurrent();
       const draft = await readDraft<unknown>("calculator", "new");
@@ -334,7 +349,11 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
       await draftQueue.current.catch(() => undefined);
       if (currentAccess.current !== editorSession) throw new Error("Сеанс редактора изменился. Откройте расчёт повторно.");
       const title = data.name.trim() || "Расчёт без названия";
-      const record = await saved.save(title, data, duplicate || detached ? undefined : recordId);
+      const record = recordId && !duplicate && !detached
+        ? await saved.save(title, data, recordId, recordRevision)
+        : await saved.save(title, data, undefined);
+      setRecordRevision(record.updatedAt);
+      setStaleDraft(false);
       syncedData.current = data;
       setLoadedAccess(editorSession);
       setRecordId(record.id); setSavedPayload(JSON.stringify(data));
@@ -349,6 +368,8 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
     syncedData.current = next;
     setData(next);
     setRecordId(undefined);
+    setRecordRevision(undefined);
+    setStaleDraft(false);
     setSavedPayload("");
     setSavedStatus("Новый черновик");
   };
@@ -372,6 +393,8 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
       await preserveCurrent(true);
       setData(nextData);
       setRecordId(undefined);
+      setRecordRevision(undefined);
+      setStaleDraft(false);
       setSavedPayload("");
       setFormError("");
       setSavedStatus("Импортирован новый черновик");
@@ -387,7 +410,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
       } catch (reason) { setFormError(String(reason)); }
     }}>Создать КП</button>;
   const saveWarning = detached || savedStatus === draftInvalid || savedStatus === draftFailed;
-  const recordNotice = <span className="autosave-status" role="status">{busy ? "Выполняем…" : detached ? "Сеанс редактора изменился. Ваша копия остаётся в окне без автосохранения." : workspaceAccess.editor ? savedStatus : "Локальная копия · без записи в базу"}</span>;
+  const recordNotice = <span className="autosave-status" role="status">{busy ? "Выполняем…" : staleDraft ? "Устаревший черновик. Откройте актуальный расчёт из базы." : detached ? "Сеанс редактора изменился. Ваша копия остаётся в окне без автосохранения." : workspaceAccess.editor ? savedStatus : "Локальная копия · без записи в базу"}</span>;
   const extraExpenses = result.additionalCosts + result.overheadCost;
 
   const liveWarning = !calculationValid
