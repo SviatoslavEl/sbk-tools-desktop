@@ -353,10 +353,18 @@ def regression():
         put_directory(wizard, edit, blocker / "App")
         blocker.write_bytes(b"synthetic path conflict")
         wizard.click(wizard.main, 1)
-        warning = wizard.dialog(1, exclude=wizard.main)
+        # A single-button MB_OK message box can expose IDCANCEL (2) so
+        # Escape closes it. Check the actual warning before using its only button.
+        warning = wizard.dialog(exclude=wizard.main)
+        controls = wizard.windows(warning)
+        buttons = [h for h in controls if wizard.kind(h) == "button" and wizard.ready(h)]
+        text = " ".join(wizard.text(h) for h in controls if wizard.kind(h) == "static")
+        require(len(buttons) == 1 and api.number(buttons[0]) in (1, 2)
+                and "нет прав записи или путь недоступен" in text and "Выберите папку" in text,
+                "Unexpected directory warning or ambiguous dismissal button")
         require("Directory is not writable:" in log.read_text(encoding="utf-8", errors="replace"),
                 "No directory validation diagnostic")
-        wizard.dismiss(warning, 1)
+        wizard.dismiss(warning, api.number(buttons[0]))
         put_directory(wizard, wizard.control(1019), target)
         wizard.click(wizard.main, 1)
         wizard.control(1032)
