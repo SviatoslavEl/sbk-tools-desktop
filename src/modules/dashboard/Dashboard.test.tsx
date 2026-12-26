@@ -123,6 +123,20 @@ describe("dashboard overview", () => {
     expect(html).not.toMatch(/Без событий|Нет событий/);
     expect(html).toContain("Есть несверенные договоры");
   });
+  it("оставляет одно предупреждение рядом со сверкой, а при скрытой сводке предупреждает об очереди", () => {
+    const { records } = controlExample();
+    records[0].payload.payments!.reconciled = false;
+    state.records["contract-experience"] = records;
+    const visible = renderToStaticMarkup(<Dashboard />);
+    expect(visible).toMatch(/Сверено 0 из 1.*Данные неполные.*На сверку/);
+    expect(visible).not.toContain("Есть несверенные договоры");
+    for (const payments of [[], ["obsolete"]]) {
+      const html = renderToStaticMarkup(<Dashboard layout={{ ...standardLayout,
+        items: { ...standardLayout.items, payments } }} />);
+      expect(html).toContain("Есть несверенные договоры");
+      expect(html).not.toContain("Контроль оплат");
+    }
+  });
   it("убирает прежний сертификат из очереди и напоминаний после продления, сохраняя исходные документы", () => {
     const old = { ...emptyStaffDocument(), name: "Исторический", expiresDate: "2020-12-10" };
     const current = { ...emptyStaffDocument(), name: "Действующий", renewalOf: old.id, expiresDate: "2099-12-10" };

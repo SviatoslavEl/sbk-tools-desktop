@@ -15,7 +15,7 @@ import type { ProcurementData } from "../procurement/types";
 import { documentExpiry } from "../staff/requirements";
 import { currentStaffDocuments, type StaffData } from "../staff/types";
 import { ToolIcon } from "../../components/ToolIcon";
-import { PaymentPulse } from "./PaymentPulse";
+import { PaymentPulse, paymentPulseMeasures } from "./PaymentPulse";
 import { TaskBoard } from "./TaskBoard";
 import { buildTaskQueue, type DashboardTool } from "./tasks";
 import { prepareAfterDashboardPaint } from "../scanner/previewWarmup";
@@ -232,6 +232,7 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
   const offline = networkAccessIsPaused();
   const partialPayments = (visible.includes("tasks") || alertVisible("overdue")) &&
     receipts?.totals.some((total) => total.checked < total.count);
+  const showPayments = visible.includes("payments") && paymentPulseMeasures(layout.items.payments).length > 0;
   const clearCards = cards.filter((card) => !card.count && !(partialPayments && card.id === "overdue"));
   const errors = [
     offline && stores.some((store) => store.stale) && "Нет связи с рабочей папкой.",
@@ -255,7 +256,7 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
     : shortcutLinks.filter(([tool]) => layout.items.shortcuts.includes(tool));
 
   const blocks: Record<BlockId, ReactNode> = {
-    payments: receipts && (
+    payments: showPayments && receipts && (
       <PaymentPulse
         visibleMeasures={layout.items.payments}
         receipts={receipts}
@@ -474,9 +475,9 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
           {[...new Set(errors)].join(" ")} Данные могут быть неполными. Отсутствие событий не подтверждено.
         </div>
       )}
-      {partialPayments && !loading && !errors.length && (
+      {partialPayments && !showPayments && !loading && !errors.length && (
         <p className="help-text" role="status">
-          Есть несверенные договоры. Список просроченных платежей может быть неполным.
+          Есть несверенные договоры. Список задач и просрочек может быть неполным.
         </p>
       )}
       {rows}

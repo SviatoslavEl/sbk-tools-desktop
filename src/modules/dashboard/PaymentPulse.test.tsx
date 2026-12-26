@@ -139,4 +139,39 @@ describe("Главная · графики контроля оплат", () => {
     expect(html).toContain("Поступления равны возвратам");
     expect(html).not.toContain("Пока нет движения");
   });
+
+  it("поясняет нули при частичной сверке и не приписывает реестру отсутствие платежей", () => {
+    const { records, query } = paymentBenchmarkFixture(2);
+    records[1].payload.payments!.reconciled = false;
+    for (const line of records[0].payload.payments!.versions[0].lines) {
+      line.due = line.original = addDays(query.date, 40);
+    }
+    const render = () => renderToStaticMarkup(
+      <PaymentPulse receipts={calculatePayments(records, [], query)} loading={false} error={false} />,
+    );
+    const html = render();
+    expect(html).toContain("Сверено 1 из 2");
+    expect(html).toContain("Данные неполные");
+    expect(html).toContain("нет подтверждённых операций");
+    expect(html).toContain("По сверенным договорам просрочек нет");
+    expect(html).toContain("По сверенным договорам нет открытых платежей");
+    expect(html).not.toMatch(/Пока нет движения|Нет открытых платежей со сроком/);
+    records[1].payload.payments!.reconciled = true;
+    expect(render()).not.toContain("Данные неполные");
+  });
+  it("предупреждает о несверенных договорах вне выбранной валюты, не меняя её показатели", () => {
+    const { records, query } = paymentBenchmarkFixture(2);
+    records[1].payload.currency = records[1].payload.payments!.versions[0].currency = "USD";
+    records[1].payload.payments!.reconciled = false;
+    const render = () => renderToStaticMarkup(
+      <PaymentPulse receipts={calculatePayments(records, [], query)} loading={false} error={false} />,
+    );
+    const html = render();
+    expect(html).toContain("Сверено 1 из 1");
+    expect(html).toContain("Есть несверенные договоры в других группах");
+    expect(html).not.toContain("Данные неполные");
+    delete records[1].payload.payments;
+    records[1].payload.currency = "";
+    expect(render()).toContain("Есть несверенные договоры в других группах");
+  });
 });

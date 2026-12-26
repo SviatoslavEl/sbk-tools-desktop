@@ -58,6 +58,13 @@
   background: #fff0d6;
   border: 1px solid #f7dfb4;
 }
+.home-partial {
+  color: #854608;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .home-checked.complete {
   color: #116e5d;
   background: #e4f7f0;
