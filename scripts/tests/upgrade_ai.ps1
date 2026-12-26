@@ -109,14 +109,41 @@ function Get-AiValue([string]$Label) {
 }
 function Assert-AiValue([string]$Label, [string]$Value) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $documentLength = -1
     do {
-        if ((Get-AiValue $Label).Current.Value -ceq $Value) { return }
-        Start-Sleep -Milliseconds 50
+        $node = Wait-AiNode $Label $edit
+        $pattern = $node.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $actual = [string]$pattern.Current.Value
+        if ([string]::Equals($actual,$Value,[StringComparison]::Ordinal)) { return }
+        # The composer is a multi-line edit. Read the full document as well as
+        # ValuePattern, but never accept only a matching title, prefix or length.
+        if ($Label -eq $composer -and $Value.Length -gt 0) {
+            $textPattern = $null
+            if ($node.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$textPattern)) {
+                $document = $textPattern.DocumentRange.GetText(-1)
+                $documentLength = $document.Length
+                if ([string]::Equals($document,$Value,[StringComparison]::Ordinal)) {
+                    Write-Host "AI composer matched via TextPattern, chars=$documentLength, ValuePattern chars=$($actual.Length)"
+                    return
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 60
     } while ($timer.ElapsedMilliseconds -lt 3000)
-    throw "Incorrect text in $Label"
+    $prefixCount = 0
+    $limit = [Math]::Min($Value.Length,$actual.Length)
+    while ($prefixCount -lt $limit -and $Value[$prefixCount] -ceq $actual[$prefixCount]) { $prefixCount++ }
+    throw "Incorrect text in $Label. Expected chars=$($Value.Length), ValuePattern=$($actual.Length), TextPattern=$documentLength, common prefix=$prefixCount"
 }
 function Set-AiValue([string]$Label, [string]$Value) {
     if ($Label -notin @($composer,$projectName,$chatName,$search)) { throw 'Unexpected field' }
+    if ($Label -eq $composer) {
+        $node = Wait-AiNode $composer $edit -Enabled $true
+        if (!$node.Current.HasKeyboardFocus) { $node.SetFocus() }
+        $ready = [Diagnostics.Stopwatch]::StartNew()
+        while (!$node.Current.HasKeyboardFocus -and $ready.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 50 }
+        if (!$node.Current.HasKeyboardFocus) { throw 'No focus on the new draft' }
+    }
     $field = Get-AiValue $Label
     if ($field.Current.IsReadOnly) { throw "Read-only field: $Label" }
     Assert-AiChild
@@ -238,12 +265,17 @@ function Test-AiKeyboard([bool]$Editor) {
     Write-Host "PASS AI editor=$Editor profile and history Tab, Shift-Tab, Space, Enter, Esc, X and empty project validation"
 }
 
-function Add-AiDraft([string]$Text) {
-    Invoke-AiNode 'Новый чат'
+function Add-AiDraft([string]$Text, [switch]$FirstInNewProject) {
+    # The project already owns a blank composer. A redundant asynchronous
+    # New Chat invocation could replace it after the empty-value check.
+    if (!$FirstInNewProject) { Invoke-AiNode 'Новый чат' }
+    Wait-AiNode 'Действия с открытым чатом' $button -Gone
+    $null = Wait-AiNode 'Отправить' $button -Enabled $false
     Assert-AiValue $composer ''
     Set-AiValue $composer $Text
     $title = $Text.Substring(0,[Math]::Min(100,$Text.Length))
     $null = Wait-AiNode "Действия: $title" $button
+    $null = Wait-AiNode 'Действия с открытым чатом' $button -Enabled $true
 }
 function Open-AiActions([string]$Title) {
     Invoke-AiNode "Действия: $Title"
@@ -399,7 +431,11 @@ function Test-AiSession([bool]$Restart) {
         Test-AiKeyboard $editor
         if ($editor) {
             $batch = [Diagnostics.Stopwatch]::StartNew()
-            foreach ($text in $longDrafts) { Add-AiDraft $text }
+            for ($n = 0; $n -lt $longDrafts.Count; $n++) {
+                try { Add-AiDraft $longDrafts[$n] -FirstInNewProject:($n -eq 0) }
+                catch { throw "AI draft $($n + 1)/$($longDrafts.Count): $($_.Exception.Message)" }
+                if ($n -in @(0,15,30)) { Write-Host "AI history reached $($n + 1) drafts with full field and row readback" }
+            }
             Assert-AiRows $longTitles
             Write-Host "PASS AI created 31 unsent drafts of $($longDrafts[0].Length) characters each through UIA in $($batch.ElapsedMilliseconds) ms"
         }

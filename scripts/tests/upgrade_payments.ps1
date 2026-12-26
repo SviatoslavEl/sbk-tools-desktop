@@ -103,6 +103,11 @@ function Invoke-PaymentNode([string]$Label,$Kind = $null) {
     Assert-PaymentOwner $node
     $pattern = $null
     if ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) { $pattern.Invoke() }
+    elseif ($Label -in @('Этапы','Поступления') -and
+        $node.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)) {
+        # WebView2 exposes the aria-pressed detail tabs as toggle buttons.
+        if ($pattern.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { $pattern.Toggle() }
+    }
     elseif ($node.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)) { $pattern.Select() }
     elseif ($node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) { $pattern.Expand() }
     else { throw "No payment UIA action for $Label" }

@@ -42,11 +42,15 @@ function Assert-CalculatorChild {
         $app.MainWindowHandle -ne $handle -or $env:SBK_TOOLS_WORKSPACE -ne $workspace -or
         $env:WEBVIEW2_USER_DATA_FOLDER -ne $profilePath) { throw 'Unexpected calculator child or profile' }
 }
-function Wait-CalculatorNode([string]$Label, $Kind = $null, $Enabled = $null) {
+function Wait-CalculatorNode([string]$Label, $Kind = $null, $Enabled = $null, [switch]$Focusable) {
     $named = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Label)
     if ($Kind) {
         $typed = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $Kind)
         $named = [Windows.Automation.AndCondition]::new($named, $typed)
+    }
+    if ($Focusable) {
+        $named = [Windows.Automation.AndCondition]::new($named, [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty, $true))
     }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -61,11 +65,12 @@ function Wait-CalculatorNode([string]$Label, $Kind = $null, $Enabled = $null) {
             } else {
                 $item = $window.FindFirst($scope, $named)
             }
-            if ($item -and ($null -eq $Enabled -or $item.Current.IsEnabled -eq $Enabled)) { return $item }
+            if ($item -and (!$Focusable -or $item.Current.IsKeyboardFocusable) -and
+                ($null -eq $Enabled -or $item.Current.IsEnabled -eq $Enabled)) { return $item }
         } catch [Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 100
     } while ($timer.ElapsedMilliseconds -lt 6000)
-    throw "Calculator UI timeout for $Label (enabled=$Enabled)"
+    throw "Calculator UI timeout for $Label (enabled=$Enabled focusable=$Focusable)"
 }
 function Invoke-CalculatorNode([string]$Label) {
     if ($Label -notin @('О программе','Техническая справка о сборке','Калькулятор','Настройки',
@@ -78,12 +83,34 @@ function Invoke-CalculatorNode([string]$Label) {
     elseif ($node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$action)) { $action.Expand() }
     else { throw "No UIA action for $Label" }
 }
+function Get-CalculatorFocus([string]$Label, $Kind) {
+    # WebView2 can replace UIA nodes while the disabled fieldset reopens after a save.
+    # Reacquire the named control without ever replaying the key or the save.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $node = Wait-CalculatorNode $Label $Kind $true -Focusable
+        Assert-CalculatorChild
+        try {
+            if ($node.Current.HasKeyboardFocus) { return $node }
+            $scroll = $null
+            if ($node.Current.IsOffscreen -and $node.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+                $scroll.ScrollIntoView()
+            }
+            $node.SetFocus()
+            Start-Sleep -Milliseconds 80
+            if ($node.Current.HasKeyboardFocus) { return $node }
+        } catch [Windows.Automation.ElementNotAvailableException] {
+        } catch [System.InvalidOperationException] { }
+        Start-Sleep -Milliseconds 90
+    } while ($timer.ElapsedMilliseconds -lt 2400)
+    throw "Calculator could not focus $Label in test child"
+}
 function Send-CalculatorKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focus) {
     $keys = @{ Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Enter='{ENTER}'; Up='{UP}'; Down='{DOWN}'
         SelectAll='^a'; Delete='{DELETE}'; End='{END}' }
     if (!$keys.ContainsKey($Key)) { throw 'Unexpected calculator key' }
-    $node = Wait-CalculatorNode $Label $Kind $true
-    if ($Focus) { $node.SetFocus() }
+    if ($Focus) { $node = Get-CalculatorFocus $Label $Kind }
+    else { $node = Wait-CalculatorNode $Label $Kind $true }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (!$node.Current.HasKeyboardFocus -and $timer.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 60 }
     Assert-CalculatorChild
@@ -96,8 +123,7 @@ function Send-CalculatorKey([string]$Label, [string]$Key, $Kind = $button, [swit
 function Test-CalculatorField([string]$Label, [string]$Expected, [switch]$Write) {
     if ($Write) {
         if ($Label -notin @($nameField, $cost, $offer)) { throw 'Unexpected input' }
-        $node = Wait-CalculatorNode $Label $edit $true
-        $node.SetFocus()
+        $node = Get-CalculatorFocus $Label $edit
         $field = $node.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
         if ($field.Current.IsReadOnly) { throw "Read-only calculator field $Label" }
         Assert-CalculatorChild
@@ -169,7 +195,10 @@ function Test-CalculatorEditor {
     $null = Wait-CalculatorNode $save $button $false
     Test-CalculatorData created
     Write-Host 'PASS calculator editor grouping, arrow keys, Tab, reverse Tab, 20% margin, 152500.61 gross, profit 25000.10, first save'
-    Send-CalculatorKey 'Проверить прибыль' Space -Focus
+    # Reach the preceding task button using the actual tab order. Space is blocked
+    # unless the price-to-margin button itself has received focus from the cost field.
+    Send-CalculatorKey $cost BackTab $edit -Focus
+    Send-CalculatorKey 'Проверить прибыль' Space
     Test-CalculatorField $offer '183 000,61' -Write
     Assert-CalculatorText @('Цена с НДС 183 000,61 ₽', 'Прибыль 50 000,10 ₽', 'Маржа 33,3%')
     Send-CalculatorKey $save Enter -Focus

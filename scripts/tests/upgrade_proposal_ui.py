@@ -1,6 +1,7 @@
 """Private fixture and independent readback for upgrade_proposal_ui.ps1."""
 from contextlib import ExitStack, closing
 from datetime import date
+import hashlib
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from zipfile import ZipFile
 
@@ -110,10 +112,7 @@ def probe_document(data):
                             show=dict(address=True, requisites=True, contact=True, signer=True)), attachments=[])
 
 
-def probe_paths(base, root, data):
-    """Only on the disposable runner, after the installed child closed. Log lengths, never paths."""
-    from pypdf import PdfReader
-
+def installed_paths(base):
     runtime = base / "App/scanner-runtime"
     engine = runtime / "resources/engine/sbk-document-engine.exe"
     soffice = runtime / "resources/office/windows/program/soffice.exe"
@@ -121,9 +120,78 @@ def probe_paths(base, root, data):
         assert file.resolve(strict=True) == file and file.is_file()
     cache = Path(os.environ["LOCALAPPDATA"]) / "SBKTools/runtime-cache"
     assert cache.resolve(strict=True) == cache and cache.is_dir()
-    assert len(cache.drive) == len(root.drive) == 2
+    assert len(cache.drive) == 2
+    assert not os.getenv("SCANDOCUMENT_SOFFICE") and not os.getenv("SCANDOCUMENT_OFFICE_CACHE")
+    return runtime, engine, soffice, cache
+
+
+def verify_office_cache(base, data):
+    """Positive control for a pinned, fixed Windows candidate only, after UI shutdown."""
+    runtime, engine, _, cache = installed_paths(base)
+    private = cache / ("instance-" + str(uuid.uuid4()))
+    private.mkdir()
+    with ExitStack() as cleanup:
+        cleanup.callback(shutil.rmtree, private)
+        folder = private / "proposal-jobs" / str(uuid.uuid4())
+        (folder / "assets").mkdir(parents=True)
+        guard = private / "o-existing"
+        guard.mkdir()
+        (guard / "control").write_bytes(b"untouched")
+        before = set(private.iterdir())
+        prefix = "\\\\?\\"
+        config = folder / "config.json"
+        config.write_text(json.dumps(dict(document=probe_document(data), format="pdf", assets=[],
+                                          workdir=prefix + str(folder)), ensure_ascii=False), encoding="utf-8")
+        options = dict(os.environ, SCANDOCUMENT_RESOURCE_ROOT=str(runtime), SCANDOCUMENT_OFFICE_CACHE=str(private),
+                       PYTHONDONTWRITEBYTECODE="1")
+        observed = set()
+        initialized = False
+        start = time.monotonic()
+        with subprocess.Popen([str(engine), "proposal", "--config", prefix + str(config)], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=options,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as child:
+            try:
+                while True:
+                    try:
+                        stdout, _ = child.communicate(timeout=0.1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() - start > 60:
+                            raise TimeoutError("Proposal cache check exceeded 60 seconds") from None
+                        for path in set(private.iterdir()) - before:
+                            observed.add(path)
+                            initialized |= (path / "user").is_dir()
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate()
+        # Check the worker's own cleanup before the test removes its fixture.
+        assert len(observed) == 1 and initialized, "No unique active LibreOffice user profile in instance cache"
+        profile, = observed
+        old_profile = folder / "office/office-profile"
+        assert len(str(profile)) + 50 < len(str(old_profile)) and not old_profile.exists()
+        assert set(private.iterdir()) == before and not profile.exists(), "Leaked LibreOffice profile"
+        assert (guard / "control").read_bytes() == b"untouched", "Unrelated profile was modified"
+        assert child.returncode == 0 and stdout.strip(), "Installed engine failed with short office profile"
+        event = json.loads(stdout.splitlines()[-1])
+        pdf = folder / "proposal.pdf"
+        assert event["type"] == "complete" and event["outputPath"] == prefix + str(pdf)
+        assert event["outputBytes"] == pdf.stat().st_size and event["sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
+        for path in (folder / "proposal.docx", pdf):
+            verify_export(path, data)
+        print("PASS proposal cache " + json.dumps(dict(
+            revision=os.environ["CANDIDATE_COMMIT"], jobChars=len(str(folder)), oldProfileChars=len(str(old_profile)),
+            activeProfileChars=len(str(profile)), initialized=initialized, removed=True, siblingIntact=True,
+            verified=True, elapsedMs=round((time.monotonic() - start) * 1000))), flush=True)
+
+
+def probe_paths(base, root, data):
+    """Only on the disposable runner, after the installed child closed. Log lengths, never paths."""
+    from pypdf import PdfReader
+
+    runtime, engine, soffice, cache = installed_paths(base)
+    assert len(root.drive) == 2
     env = dict(os.environ, SCANDOCUMENT_RESOURCE_ROOT=str(runtime), PYTHONDONTWRITEBYTECODE="1")
-    assert not env.get("SCANDOCUMENT_SOFFICE")
     document = probe_document(data)
     failed = []
     with ExitStack() as cleanup:
@@ -247,9 +315,14 @@ def main(stage, output=None):
     assert stage in ("created", "dirty", "discarded", "saved", "viewer", "session-draft", "restart", "export", "final", "probe")
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
         data = verify(conn, stage, root)
-    if stage == "probe":
+    requested = os.getenv("SBK_QA_PROPOSAL_CACHE_COMMIT")
+    if stage == "probe" or (stage == "final" and requested):
         try:
-            probe_paths(base, root, data)
+            if stage == "probe":
+                probe_paths(base, root, data)
+            else:
+                assert requested == os.environ["CANDIDATE_COMMIT"], "Mismatched cache-test candidate"
+                verify_office_cache(base, data)
         except OSError as exc:
             raise RuntimeError(f"Proposal probe OS error {exc.errno}") from None
     if stage == "export":

@@ -45,7 +45,17 @@ function Test-CompanyFileLimits {
     Write-Host 'PASS company accepted exactly 104857600 bytes, staged SHA256 matched, discard removed staged file'
     Open-CompanyEditor $customer ''
     Select-CompanyFile 'Неверный.txt'
-    $null = Wait-CompanyNode 'Не удалось прикрепить «Неверный.txt» — Неподдерживаемый формат'
+    # Match the exact legacy label only on the pinned pre-fix binaries.
+    $unsupported = if ($env:CANDIDATE_COMMIT -in @(
+        '7b8c091e35e9bb99a89747cb716db1156c6fcb54',
+        '2562075b673213a8d8893377e5160f19f77d47b1',
+        '013a3fe84ec570837778c9b91f2e27db3b7a5ff3'
+    )) {
+        'Не удалось прикрепить «Неверный.txt» — Error: Неподдерживаемый формат'
+    } else {
+        'Неподдерживаемый формат файла «Неверный.txt». Выберите файл в формате PDF, DOC, DOCX, XLS, XLSX, ODT, ODS, RTF, PNG, JPG, JPEG, TIF, TIFF, WEBP или ZIP.'
+    }
+    $null = Wait-CompanyNode $unsupported
     $null = Wait-CompanyNode 'Документы компании (0)'
     Invoke-CompanyNode $close
     Wait-CompanyNode $close $button -Gone
