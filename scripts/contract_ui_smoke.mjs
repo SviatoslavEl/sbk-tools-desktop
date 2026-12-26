@@ -144,7 +144,7 @@ async function checkRegistry(page, editor, check) {
   }
   const field = (root, label) => root.getByLabel(label, { exact: true });
   const control = (name, value, expected, root = filters, input = false) => {
-    const locator = field(root, name);
+    const locator = input ? field(root, name) : root.getByRole("combobox", { name, exact: true });
     return check(locator, "отбор по полю «" + name + "», строк " + expected.length, async () => {
       const raw = await locator.inputValue();
       assert.equal(input ? raw.replace(/\s/g, "") : raw, value);
