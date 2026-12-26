@@ -1,7 +1,7 @@
 import { preservePaymentFields } from "./paymentGuard";
-import { contractUpdateLookup, type ContractImportUpdate } from "./importUpdates";
+import { contractImportKey, contractUpdateLookup, type ContractImportUpdate } from "./importUpdates";
 import { validateStaffEmail } from "../staff/emailValidation";
-import { visibleRegistration } from "./companies";
+import { visibleRegistration, companyChoiceLabel } from "./companies";
 import {eligibleLicense} from "./evidence";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -83,7 +83,7 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
   const editor = access.editor && !networkAccessIsPaused();
   const accessMessage = networkAccessIsPaused() ? networkPausedMessage : access.message;
 
-  const prepareMutation = useCallback(async () => {
+  const prepareMutation = useCallback(async (contracts: readonly ContractData[] = []) => {
     // A cached display is not a validation snapshot. Re-read before every
     // company cascade/import/save so unrelated fresh companies are preserved.
     const fresh = await readContractWorkspace<ContractData, CompanyDirectoryData>();
@@ -96,9 +96,31 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
     const migration = buildCompanyDirectoryMigration(fresh.directory || emptyCompanyDirectory(), fresh.records, ids);
     const errors = validateCompanyDirectory(migration.directory.companies);
     if (errors.length) throw new Error(`Справочник требует исправления: ${errors.join(" ")}`);
+    if (contracts.length) {
+      // Do not let name-based migration recreate a vanished selection or pick its namesake.
+      const displayed = new Map(directory.companies.map(c => [c.id, c]));
+      const persisted = new Set(snapshot.data?.directory?.companies.map(c => c.id));
+      const available = new Set(fresh.directory?.companies.map(c => c.id));
+      const actual = new Map(migration.directory.companies.map(c => [c.id, c]));
+      for (const contract of contracts) {
+        for (const [label, id] of [
+          ["Заказчик", contract.customerCompanyId],
+          ["Юрлицо-исполнитель", contract.performingLegalEntityId],
+        ] as const) {
+          if (!id) continue;
+          const before = displayed.get(id), current = actual.get(id);
+          if (!current || (persisted.has(id) && !available.has(id)) ||
+              (before && (before.name !== current.name || before.inn !== current.inn ||
+                before.kpp !== current.kpp || before.ogrn !== current.ogrn || before.legalType !== current.legalType ||
+                !!before.archived !== !!current.archived || !!before.accessDenied !== !!current.accessDenied))) {
+            throw new Error(label + ": выбранная карточка изменилась или недоступна. Обновите справочник и выберите компанию заново.");
+          }
+        }
+      }
+    }
     const updates = new Map(migration.updates.map((update) => [update.id, update]));
     return { ...migration, sourceRecords: fresh.records, records: fresh.records.map((record) => updates.has(record.id) ? { ...record, payload: updates.get(record.id)!.payload } : record) };
-  }, [directory]);
+  }, [directory, snapshot.data?.directory]);
 
   const save = useCallback(
     async (
@@ -180,15 +202,13 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
 
   const persistContractThenDirectory = useCallback(
     async (item: ContractData, id?: string, expectedUpdatedAt?:string) => {
-      const fresh = await prepareMutation();
+      const fresh = await prepareMutation([item]);
       if(expectedUpdatedAt!==undefined && (fresh.records.find(r=>r.id===id)?.updatedAt??"")!==expectedUpdatedAt)throw new Error("Карточка изменилась. Обновите список и повторите сверку.");
       const selectionErrors = contractCompanySelectionErrors(item, fresh.directory.companies);
       if (selectionErrors.length) throw new Error(selectionErrors.join(" "));
       const merged = mergeCompaniesFromContracts(fresh.directory, [item]);
       const previous=fresh.records.find(r=>r.id===id)?.payload;
       const linked = preservePaymentFields(previous,linkContractToDirectory(item, merged.directory.companies));
-      const otherUpdates=fresh.updates.filter(update=>update.id!==id);
-      if (otherUpdates.length) await updateContractsAndCompanyDirectoryAtomic(otherUpdates, fresh.directory);
       const saved = await saveContractWithCompanyDirectoryAtomic(
         `${linked.number} — ${linked.customer}`,
         linked,
@@ -203,14 +223,23 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
 
   const persistContractsThenDirectory = useCallback(
     async (items: ContractData[]) => {
-      const fresh = await prepareMutation();
+      const fresh = await prepareMutation(items);
       const selectionErrors = items.flatMap((item, index) => contractCompanySelectionErrors(item, fresh.directory.companies).map((error) => `Строка ${index + 1}: ${error}`));
       if (selectionErrors.length) throw new Error(selectionErrors.join(" "));
       const merged = mergeCompaniesFromContracts(fresh.directory, items);
       const linked = items.map((item) =>
         linkContractToDirectory(item, merged.directory.companies),
       );
-      if (fresh.updates.length) await updateContractsAndCompanyDirectoryAtomic(fresh.updates, fresh.directory);
+      // A new row may have appeared since preview. Do not write migrations for unrelated records.
+      const existing = new Set(fresh.sourceRecords.filter(r => !r.archived).map(r => contractImportKey(r.payload)));
+      const seen = new Set<string>();
+      for (const [index, item] of linked.entries()) {
+        const key = contractImportKey(item);
+        if (existing.has(key) || existing.has(contractImportKey(items[index])))
+          throw new Error("Строка " + (index + 2) + ": такой договор уже есть в реестре. Обновите список перед импортом.");
+        if (seen.has(key)) throw new Error("Строка " + (index + 2) + ": договор повторяется в файле.");
+        seen.add(key);
+      }
       await importContractsWithCompanyDirectoryAtomic(
         linked.map((item) => ({
           id: crypto.randomUUID(),
@@ -225,7 +254,7 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
   );
 
   const persistContractUpdatesThenDirectory = useCallback(async (items: ContractImportUpdate[]) => {
-    const fresh = await prepareMutation();
+    const fresh = await prepareMutation(items.map(item => item.payload));
     // Match the source names shown in the registry before directory migration normalizes them.
     const resolve = contractUpdateLookup(fresh.sourceRecords);
     for (const [index, item] of items.entries()) {
@@ -243,8 +272,7 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
       const payload = preservePaymentFields(previous.get(item.id),linkContractToDirectory(item.payload, merged.directory.companies));
       return { id: item.id, title: `${payload.number} — ${payload.customer}`, payload };
     });
-    const allUpdates = new Map([...fresh.updates, ...updates].map((update) => [update.id, update]));
-    await updateContractsAndCompanyDirectoryAtomic([...allUpdates.values()], merged.directory);
+    await updateContractsAndCompanyDirectoryAtomic(updates, merged.directory);
     return updates.length;
   }, [prepareMutation]);
 
@@ -376,11 +404,11 @@ export function CompanyNameField({
           }}
         >
           <option value="" disabled>
-            {resolution.ambiguous ? "Несколько юрлиц с этим названием — выберите по ИНН / ID" : "Выберите компанию"}
+            {resolution.ambiguous ? "Сверьте ИНН и КПП, затем выберите карточку" : "Выберите компанию"}
           </option>
           {available.map((company) => (
             <option key={company.id} value={company.id}>
-              {company.shortName || company.name}{company.archived ? company.id === companyId ? " (в архиве — текущая связь)" : " (в архиве)" : ""} · ИНН {company.restrictedFields?.includes("inn") ? "скрыт" : company.inn || "не указан"} · ID {company.id}
+              {companyChoiceLabel(company, company.id === companyId)}
             </option>
           ))}
           <option value="__manual">+ Ввести новую компанию</option>
@@ -398,7 +426,7 @@ export function CompanyNameField({
           }
         />
       )}
-      {resolution.ambiguous && <span className="notice warning" role="alert">Для «{value}» найдено несколько юридических лиц. Название не определяет компанию: выберите точную карточку по ИНН / ID. До выбора договор нельзя сохранить.</span>}
+      {resolution.ambiguous && <span className="notice warning" role="alert">Для «{value}» найдено несколько юридических лиц. Сверьте ИНН и КПП. Если реквизиты совпадают, проверьте ID карточки. До выбора договор нельзя сохранить.</span>}
     </label>
   );
 }
@@ -1019,7 +1047,7 @@ export function CompanyEditor({
                 .filter((target) => !target.archived || target.id === relation.targetCompanyId)
                 .map((target) => (
                   <option key={target.id} value={target.id}>
-                    {target.shortName || target.name}{target.archived ? " (в архиве — текущая связь)" : ""}
+                    {companyChoiceLabel(target, target.id === relation.targetCompanyId)}
                   </option>
                 ))}
             </select>

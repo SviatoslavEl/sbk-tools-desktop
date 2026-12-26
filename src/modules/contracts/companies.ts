@@ -157,6 +157,16 @@ export function visibleRegistration(card:CompanyCard) {
   };
 }
 
+// Names and INNs may both match when a legal entity has several branches.
+export function companyChoiceLabel(company: CompanyCard, isCurrent = false): string {
+  if (company.accessDenied) return "Карточка недоступна";
+  const { inn, kpp } = visibleRegistration(company);
+  const title = company.shortName || company.name;
+  const archive = company.archived ? (isCurrent ? " (текущая связь в архиве)" : " (в архиве)") : "";
+  const registration = inn || (company.restrictedFields?.includes("inn") ? "скрыт" : "не указан");
+  return [title + archive, "ИНН " + registration, kpp && "КПП " + kpp, "ID " + company.id].filter(Boolean).join(" · ");
+}
+
 // The same projection is used for preview and restore. Older snapshots may
 // predate field restrictions. Never roll back permissions or a hidden value.
 export function restorableCompany(snapshot: CompanyCard, current: CompanyCard): CompanyCard {
@@ -347,7 +357,7 @@ export function contractCompanySelectionErrors(contract: ContractSource, compani
     ["Юрлицо-исполнитель", item.performingLegalEntityId || "", item.performingLegalEntity],
     ["Заказчик", item.customerCompanyId || "", item.customer],
   ].flatMap(([label, id, name]) => resolveCompanyReference(id, name, companies).ambiguous
-    ? [`${label}: для «${name}» найдено несколько юридических лиц. Выберите компанию из справочника по ИНН / ID перед сохранением.`]
+    ? [`${label}: для «${name}» найдено несколько юридических лиц. Перед сохранением сверьте ИНН и КПП и выберите нужную карточку.`]
     : []);
 }
 

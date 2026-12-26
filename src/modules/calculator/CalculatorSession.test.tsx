@@ -228,6 +228,14 @@ describe("calculator session data safety", () => {
     expect(runtime.clearDraft).not.toHaveBeenCalled();
   });
 
+  it("показывает десятичную запятую в марже и сохраняет точность расчёта", async () => {
+    runtime.readDraft.mockResolvedValue({ ...payload("Доли"), mode: "price-to-margin", priceAmountType: "with-vat",
+      priceVatRate:22, proposedPrice:1_220_000, cost:795_000, expenses:[], minMargin:15, warningMargin:20 });
+    render({}); await flush();
+    expect(text()).toContain("20,5%");
+    expect(text()).not.toContain("20.5%");
+  });
+
   it("test.98 #19 · показывает недобор копейки у минимальной маржи, даже если процент округляется до 15%", async () => {
     runtime.readDraft.mockResolvedValue({ ...payload("Граница"), mode: "price-to-margin", priceAmountType: "with-vat",
       priceVatRate:22, proposedPrice:1_220_003.66, cost:850_002.56, expenses:[], minMargin:15, warningMargin:20 });

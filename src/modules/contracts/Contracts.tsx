@@ -67,10 +67,11 @@ import {
 import { contractBalance, contractChecks, effectiveAmount } from "./validation";
 import { compareContractAmount, amountSearchText, matchContract, type ContractSelectionCriteria } from "./selection";
 import { CompanyNameField, useCompanyDirectory } from "./CompanyDirectory";
-import { contractCompanySelectionErrors, normalizeCompanyName, resolveCompanyReference, visibleRegistration, type CompanyCard } from "./companies";
+import { contractCompanySelectionErrors, normalizeCompanyName, resolveCompanyReference, companyChoiceLabel, type CompanyCard } from "./companies";
 import { ContractReadCard } from "./RegistryReadCard";
-import { contractUpdateLookup, type ContractImportUpdate } from "./importUpdates";
+import { contractImportKey, contractUpdateLookup, type ContractImportUpdate } from "./importUpdates";
 import { contractAmountText, currencyLabel, parseContractCurrency } from "./contractAmount";
+import { contractImportIssues, importAmount, importDate, importPeriodDate, importQuote } from "./import";
 import { useRegistryColumnWidths } from "./RegistryColumnWidths";
 import { RegistryTableView, useRegistryColumns, type RegistryColumn } from "./RegistryTableView";
 import { RegistryExportMenu } from "./RegistryExportMenu";
@@ -208,42 +209,10 @@ export function mapContracts(
   defaultLegalEntity = "",
   defaultLegalEntityId = "",
   headers: string[] = [],
+  mode: "add" | "update" = "add",
 ): ContractData[] {
   const value = (row: string[], key: ImportField) =>
-    (mapping[key]??-1) >= 0 ? row[mapping[key]!] || "" : "";
-  const number = (text: string) => {
-    // A source cell can contain a price and a separate note, including dates or ТЗ numbers.
-    const line = text.trim().split("\n")[0];
-    const match = line.match(/^\s*\/?\s*([−-]?(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[,.]\d+)?)(?=\s|$|₽|€)/u);
-    return match ? Number(match[1].replace(/\s/g, "").replace(",", ".").replace("−","-")) : 0;
-  };
-  const isoDate = (direct: string, source: string) => {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(direct)) return direct;
-    const match = (direct || source).match(/(\d{2})\.(\d{2})\.(\d{4})/);
-    return match ? `${match[3]}-${match[2]}-${match[1]}` : "";
-  };
-  const periodDate = (text: string) => {
-    const months: Record<string, string> = {
-      январь: "01",
-      февраль: "02",
-      март: "03",
-      апрель: "04",
-      май: "05",
-      июнь: "06",
-      июль: "07",
-      август: "08",
-      сентябрь: "09",
-      октябрь: "10",
-      ноябрь: "11",
-      декабрь: "12",
-    };
-    const match = text
-      .toLowerCase()
-      .match(
-        /(январь|февраль|март|апрель|май|июнь|июль|август|сентябрь|октябрь|ноябрь|декабрь)\s+(\d{4})/,
-      );
-    return match ? `${match[2]}-${months[match[1]]}-01` : "";
-  };
+    (mapping[key] ?? -1) >= 0 ? (row[mapping[key]!] || "").trim() : "";
   const amountHeader = headers[mapping.amount] || "";
   const specifiedCurrency = parseContractCurrency(amountHeader, "");
   let previousCustomer = "";
@@ -262,8 +231,10 @@ export function mapContracts(
         previousCustomer = directCustomer;
         previousContractNumber = directNumber;
       }
-      const customer = directCustomer || previousCustomer;
-      const contractNumber = directNumber || previousContractNumber;
+      // Only a continuation line in an appended register can inherit the preceding identity.
+      const continuation = mode === "add" && !directNumber && !directCustomer;
+      const customer = continuation ? previousCustomer : directCustomer;
+      const contractNumber = continuation ? previousContractNumber : directNumber;
       const disclosureAllowed = /^(да|yes|true|1)$/i.test(
         value(row, "disclosure"),
       );
@@ -283,7 +254,7 @@ export function mapContracts(
           value(row, "performingLegalEntity") || defaultLegalEntity,
         performingLegalEntityId: value(row, "performingLegalEntity") ? "" : defaultLegalEntity ? defaultLegalEntityId : "",
         number: contractNumber,
-        date: isoDate(value(row, "date"), contractNumber),
+        date: importDate(value(row, "date"), contractNumber),
         customer,
         subject: value(row, "subject"),
         industry: value(row, "industry"),
@@ -294,17 +265,15 @@ export function mapContracts(
           .filter(Boolean),
         workScope: value(row, "workScope") || value(row, "subject"),
         contractRole: value(row, "contractRole"),
-        amount: number(rawAmount),
-        currency:parseContractCurrency(rawAmount,value(row,"currency")||specifiedCurrency),
-        fxRate:value(row,"fxRate")?Number(value(row,"fxRate").replace(/\s/g,"").replace(",","."))||0:undefined,
-        fxDate:isoDate(value(row,"fxDate"),""),
-        fxSource:value(row,"fxSource").trim(),
-        fxUnits:value(row,"fxUnits")?Number(value(row,"fxUnits"))||0:undefined,
-        ourShareAmount: number(value(row, "ourShare")),
-        startDate: value(row, "start") || periodDate(periodStart),
-        endDate:
-          value(row, "end") ||
-          (/н\.?\s*в\.?/i.test(periodEnd) ? "" : periodDate(periodEnd)),
+        amount: importAmount(rawAmount),
+        currency: parseContractCurrency(rawAmount, value(row, "currency") || (rawAmount ? specifiedCurrency : "")),
+        fxRate: importQuote(value(row, "fxRate"), "fxRate"),
+        fxDate: importDate(value(row, "fxDate")),
+        fxSource: value(row, "fxSource"),
+        fxUnits: importQuote(value(row, "fxUnits"), "fxUnits"),
+        ourShareAmount: importAmount(value(row, "ourShare")),
+        startDate: value(row, "start") ? importDate(value(row, "start")) : importPeriodDate(periodStart),
+        endDate: value(row, "end") ? importDate(value(row, "end")) : importPeriodDate(periodEnd),
         stage: /н\.?\s*в\.?/i.test(periodEnd)
           ? "Исполняется"
           : contractStages.includes(value(row, "stage") as never)
@@ -316,10 +285,10 @@ export function mapContracts(
         actsStatus: actsStatuses.includes(value(row, "acts") as never)
           ? (value(row, "acts") as ContractData["actsStatus"])
           : "Не указано",
-        paidAmount: number(value(row, "paid")),
-        paymentPlannedDate: value(row, "paymentPlanned"),
-        paymentActualDate: value(row, "paymentActual"),
-        nextImportantDate: value(row, "important"),
+        paidAmount: importAmount(value(row, "paid")),
+        paymentPlannedDate: importDate(value(row, "paymentPlanned")),
+        paymentActualDate: importDate(value(row, "paymentActual")),
+        nextImportantDate: importDate(value(row, "important")),
         responsible: value(row, "responsible"),
         contact: value(row, "contact"),
         contactName: value(row, "contactName"),
@@ -349,18 +318,34 @@ export function mergeContractImportUpdate(
   previous: ContractData,
   imported: ContractData,
   mapping: ImportMapping,
+  sourceRow?: readonly string[],
+  corrections: Partial<ContractData> = {},
 ): ContractData {
   const next = { ...previous };
-  const copy = <K extends keyof ContractData>(field: ImportField, key: K) => {
-    if ((mapping[field]??-1) >= 0) next[key] = imported[key];
+  // A mapped column is not an instruction to erase every blank cell in it.
+  // Read the original text to distinguish absent data from an explicit 0 or "нет".
+  const provided = (field: ImportField, key: keyof ContractData) => {
+    const column = mapping[field] ?? -1;
+    return column >= 0 && (!sourceRow || Boolean(sourceRow[column]?.trim()) || key in corrections);
   };
-  copy("performingLegalEntity", "performingLegalEntity");
-  copy("number", "number"); copy("date", "date"); copy("customer", "customer"); copy("subject", "subject");
-  if (mapping.performingLegalEntity >= 0) next.performingLegalEntityId = imported.performingLegalEntityId || (normalizeCompanyName(previous.performingLegalEntity) === normalizeCompanyName(imported.performingLegalEntity) ? previous.performingLegalEntityId : "");
-  if (mapping.customer >= 0) next.customerCompanyId = imported.customerCompanyId || (normalizeCompanyName(previous.customer) === normalizeCompanyName(imported.customer) ? previous.customerCompanyId : "");
+  const copy = <K extends keyof ContractData>(field: ImportField, key: K) => {
+    if (provided(field, key)) next[key] = imported[key];
+  };
+  copy("number", "number");
+  copy("date", "date");
+  copy("subject", "subject");
+  if (mapping.performingLegalEntity >= 0 && imported.performingLegalEntity.trim()) {
+    next.performingLegalEntity = imported.performingLegalEntity;
+    next.performingLegalEntityId = imported.performingLegalEntityId || (normalizeCompanyName(previous.performingLegalEntity) === normalizeCompanyName(imported.performingLegalEntity) ? previous.performingLegalEntityId : "");
+  }
+  if (mapping.customer >= 0 && imported.customer.trim()) {
+    next.customer = imported.customer;
+    next.customerCompanyId = imported.customerCompanyId || (normalizeCompanyName(previous.customer) === normalizeCompanyName(imported.customer) ? previous.customerCompanyId : "");
+  }
   copy("industry", "industry"); copy("serviceType", "serviceType"); copy("standards", "standards"); copy("workScope", "workScope"); copy("contractRole", "contractRole");
   copy("amount", "amount"); copy("ourShare", "ourShareAmount"); copy("start", "startDate"); copy("end", "endDate");
-  if (mapping.period >= 0) { next.startDate = imported.startDate; next.endDate = imported.endDate; }
+  if (provided("period", "startDate") && imported.startDate) next.startDate = imported.startDate;
+  if (provided("period", "endDate") && imported.endDate) next.endDate = imported.endDate;
   copy("stage", "stage"); copy("payment", "paymentStatus"); copy("acts", "actsStatus"); copy("paid", "paidAmount");
   copy("paymentPlanned", "paymentPlannedDate"); copy("paymentActual", "paymentActualDate"); copy("important", "nextImportantDate");
   copy("responsible", "responsible"); copy("contact", "contact"); copy("contactName", "contactName"); copy("contactPosition", "contactPosition"); copy("contactPhone", "contactPhone"); copy("contactEmail", "contactEmail"); copy("review", "reviewAvailable"); copy("disclosure", "disclosureAllowed");
@@ -369,13 +354,15 @@ export function mergeContractImportUpdate(
   for(const key of ["disclosureAllowed","discloseCustomer","discloseNumber","discloseSubject","discloseAmount"] as const) {
     if(previous[key]===false) next[key]=false;
   }
-  if((mapping.currency??-1)>=0||imported.currency)next.currency=imported.currency;
+  if (imported.currency) next.currency = imported.currency;
   if(next.currency!==previous.currency){
     next.fxRate=undefined; next.fxDate=undefined; next.fxSource=undefined; next.fxUnits=undefined; next.fxDirection=undefined;
   }
   for(const key of ["fxRate","fxDate","fxSource","fxUnits"] as const)copy(key,key);
-  if((mapping.fxRate??-1)>=0)next.fxDirection="rubPerUnit";
-  if ((mapping.notes >= 0 || mapping.period >= 0) && imported.notes.trim()) next.notes = imported.notes;
+  if (provided("fxRate", "fxRate")) next.fxDirection = "rubPerUnit";
+  if (provided("notes", "notes") && imported.notes.trim()) next.notes = imported.notes;
+  else if (provided("period", "notes") && imported.notes.trim() && !previous.notes.includes(imported.notes))
+    next.notes = [previous.notes, imported.notes].filter(Boolean).join("\n");
   const guarded=preservePaymentFields(previous,next);
   if(previous.payments&&guarded.currency!==next.currency){
     for(const key of ["fxRate","fxDate","fxSource","fxUnits","fxDirection"] as const)
@@ -441,6 +428,8 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
   } | null>(null);
   const [importReport, setImportReport] = useState<string | null>(null);
   const [importSuccess, setImportSuccess] = useState("");
+  const [importSaving, setImportSaving] = useState(false);
+  const importPending = useRef(false);
   const [importLegalEntity, setImportLegalEntity] = useState("");
   const [importLegalEntityId, setImportLegalEntityId] = useState("");
   const [selectionOpen, setSelectionOpen] = useState(false);
@@ -710,7 +699,9 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
       : path.toLowerCase().endsWith(".xlsx")
         ? (await readXlsx(path)).rows
         : parseCsv(await readTextFile(path));
-    const [headers = [], ...rows] = table;
+    const [headers = [], ...body] = table;
+    // Keep source cells and their previews at the same indices in sparse Excel tables.
+    const rows = body.filter((row) => row.some((cell) => cell.trim()));
     const mapping = Object.fromEntries(
       importFields.map(([key, , aliases]) => [
         key,
@@ -719,7 +710,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
         ),
       ]),
     ) as Record<ImportField, number>;
-    const parsed = mapContracts(rows, mapping, importLegalEntity, importLegalEntityId, headers);
+    const parsed = mapContracts(rows, mapping, importLegalEntity, importLegalEntityId, headers, mode);
     setImportSource({ headers, rows, mapping });
     setImportRows(parsed);
     setImportReviewIndex(null);
@@ -734,7 +725,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
     legalEntityId = importLegalEntityId,
   ) => {
     if (!importSource || !mapping) return [];
-    return mapContracts(importSource.rows, mapping, legalEntity, legalEntityId, importSource.headers);
+    return mapContracts(importSource.rows, mapping, legalEntity, legalEntityId, importSource.headers, importMode);
   };
 
   const updateContractImportRowPatch = (
@@ -768,7 +759,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
   const resolveUpdate = useMemo(() => activeImport === "update" ? contractUpdateLookup(store.records) : null,
     [activeImport, store.records]);
   const existingContracts = useMemo(() => activeImport === "add"
-    ? new Set(store.records.map(({ payload: c }) => JSON.stringify([c.number, c.customer, c.date, c.subject])))
+    ? new Set(store.records.filter(r => !r.archived).map(({ payload }) => contractImportKey(payload)))
     : null, [activeImport, store.records]);
   const { problems: contractImportProblems, updates } = useMemo(() => {
     const updates: ContractImportUpdate[] = [];
@@ -783,16 +774,17 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             const { id, updatedAt } = match.record;
             if (seen.has(id)) issues.push("Договор повторяется в файле. Объедините изменения в одной строке.");
             seen.add(id);
-            payload = mergeContractImportUpdate(match.record.payload, item, importSource.mapping);
+            payload = mergeContractImportUpdate(
+              match.record.payload, item, importSource.mapping, importSource.rows[index], importOverrides.get(index),
+            );
             updates.push({ id, payload, preview: { source: item, updatedAt } });
           } else {
             for (const field of missingImportFields(item, requiredContractImportFields))
               issues.push("Не заполнено: " + field.label);
-            const key = JSON.stringify([item.number.trim().toLowerCase(), item.customer.trim().toLowerCase(),
-              item.date, item.subject.trim().toLowerCase()]);
+            const key = contractImportKey(item);
             if (seen.has(key)) issues.push("Договор повторяется внутри импортируемого файла");
             seen.add(key);
-            if (existingContracts?.has(JSON.stringify([item.number, item.customer, item.date, item.subject])))
+            if (existingContracts?.has(key))
               issues.push("Такой договор уже есть в реестре");
           }
           issues.push(...contractCompanySelectionErrors(item, companyDirectory.companies));
@@ -801,9 +793,8 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             importSource.mapping[key] >= 0
               ? (raw[importSource.mapping[key]] || "").trim()
               : "";
+          issues.push(...contractImportIssues(rawValue, item, importMode));
           if (!importReviewedRows.has(index)) {
-            if((rawValue("currency")||rawValue("amount"))&&!item.currency&&(importMode==="add"||rawValue("currency")))
-              issues.push("Уточните валюту, она не указана или расходится с денежной суммой.");
             if (
               rawValue("stage") &&
               !contractStages.includes(rawValue("stage") as never)
@@ -827,7 +818,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
         })
       : [];
     return { problems, updates };
-  }, [importRows, importSource, importMode, importReviewedRows, companyDirectory.companies, resolveUpdate, existingContracts]);
+  }, [importRows, importSource, importMode, importReviewedRows, importOverrides, companyDirectory.companies, resolveUpdate, existingContracts]);
   useEffect(() => {
     if (importRows && importReviewIndex === null && contractImportProblems[0])
       setImportReviewIndex(contractImportProblems[0].index);
@@ -844,24 +835,29 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
   })();
 
   const commitImport = async () => {
-    if (!importRows?.length || !importSource || contractImportProblems.length) return;
+    if (readOnly || importPending.current || !importRows?.length || !importSource || contractImportProblems.length) return;
+    importPending.current = true;
+    setImportSaving(true);
+    setImportReport(null);
     try {
       if (importMode === "update") {
         await companyDirectory.persistContractUpdatesThenDirectory(updates);
       } else {
         await companyDirectory.persistContractsThenDirectory(importRows);
       }
-      await store.reload();
-      setImportReport(null);
       setImportSuccess(importMode === "update"
         ? `Обновлено договоров: ${updates.length}`
         : `Пакет принят полностью. Добавлено договоров: ${importRows.length}`);
       setImportRows(null);
       setImportSource(null);
+      await store.reload();
     } catch (reason) {
       setImportReport(
         `Не удалось завершить импорт: ${String(reason)}. Проверьте реестр перед повтором.`,
       );
+    } finally {
+      importPending.current = false;
+      setImportSaving(false);
     }
   };
 
@@ -1221,10 +1217,10 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             <div className="form-grid selection-filters">
               <label className="checkbox-row"><input type="checkbox" checked={!!selectionCriteria.requirePayment} onChange={e=>setSelectionCriteria({...selectionCriteria,requirePayment:e.target.checked})}/>Нужны подтверждения оплаты</label>
               <label className="checkbox-row"><input type="checkbox" checked={!!selectionCriteria.requireAssignment} onChange={e=>setSelectionCriteria({...selectionCriteria,requireAssignment:e.target.checked})}/>Нужно ТЗ</label>
-              <label>Уточнение исполнителя по ИНН
+              <label>Уточнение исполнителя по ИНН и КПП
                 <select value={selectionCriteria.legalEntityId||""} onChange={e=>setSelectionCriteria({...selectionCriteria,legalEntityId:e.target.value})}>
                 <option value="">Не уточнять</option>
-                {companyDirectory.companies.filter(c=>c.scope==="internal"&&!c.archived&&!c.accessDenied).map(c=><option key={c.id} value={c.id}>{c.name} · {visibleRegistration(c).inn||c.id}</option>)}
+                {companyDirectory.companies.filter(c=>c.scope==="internal"&&!c.archived&&!c.accessDenied).map(c=><option key={c.id} value={c.id}>{companyChoiceLabel(c)}</option>)}
                 </select>
               </label>
               <label>Счётная единица<select value={unit} onChange={event=>setUnit(event.target.value as ExperienceUnit)}>
@@ -1568,8 +1564,10 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
       {!readOnly && importRows && importSource && importEditingIndex === null && (
         <Dialog
           title="Проверка импорта договоров"
+          closeDisabled={importSaving}
           description="Здесь показаны только строки с замечаниями. Все договоры сохранятся вместе после проверки."
           onClose={() => {
+            if (importPending.current) return;
             setImportRows(null);
             setImportSource(null);
             setImportEditingIndex(null);
@@ -1578,7 +1576,8 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
           }}
           width="880px"
         >
-          <div className="dialog-body">
+          <div className="dialog-body" aria-busy={importSaving}>
+            <fieldset className="registry-editor-fields" disabled={importSaving}>
             <CompanyNameField
               wide
               label="Исполнитель для строк без юрлица (необязательно)"
@@ -1597,6 +1596,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                       legalEntity,
                       legalEntityId,
                       importSource.headers,
+                      importMode,
                     ),
                     importOverrides,
                   ),
@@ -1629,6 +1629,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                               importLegalEntity,
                               importLegalEntityId,
                               importSource.headers,
+                              importMode,
                             ),
                             importOverrides,
                           ),
@@ -1785,12 +1786,15 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             {importReport && (
               <pre className="import-report">{importReport}</pre>
             )}
+            </fieldset>
           </div>
           <footer className="dialog-actions">
             <button
               className="secondary"
               type="button"
+              disabled={importSaving}
               onClick={() => {
+                if (importPending.current) return;
                 setImportRows(null);
                 setImportSource(null);
                 setImportEditingIndex(null);
@@ -1802,11 +1806,11 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             </button>
             <button
               className="primary"
-              disabled={!importRows.length || contractImportProblems.length > 0}
+              disabled={importSaving || !importRows.length || contractImportProblems.length > 0}
               type="button"
               onClick={() => void commitImport()}
             >
-              Импортировать ({importRows.length})
+              {importSaving ? "Импортируем…" : `Импортировать (${importRows.length})`}
             </button>
           </footer>
         </Dialog>

@@ -75,7 +75,7 @@ describe("read-only registry information remains accessible", () => {
     const active = { ...emptyCompany("2026-09-17", "active"), name: "Активная компания" };
     const archived = { ...emptyCompany("2026-09-17", "archived"), name: "Архивная компания", archived: true };
     const field = (companyId: string) => renderToStaticMarkup(<CompanyNameField label="Заказчик" value={companyId ? archived.name : ""} companyId={companyId} companies={[active, archived]} role="counterparty" onChange={vi.fn()} />);
-    expect(field("")).not.toContain("Архивная компания"); expect(field("archived")).toContain("Архивная компания (в архиве — текущая связь)");
+    expect(field("")).not.toContain("Архивная компания"); expect(field("archived")).toContain("Архивная компания (текущая связь в архиве)");
   });
   it("validates local column preferences and always retains record identification", () => {
     const columns = [{ key: "name", label: "Название", compact: true }, { key: "notes", label: "Примечания", compact: false }, { key: "status", label: "Статус", compact: true }];

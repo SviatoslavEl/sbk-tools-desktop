@@ -33,7 +33,7 @@ const money = (value: number) => new Intl.NumberFormat("ru-RU", {
   minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
 }).format(Number.isFinite(value) ? value : 0) + " ₽";
 
-const percent = (value: number) => Number.isFinite(value) ? `${value.toFixed(1)}%` : "—";
+const percent = (value: number) => Number.isFinite(value) ? `${value.toFixed(1).replace(".", ",")}%` : "—";
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 
 const NumberValidityContext = createContext<(id: string, invalid: boolean) => void>(() => undefined);
@@ -420,7 +420,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   const firstStep = experienceMode === "guided" && step === 0;
   const priceTask = data.mode === "margin-to-price";
   const costVat = data.costTaxRegime === "no-vat" || data.costVatRate === 0 ? "без НДС"
-    : (data.costAmountType === "with-vat" ? "с НДС " : "+ НДС ") + data.costVatRate + "%";
+    : (data.costAmountType === "with-vat" ? "с НДС " : "+ НДС ") + String(data.costVatRate).replace(".", ",") + "%";
 
   return <NumberValidityContext.Provider value={reportNumberValidity}><div className="module-stack">{initialLoadError && <div className="notice error" role="alert"><span>{initialLoadError}</span><button type="button" onClick={() => setInitialRetry((value) => value + 1)}>Повторить загрузку черновика</button></div>}{!draftReady && saved.error && <div className="notice error" role="alert"><span>{saved.error}</span><button type="button" onClick={() => void saved.reload()}>Повторить загрузку расчётов</button></div>}<fieldset disabled={busy || !draftReady} aria-busy={busy || !draftReady} className={`module-stack calculator-module calculator-session calculator-${experienceMode}`}>
     <div className="calculator-controls">
@@ -518,7 +518,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
             </>}
           </div>
           <details className="calculator-tax">
-            <summary><b>Налоги</b><span>Затраты {costVat} · Заказчику {data.priceVatRate ? "НДС " + data.priceVatRate + "%" : "без НДС"}</span></summary>
+            <summary><b>Налоги</b><span>Затраты {costVat} · Заказчику {data.priceVatRate ? "НДС " + String(data.priceVatRate).replace(".", ",") + "%" : "без НДС"}</span></summary>
             <div className="form-grid">
               <label>НДС заказчику<VatSelect value={data.priceVatRate} onChange={(value) => update("priceVatRate", value)} /></label>
               <label>Сумма себестоимости

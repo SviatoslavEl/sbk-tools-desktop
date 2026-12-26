@@ -485,6 +485,84 @@ async function checkContractActions({page, editor, check, rows, table, toolbar, 
   });
 }
 
+async function checkImportSafety(page, check) {
+  const { rows, directory } = registryFixture();
+  const first = directory.companies.find(c => c.id === "customer-2");
+  const owner = directory.companies.find(c => c.id === "party-extra");
+  Object.assign(first, { inn:"7721632827", kpp:"772501002" });
+  const branch = { ...first, id:"party-branch", legalType:"branch", kpp:"772501003" };
+  directory.companies.push(branch);
+  const registryKey = "sbk-tools:draft:contract-experience:company-directory-v1";
+  await page.setViewportSize({ width: 1050, height: 610 });
+  await page.evaluate(({ key, registryKey, rows, directory }) => {
+    localStorage.setItem("sbk-tools:last-tool", "contracts");
+    localStorage.setItem(key, JSON.stringify(rows));
+    localStorage.setItem(registryKey, JSON.stringify({ value: directory, savedAt: new Date().toISOString() }));
+  }, {key, registryKey, rows, directory});
+  await page.reload();
+  const toolbar = page.locator(".contracts-list .registry-toolbar");
+  await toolbar.waitFor();
+  const preview = dialog(page, "Проверка импорта договоров");
+  const open = async (label, csv) => {
+    await page.evaluate(text => { window.qaCsv=text; }, csv);
+    await check(btn(toolbar, label), "открыть проверку данных договора перед записью", async () => {
+      await preview.waitFor();
+      await preview.locator(".import-summary").waitFor();
+    });
+  };
+  const submit = n=>btn(preview,"Импортировать (" + n + ")");
+  const reject = async (csv, issue, label="Обновить из файла") => {
+    const before = await saved(page);
+    await open(label,csv);
+    assert.ok(await submit(1).isDisabled(), await preview.innerText());
+    assert.match(await preview.innerText(), issue);
+    await check(btn(preview, "Отмена"), "закрыть ошибочную строку без изменений в базе", async () => {
+      await hidden(preview);
+      assert.deepEqual(await saved(page), before);
+    });
+  };
+  await reject("Номер;Сумма\nПР-102;абв",/сумм/i);
+  await reject("Номер;Дата\nПР-102;31.02.2025",/дат/i);
+  await open("Обновить из файла", "Номер;Заказчик;Ответственный\nПР-103;Центр;Группа A\nПР-102;;Группа Б");
+  assert.ok(await submit(2).isEnabled(),await preview.innerText());
+  await check(submit(2), "изменить два договора, оставив исходного заказчика при пустой ячейке", async () => {
+    await hidden(preview);
+    await page.getByText("Обновлено договоров: 2", {exact:true}).waitFor();
+    const after = await saved(page);
+    for(const original of rows){
+      const updated = after.find(r=>r.id===original.id);
+      const group = { "ПР-103":"Группа A", "ПР-102":"Группа Б" }[original.payload.number];
+      if (!group) assert.deepEqual(updated,original);
+      else assert.deepEqual(updated.payload, {...original.payload,responsible:group});
+    }
+  });
+  const csv = "Номер;Юрлицо;Заказчик;Предмет;Дата;Сумма;Валюта\nПР-990;" + owner.name + ";" + first.name + ";Ремонт;29.02.2024;250000,50;RUB";
+  await open("Добавить из файла", csv);
+  const choice = preview.locator(".document-card").getByRole("combobox",{name:/^Заказчик.*выбор из справочника/});
+  await choice.waitFor();
+  assert.ok(await submit(1).isDisabled());
+  for (const c of [first,branch]) {
+    const text=await choice.locator('option[value="'+c.id+'"]').innerText();
+    assert.ok(text.includes("КПП "+c.kpp),text);
+  }
+  await check(choice, "различить филиалы по КПП при совпадении ИНН и названий", async () => {
+    assert.equal(await choice.inputValue(), branch.id);
+    assert.ok(await submit(1).isEnabled(),await preview.innerText());
+  },c=>c.selectOption(branch.id));
+  await check(submit(1), "добавить договор один раз и повторно прочитать сумму и филиал", async () => {
+    await hidden(preview);
+    await page.getByText(/Добавлено договоров: 1/).waitFor();
+    await page.reload();
+    await toolbar.waitFor();
+    const added=(await saved(page)).filter(r=>r.payload.number==="ПР-990");
+    assert.equal(added.length,1);
+    assert.equal(added[0].payload.amount,250000.50);
+    assert.equal(added[0].payload.customerCompanyId,branch.id);
+    assert.equal(added[0].payload.date,"2024-02-29");
+  });
+  await reject(csv.replace("ПР-990","пр-990"),/уже есть/,"Добавить из файла");
+}
+
 try {
   for (const editor of [false, true]) {
     const page = await browser.newPage({ viewport: { width: 1220, height: 760 }, timezoneId: "Europe/Moscow" });
@@ -515,7 +593,7 @@ try {
       assert.match(source, match);
       const body = source.replace(match, header => header + (picker
         ? 'if (arguments[0] === "Импорт договоров") return "test-contract.csv";'
-        : 'if (arguments[0] === "test-contract.csv") return "Номер;Заказчик\\nqa-import;Учебный заказчик";'));
+        : 'if (arguments[0] === "test-contract.csv") return window.qaCsv ?? "Номер;Заказчик\\nqa-import;Учебный заказчик";'));
       await route.fulfill({ response, body });
     });
     const button = name => page.getByRole("button", { name, exact: true });
@@ -590,6 +668,7 @@ try {
       assert.deepEqual(await saved(page), records);
     });
     await checkRegistry(page, editor, check);
+    if(editor) await checkImportSafety(page, check);
     assert.deepEqual(errors, []);
     await page.close();
   }

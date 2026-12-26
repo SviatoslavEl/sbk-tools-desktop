@@ -181,6 +181,29 @@ describe("company ambiguity in actual controls and persistence boundaries", () =
     select.onChange!({ target: { value: "company-B" } }); expect(onChange).toHaveBeenCalledExactlyOnceWith("ООО «Альфа»", "company-B");
   });
 
+  it("отличает филиалы по КПП в договоре и связях, скрытые реквизиты остаются закрытыми", () => {
+    const make = (id: string, kpp: string) => ({...companies()[0], id, kpp});
+    const entries = [make("A","772501001"), make("B","772501002"),
+      {...make("C","772501003"), restrictedFields:["kpp"]}, {...make("D","772501004"),accessDenied:true}];
+    const onChange = vi.fn();
+    const tree = render(() => CompanyNameField({label:"Заказчик",value:"ООО Альфа", companyId:"",
+      companies:entries,role:"counterparty", onChange }));
+    const current = {...emptyCompany(), name:"Связанная", affiliations:[
+      {id:"r",type:"Филиал" as const,targetCompanyId:"B",note:""},
+    ]};
+    runtime.values = [];
+    const form = render(() => CompanyEditor({company:current, companies:[current,...entries], onSave:vi.fn(), onClose:vi.fn()}));
+    for (const select of [find(tree,t=>t==="select"),find(form,(t,p)=>t==="select" && p["aria-label"]==="Связанная компания")]) {
+      const options = text(select?.children);
+      expect(options).toContain("ИНН 7736046991 · КПП 772501001 · ID A");
+      expect(options).toContain("ИНН 7736046991 · КПП 772501002 · ID B");
+      expect(options).toContain("ID C");
+      expect(options).not.toMatch(/772501003|772501004|ID D/);
+    }
+    find(tree,t=>t==="select")!.onChange!({target:{value:"B"}});
+    expect(onChange).toHaveBeenCalledExactlyOnceWith("ООО «Альфа»","B");
+  });
+
   it("shows the actual ID even when the same-name card comes first", () => {
     const tree = render(() => CompanyNameField({ label: "Заказчик", value: "ООО Альфа", companyId: "company-B", companies: companies(), role: "counterparty", onChange: vi.fn() }));
     expect(find(tree, (type) => type === "select")!.value).toBe("company-B"); expect(text(tree)).not.toContain("До выбора договор нельзя сохранить");
@@ -225,6 +248,46 @@ describe("company ambiguity in actual controls and persistence boundaries", () =
       expect(runtime.update).not.toHaveBeenCalled();
     }
     expect(runtime.read).toHaveBeenCalledOnce();
+  });
+
+  it.each(["исчез", "сменил название", "сменил КПП"])("не подменяет выбранный филиал при записи, если он %s", async change => {
+    const main = { ...companies()[0], kpp: "772501002" };
+    const branch = { ...main, id: "branch", legalType: "branch" as const, kpp: "772501003" };
+    runtime.displayed = [main, branch];
+    runtime.fresh = change === "исчез" ? [main] : [main, change === "сменил название"
+      ? { ...branch, name: "Другая компания" } : { ...branch, kpp: "772501004" }];
+    const directory = render(() => useCompanyDirectory([]));
+    const payload = { ...contract(), customerCompanyId: branch.id };
+    await expect(directory.persistContractsThenDirectory([payload])).rejects.toThrow("изменилась или недоступна");
+    await expect(directory.persistContractUpdatesThenDirectory([{ id: "D", payload }])).rejects.toThrow("изменилась или недоступна");
+    expect(runtime.batch).not.toHaveBeenCalled();
+    expect(runtime.update).not.toHaveBeenCalled();
+  });
+
+  it("обнаруживает договор, добавленный в другом сеансе между проверкой и записью", async () => {
+    const payload = { ...contract(), customer: "Учебный клиент", number: "Д-7" };
+    const row = { id: "new", title: "QA", payload, archived: false, createdAt: "", updatedAt: "" };
+    runtime.read.mockResolvedValue({ records: [row], directory: { schemaVersion: 3, companies: [] } });
+    const directory = render(() => useCompanyDirectory([]));
+    await expect(directory.persistContractsThenDirectory([{ ...payload, number: "д-7" }])).rejects.toThrow("уже есть в реестре");
+    expect(runtime.batch).not.toHaveBeenCalled();
+    expect(runtime.update).not.toHaveBeenCalled();
+  });
+
+  it("не записывает миграцию старых договоров перед добавлением при отказе основной записи", async () => {
+    const payload = { ...contract(), customer: "Учебный клиент", number: "Д-7" };
+    const row = { id: "legacy", title: "QA", payload, archived: false, createdAt: "", updatedAt: "старое значение" };
+    const original = structuredClone(row);
+    runtime.read.mockResolvedValue({ records: [row], directory: { schemaVersion: 3, companies: [] } });
+    runtime.batch.mockRejectedValueOnce(new Error("Отказ записи"));
+    runtime.save.mockRejectedValueOnce(new Error("Отказ записи"));
+    const directory = render(() => useCompanyDirectory([]));
+    await expect(directory.persistContractsThenDirectory([{ ...payload, number: "Д-8" }])).rejects.toThrow("Отказ записи");
+    await expect(directory.persistContractThenDirectory({ ...payload, number: "Д-9" })).rejects.toThrow("Отказ записи");
+    expect(runtime.batch).toHaveBeenCalledOnce();
+    expect(runtime.save).toHaveBeenCalledOnce();
+    expect(runtime.update).not.toHaveBeenCalled();
+    expect(row).toEqual(original);
   });
 
   it("persists a chosen ID without guessing from the duplicate name", async () => {

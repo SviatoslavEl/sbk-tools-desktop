@@ -1,6 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ContractEditor, ContractsRegistry } from "./Contracts";
+import { contractUpdateLookup } from "./importUpdates";
 import { ContractReadCard } from "./RegistryReadCard";
 import { ExperienceFilters, initialFilters } from "./ExperienceControls";
 import { RegistryExportMenu } from "./RegistryExportMenu";
@@ -164,6 +165,50 @@ describe("Проверка обновления из CSV", () => {
     press("Импортировать (1)");
     expect(csv.save.mock.calls[0][0]).toMatchObject([{ id: "other", payload: { amount: 150, date: "2026-02-03" } }]);
     await success("Обновлено договоров: 1");
+  });
+  it.each([true, false])("пустой заказчик сохраняет прежнюю карточку, первая строка %s", async first => {
+    const records = [
+      { ...fixture({ ...contract, number: "24-П", customer: "Второй заказчик", customerCompanyId: "d" }), id: "24" },
+      { ...fixture({ ...contract, number: "23-П", customer: "Первый заказчик", customerCompanyId: "b" }), id: "23" },
+    ];
+    await preview("Номер;Заказчик;Ответственный\n" + (first ? "24-П;;А" : "24-П;Второй заказчик;А\n23-П;;Б"), records);
+    expect(submit().props.disabled).toBe(false);
+    const count = first ? 1 : 2;
+    press("Импортировать (" + count + ")");
+    expect(csv.save.mock.calls[0][0]).toMatchObject([
+      { id: "24", payload: { customer: "Второй заказчик", customerCompanyId: "d", responsible: "А" } },
+      { id: "23", payload: { customer: "Первый заказчик", customerCompanyId: "b", responsible: "Б" } },
+    ].slice(0, count));
+    await success("Обновлено договоров: " + count);
+  });
+  it.each(["customerCompanyId", "performingLegalEntityId"] as const)("выбор филиала по %s разрешает совпадение названий, номеров и дат", field => {
+    const original = { ...contract, date: "2026-02-01" };
+    const first = fixture({ ...original, [field]: "branch-b" });
+    const second = { ...fixture({ ...original, [field]: "branch-c" }), id: "second" };
+    const lookup = contractUpdateLookup([first, second]);
+    expect(lookup(original)).toHaveProperty("issue");
+    expect(lookup(second.payload)).toEqual({ record: second });
+    expect(lookup({ ...original, [field]: "unknown" })).toHaveProperty("issue");
+  });
+  it("выявляет дубль при добавлении независимо от регистра", async () => {
+    await preview("Номер;Юрлицо;Заказчик;Предмет;Дата\nд-1;СБК;КЛИЕНТ;исходный предмет;01.02.2026",
+      [fixture({ ...contract, date: "2026-02-01" })], "Добавить из файла");
+    expect(submit().props.disabled).toBe(true);
+    expect(text(tree)).toContain("Такой договор уже есть в реестре");
+    expect(csv.add).not.toHaveBeenCalled();
+  });
+  it("не отправляет пакет дважды при повторном нажатии до завершения записи", async () => {
+    await preview("Номер;Юрлицо;Заказчик;Предмет\nД-2;СБК;Клиент;Проект", [], "Добавить из файла");
+    let done!: () => void;
+    csv.add.mockImplementationOnce(() => new Promise<void>(resolve => { done = resolve; }));
+    const commit = submit().props.onClick as () => void;
+    commit();
+    commit();
+    render(ContractsRegistry);
+    expect(csv.add).toHaveBeenCalledOnce();
+    expect(nodes().find(n => n.type === "button" && text(n) === "Импортируем…")?.props.disabled).toBe(true);
+    done();
+    await success("Пакет принят полностью. Добавлено договоров: 1");
   });
   it("не объявляет пустой файл готовым", async () => {
     await preview("Номер;Сумма");
