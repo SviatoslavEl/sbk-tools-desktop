@@ -1,4 +1,4 @@
-import { collectInteractions } from "./interaction_probe.mjs";
+import { collectInteractions,emitQa } from "./interaction_probe.mjs";
 // Run against an isolated localhost Vite preview. Never uses the installed app's profile.
 import { createRequire } from "node:module";
 import { readFileSync, mkdirSync } from "node:fs";
@@ -16,6 +16,7 @@ const page = await browser.newPage({
   timezoneId: "Europe/Moscow",
 });
 await collectInteractions(page);
+const confirmed = [];
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
 page.on("console", (e) => {
@@ -467,16 +468,24 @@ try {
     await step(4);
     assert.equal(await f(".proposal-issues").count(), 0);
     await snap("ready");
+    await step(0);
+    const proposalNumber = await f("#proposal-number").inputValue();
+    assert.ok(proposalNumber.length);
     await btn("Сохранить КП").click();
     await page.waitForTimeout(450);
     await btn("К списку").click();
     await f(".proposal-record").first().waitFor();
     await snap("saved");
+    const target = await f(".proposal-record").first().evaluate(e => window.qaTarget(e));
+    assert.ok(target[4].includes(proposalNumber));
+    const { width, height } = page.viewportSize();
     await f(".proposal-record").first().click();
+    assert.equal(await f("#proposal-number").inputValue(), proposalNumber);
     assert.equal(await f("#proposal-title").inputValue(), "Сопровождение ИТ-инфраструктуры");
     await step(1);
     assert.match(await f(".proposal-line-sum").innerText(), /366.000,00/);
     await btn("К списку").click();
+    confirmed.push([...target, "saved-proposal", width, height]);
     console.log("Review jump, focus in closed details, save, reopen OK");
     await f(".proposal-quickbrand").first().click();
     await f(".proposal-document-form").waitFor();
@@ -489,5 +498,6 @@ try {
   assert.deepEqual(errors, []);
   assert.deepEqual(issues, []);
 } finally {
+  emitQa("QA_VERIFIED",confirmed);
   await browser.close();
 }

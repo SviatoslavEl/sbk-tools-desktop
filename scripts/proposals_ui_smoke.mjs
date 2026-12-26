@@ -57,6 +57,166 @@ async function exercise(editor, viewport) {
     const ctl = tool.locator(".proposal-steps button").nth(index);
     await click(ctl,async () => assert.equal(await ctl.getAttribute("aria-current"), "step"));
   };
+  const field = name => tool.getByLabel(name,{exact:true});
+  const expectText = async (control, value) => assert.equal(await control.inputValue(),value);
+  const write = (control, value) => fill(control,value,() => expectText(control,value));
+  const toggle = async (details, child, expanded) => {
+    await click(details.locator("summary"),async () => {
+      assert.equal(await details.evaluate(e => e.open),expanded);
+      assert.equal(await child.isVisible(),expanded);
+    });
+  };
+  const next = index => click(button(tool,"Далее"),async () => {
+    assert.equal(await tool.locator(".proposal-steps button").nth(index).getAttribute("aria-current"),"step");
+  });
+
+  async function checkWorkingLibrary() {
+    // Desktop-only storage is unavailable in this browser. Check the honest
+    // failure state and return path rather than treating it as a loaded list.
+    const action = tool.locator(".working-library-open");
+    const panel = tool.locator(".working-library-content");
+    const initial = await rows();
+    await click(action,async () => {
+      await panel.getByRole("alert").waitFor();
+      assert.equal(await action.getAttribute("aria-expanded"),"true");
+      assert.match(await panel.getByRole("alert").innerText(),/Откройте СБК на компьютере/);
+      assert.equal(await panel.locator(".working-proposal-list").count(),0);
+    });
+    await click(action,async () => {
+      await panel.waitFor({state:"hidden"});
+      assert.equal(await action.getAttribute("aria-expanded"),"false");
+      assert.deepEqual(await rows(),initial);
+    });
+  }
+
+  async function checkNewProposal() {
+    const initial = await rows();
+    const number = tool.locator("#proposal-number");
+    const subject = "Учебное КП «Сервис»";
+    await click(button(tool,editor ? "Новое КП" : "Новое локальное КП"),async () => {
+      await input.waitFor();
+      assert.equal(await input.isEditable(),true);
+      await expectText(input,"");
+      assert.equal(await button(tool,"Сохранить КП").count(),editor ? 1 : 0);
+      if (!editor) assert.match(await tool.locator(".proposal-document-id").innerText(),/Локальная копия/);
+      assert.deepEqual(await rows(),initial);
+    });
+    await write(number,num(10));
+    await write(input,subject);
+    if (!editor) {
+      await click(button(tool,"К списку"),() => button(page,"Заменить без сохранения").waitFor());
+      await click(button(page,"Заменить без сохранения"),async () => {
+        await count(3);
+        assert.deepEqual(await rows(),initial);
+        assert.equal(await page.evaluate(() => localStorage.getItem("sbk-tools:draft:commercial-proposals:proposal:new")),null);
+      });
+      return;
+    }
+
+    const issuer = "Учебный исполнитель", recipient = "Учебный заказчик";
+    const inn = "1234567890", person = "Иван Петров";
+    const service = "Поддержка, 1 месяц", detail = "Тестовый пример";
+    const delivery = "3 месяца", payment = "Ежемесячно", signer = "Тестовый подписант";
+    const issuerDetails = tool.locator(".proposal-document-party-details").first();
+    const addressee = tool.locator(".proposal-more-fields").first();
+    const innField = field("Исполнитель: ИНН"), personField = field("Адресат: ФИО");
+    await write(field("Исполнитель: Полное наименование"),issuer);
+    await write(field("Заказчик: Полное наименование"),recipient);
+    await toggle(issuerDetails,innField,true);
+    await fill(innField,inn,async () => {
+      await expectText(innField,inn);
+      assert.equal(await issuerDetails.locator("summary span").innerText(),"ИНН "+inn);
+    });
+    await toggle(issuerDetails,innField,false);
+    await toggle(addressee,personField,true);
+    await fill(personField,person,async () => {
+      await expectText(personField,person);
+      assert.equal(await addressee.locator("summary span").innerText(),person);
+    });
+    await toggle(addressee,personField,false);
+    await next(1);
+
+    const cards = tool.locator(".proposal-line-card");
+    const lineTitle = field("Позиция 1: Наименование"), price = field("Позиция 1: Цена за единицу, ₽");
+    const quantity = field("Позиция 1: Количество"), description = field("Позиция 1: Описание");
+    const tax = field("Позиция 1: НДС"), basis = field("Позиция 1: Ввод цены");
+    const amount = async value => {
+      const shown = await cards.first().locator(".proposal-line-sum").innerText();
+      assert.equal(shown.replace(/\s/gu,""),value+",00₽");
+    };
+    await write(lineTitle,service);
+    await fill(price,"100000",async () => {
+      assert.equal((await price.inputValue()).replace(/\s/gu,""),"100000");
+      await amount("100000");
+    });
+    await fill(quantity,"3",async () => {await expectText(quantity,"3");await amount("300000");});
+    await check(tax,e => e.selectOption("22"),async () => {
+      await expectText(tax,"22"); await amount("300000");
+    },"change");
+    await check(basis,e => e.selectOption("net"),async () => {
+      await expectText(basis,"net"); await amount("366000");
+      assert.match((await tool.locator(".proposal-footer").innerText()).replace(/\s/gu,""),/НДС:66000,00₽/);
+    },"change");
+    const descriptionBox = tool.locator(".proposal-line-description");
+    await toggle(descriptionBox,description,true);
+    await fill(description,detail,async () => {
+      await expectText(description,detail);
+      assert.equal(await descriptionBox.locator("summary span").innerText(),detail);
+    });
+    await toggle(descriptionBox,description,false);
+    const originalId = await lineTitle.getAttribute("id");
+    await click(button(tool,"Добавить позицию"),async () => {
+      assert.equal(await cards.count(),2);
+      await expectText(field("Позиция 2: Наименование"),"");
+      await expectText(field("Позиция 2: Количество"),"1");
+      assert.notEqual(await field("Позиция 2: Наименование").getAttribute("id"),originalId);
+      await expectText(lineTitle,service);
+    });
+    await click(button(tool,"Удалить: Позиция 2"),async () => {
+      assert.equal(await cards.count(),1);
+      assert.equal(await lineTitle.getAttribute("id"),originalId);
+      await expectText(lineTitle,service); await amount("366000");
+    });
+    await next(2);
+    await write(tool.locator("#proposal-deliveryTerms"),delivery);
+    await write(tool.locator("#proposal-paymentTerms"),payment);
+    await write(field("Подписант КП: ФИО"),signer);
+    await next(3); await next(4);
+    const issues = tool.locator(".proposal-issues button");
+    const authority = tool.locator('[id="proposal-signer.basis"]');
+    await click(issues.filter({hasText:"Основание полномочий не указано"}), async () => {
+      await authority.waitFor();
+      await page.waitForFunction(() => document.activeElement?.id === "proposal-signer.basis");
+      assert.equal(await tool.locator(".proposal-steps button").nth(2).getAttribute("aria-current"),"step");
+      assert.equal(await authority.evaluate(e => e.closest("details").open),true);
+    });
+    await fill(authority,"Устав",async () => {
+      await expectText(authority,"Устав");
+      await step(4);
+      assert.equal(await issues.count(),0);
+      await tool.getByText("Обязательные данные заполнены.",{exact:true}).waitFor();
+    });
+
+    await click(button(tool,"Сохранить КП"),async () => {
+      await page.waitForFunction(([k,n]) => JSON.parse(localStorage.getItem(k)).some(r => r.payload.number === n),[key,num(10)]);
+      const saved = await rows();
+      assert.equal(saved.length,initial.length+1);
+      const added = saved.find(r => r.payload.number === num(10));
+      assert.deepEqual(saved.filter(r => r.id !== added.id),initial);
+      const p = added.payload;
+      assert.deepEqual([p.title,p.issuer.name,p.issuer.inn,p.recipient.name,p.addressee.fullName],[subject,issuer,inn,recipient,person]);
+      assert.deepEqual([p.deliveryTerms,p.paymentTerms,p.signer.fullName,p.signer.basis],[delivery,payment,signer,"Устав"]);
+      assert.equal(p.lines.length,1);
+      const line = p.lines[0];
+      assert.deepEqual([line.title,line.description,line.unitPrice,line.quantity,line.tax.rate,line.priceBasis],[service,detail,"100000","3",22,"net"]);
+      assert.equal(originalId,"proposal-lines.title-"+line.id);
+      await tool.getByText("Все изменения сохранены в общей базе",{exact:true}).waitFor();
+    });
+    await close(10); await open(10,subject);
+    await expectText(number,num(10)); await expectText(innField,inn); await expectText(personField,person);
+    await step(1); await expectText(description,detail); await amount("366000");
+    await step(2); await expectText(authority,"Устав"); await close(10);
+  }
   try {
     await page.goto(origin);
     await page.locator(".dashboard-module").waitFor();
@@ -130,6 +290,8 @@ async function exercise(editor, viewport) {
       await click(button(tool,"К списку"),() => button(page,"Заменить без сохранения").waitFor());
       await click(button(page,"Заменить без сохранения"),() => count(editor ? 9 : 3));
     }
+    await checkWorkingLibrary();
+    await checkNewProposal();
     if (!editor) assert.deepEqual(await rows(),before);
     console.log("Proposals UI passed", editor, viewport.width, viewport.height);
   } finally { await page.close(); }

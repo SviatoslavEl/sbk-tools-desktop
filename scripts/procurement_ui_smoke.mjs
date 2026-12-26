@@ -343,6 +343,7 @@ async function run(editor) {
     const newTitle = "Проверка «Запрос цены»";
     const original = "Обследование <лота> & анализ";
     const corrected = "Уточнённый предмет\nВторой этап";
+    const validKeys = await Promise.all([name, customer, subject].map(f => f.evaluate(e => window.qaTarget(e))));
     await name.fill("   ");
     await check(save, "отклонить пробелы и подсветить три обязательных поля", async () => {
       await drawer.locator(".procurement-validation-summary").waitFor();
@@ -355,6 +356,8 @@ async function run(editor) {
         assert.equal(await field.getAttribute("aria-invalid"), "false");
       }, fill(value));
     }
+    const dimensions = page.viewportSize();
+    for (const key of validKeys) results.push([...key, "после ошибки поле приняло контрольное значение, сообщение снято", dimensions.width, dimensions.height]);
     const bidStatus = drawer.locator(".bid-dates select");
     await check(bidStatus, "потребовать основание для подготовки заявки без НМЦ", async () => {
       assert.equal(await bidStatus.inputValue(), "Подготовка");
@@ -431,8 +434,10 @@ async function run(editor) {
       await unchanged(snapshot);
     });
     await reopen(original);
-    await subject.fill(corrected);
-    await persist(corrected);
+    await check(subject, "ввести двухстрочное исправление предмета и сохранить", async () => {
+      assert.equal(await subject.inputValue(), corrected);
+      await persist(corrected);
+    }, fill(corrected));
     await reopen(corrected);
     assert.equal(await persisted(corrected), id);
     await close.click();

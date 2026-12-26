@@ -22,7 +22,7 @@ export async function collectInteractions(page) {
       const areaTitle=area?.getAttribute("aria-label")||(section?.getClientRects().length ? section.textContent : null)||area?.classList[0]||area?.tagName||"Окно";
       const caption=e.labels?.[0]?.cloneNode(true);
       caption?.querySelectorAll('input,button,select,option,textarea').forEach(child=>child.remove());
-      const label=e.getAttribute("aria-label")||e.getAttribute("title")||caption?.textContent?.trim()||e.getAttribute("placeholder")||e.innerText||e.name||e.id||e.classList[0]||"Без подписи";
+      const label=e.getAttribute("aria-label")||e.getAttribute("title")||caption?.textContent?.trim()||e.getAttribute("placeholder")||e.innerText||(e.tagName==="BUTTON" && e.textContent?.trim())||e.name||e.id||e.classList[0]||"Без подписи";
       const compact=s=>String(s).replace(/\s+/g," ").trim().slice(0,120);
       const mode=document.querySelector(".workspace-access-chip strong")?.textContent||"Запуск";
       const tool=document.querySelector(".page-symbol")?.dataset.tool||"global";

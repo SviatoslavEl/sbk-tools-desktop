@@ -446,7 +446,9 @@ async function run(editor) {
     await add.click();
     await card.getByLabel("Полное название *", { exact: true }).fill(branch);
     await card.getByLabel("ИНН", { exact: true }).fill(companies[0].inn);
-    await card.getByLabel("КПП", { exact: true }).fill("771009999");
+    const branchCode = card.getByLabel("КПП", { exact: true });
+    const branchCodeKey = await branchCode.evaluate(e => window.qaTarget(e));
+    await branchCode.fill("771009999");
     const type = card.getByLabel("Тип регистрации");
     await check(type, "выбрать регистрацию филиала и сохранить введённые реквизиты", async () => {
       assert.equal(await type.inputValue(), "branch");
@@ -460,6 +462,8 @@ async function run(editor) {
       assert.equal(created?.legalType, "branch");
       assert.equal(created.inn, companies[0].inn);
       assert.equal(created.kpp, "771009999");
+      const { width, height } = page.viewportSize();
+      results.push([...branchCodeKey, "сохранить КПП филиала и проверить его в записи с тем же ИНН", width, height]);
       assert.ok(created.id && !before.some(c => c.id === created.id));
       assert.deepEqual(after.filter(c => c.id !== created.id), before);
       await page.reload();

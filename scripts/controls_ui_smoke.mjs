@@ -24,6 +24,21 @@ try {
       const body=(await response.text()).replace("editor: true,","editor: false,");
       await route.fulfill({response,body});
     });
+    // Model an isolated preview folder and a cancelled native folder dialog.
+    await page.route(/\/src\/lib\/files\.ts(?:\?.*)?$/,async route=>{
+      const response=await route.fetch();
+      const body=(await response.text()).replace(/async function chooseDirectory\([^)]*\)\s*\{/,header=>
+        header+"window.qaDirectoryRequest = arguments[0]; return null;");
+      await route.fulfill({response,body});
+    });
+    if(editor)await page.route(/\/src\/lib\/storage\.ts(?:\?.*)?$/,async route=>{
+      const response=await route.fetch();
+      const body=(await response.text())
+        .replace("editor: true,", "editor: window.qaEditor ?? true,")
+        .replace(/async function switchWorkspaceMode\([^)]*\)\s*\{/,header=>
+          header+'window.qaEditor=arguments[0]; window.dispatchEvent(new Event("sbk-workspace-refresh")); return;');
+      await route.fulfill({response,body});
+    });
     await page.goto("http://127.0.0.1:1428");
     await page.locator(".dashboard-module").waitFor();
     assert.equal(await page.locator(".workspace-access-chip strong").innerText(),editor?"Режим редактора":"Режим просмотра");
@@ -118,6 +133,79 @@ try {
         });
       }
       if(screen==="settings"){
+        const toggle=page.locator(".owner-panel-toggle");
+        const panel=page.locator(".owner-panel");
+        await check(toggle,"admin-expand",async c=>{
+          await c.click();
+          await panel.waitFor();
+          assert.equal(await c.getAttribute("aria-expanded"),"true");
+          await c.press("Space");
+          await panel.waitFor({state:"hidden"});
+          assert.equal(await c.getAttribute("aria-expanded"),"false");
+        });
+        const interval=page.getByLabel("Обновлять данные из общей папки",{exact:true});
+        await check(interval,"interval",async c=>{
+          const initial=await c.inputValue();
+          const values=await c.locator("option").evaluateAll(nodes=>nodes.map(e=>e.value));
+          assert.deepEqual(values,["0","15","30","60","300"]);
+          for(const value of [...values,initial]){
+            await c.selectOption(value);
+            assert.equal(await c.inputValue(),value);
+            const saved=await page.evaluate(async()=>{
+              const {readAccessTimers}=await import("/src/lib/sharedWorkspace.ts");
+              return readAccessTimers("ProductData (режим предпросмотра)").refreshSeconds;
+            });
+            assert.equal(saved,Number(value));
+          }
+        });
+        await check(btn("Подключить папку"),"directory-cancel",async c=>{
+          await c.click();
+          assert.equal(await page.evaluate(()=>window.qaDirectoryRequest),"Выберите папку для переносимых данных");
+          assert.equal(await c.isEnabled(),true);
+          assert.equal(await page.locator(".workspace-access-chip strong").innerText(),editor?"Режим редактора":"Режим просмотра");
+        });
+        await check(btn("Обновить сейчас"),"directory-refresh",async c=>{
+          await c.click();
+          await page.getByText("Статус общей папки и список резервных копий обновлены.",{exact:true}).waitFor();
+          assert.equal(await c.isEnabled(),true);
+        });
+        const tryDisabled=async c=>{
+          assert.ok(await c.isDisabled());
+          await c.scrollIntoViewIfNeeded();
+          const b=await c.boundingBox();
+          const x=b.x+b.width/2,y=b.y+b.height/2;
+          assert.ok(await c.evaluate((e,[x,y])=>e.contains(document.elementFromPoint(x,y)),[x,y]));
+          await page.mouse.dblclick(x,y);
+          assert.ok(await c.isDisabled());
+          assert.equal(await page.locator(".workspace-access-chip strong").innerText(),editor?"Режим редактора":"Режим просмотра");
+        };
+        if(!editor){
+          await check(btn("Открыть управление сеансом"),"owner-jump",async c=>{
+            await c.click();
+            await panel.waitFor();
+            assert.ok(await toggle.evaluate(e=>document.activeElement===e));
+            await toggle.click();
+            await panel.waitFor({state:"hidden"});
+          });
+          await check(btn("Войти в режим редактирования"),"access-denied",tryDisabled);
+        } else {
+          const setup=btn("Включить вход по паролю");
+          const field=page.locator("input[autocomplete=new-password]:visible").first();
+          await check(field,"input-limits",async c=>{
+            assert.equal(await c.getAttribute("type"),"password");
+            for(const [length,valid] of [[5,false],[6,true],[128,true],[129,false],[12,true]]){
+              await c.fill("я".repeat(length));
+              assert.equal(await c.getAttribute("aria-invalid"),String(!valid));
+              assert.equal(await setup.isEnabled(),valid);
+            }
+            await c.fill("  пробел");
+            assert.ok(await setup.isDisabled());
+            await c.fill("");
+            assert.ok(await setup.isDisabled());
+          });
+          await check(setup,"empty-denied",tryDisabled);
+        }
+
         const sections=page.locator(".settings-sections button");
         assert.equal(await sections.count(),5);
         for(let index of [1,2,3,4,0]){
@@ -150,6 +238,16 @@ try {
         });
       }
       assert.equal(await page.locator(".page-symbol").getAttribute("data-tool"),screen);
+    }
+    if(editor){
+      await page.locator(".sidebar nav").getByRole("button",{name:"Настройки",exact:true}).click();
+      const release=page.getByRole("button",{name:"Перейти в режим просмотра",exact:true});
+      const key=await release.evaluate(e=>window.qaTarget(e));
+      await release.click();
+      await page.locator(".workspace-access-chip strong").filter({hasText:"Режим просмотра"}).waitFor();
+      await page.getByRole("button",{name:"Войти в режим редактирования",exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>window.qaEditor),false);
+      results.push([...key,"release-preview",1366,768]);
     }
     await page.close();
   }

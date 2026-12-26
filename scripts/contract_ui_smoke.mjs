@@ -175,6 +175,16 @@ async function checkRegistry(page, editor, check) {
   for (const name of ["Добавить договор", "Сверка с 1С", "Добавить из файла", "Обновить из файла"]) {
     assert.equal(await btn(toolbar, name).count(), Number(editor));
   }
+  if (editor) for (const name of ["Добавить из файла", "Обновить из файла"]) {
+    const preview = dialog(page, "Проверка импорта договоров");
+    await check(btn(toolbar, name), "открыть предварительный просмотр неполного CSV и отменить без записи", async () => {
+      await preview.waitFor();
+      assert.ok(await btn(preview, "Импортировать 1 записей").isDisabled());
+      await btn(preview,"Отмена").click();
+      await hidden(preview);
+      assert.deepEqual(await saved(page), rows);
+    });
+  }
   await search("Полигон", all.slice(1));
   await reset();
   for (const [label, value] of [["Юрлицо", rows[0].payload.performingLegalEntity], ["Стадия", "Выполнен"], ["Оплата", "Полностью оплачено"]]) {
@@ -227,6 +237,17 @@ async function checkRegistry(page, editor, check) {
   const options = display.locator("input");
   assert.equal(await options.count(), 11);
   assert.ok(await options.first().isDisabled() && await options.first().isChecked());
+  await check(options.first(), "попытаться снять обязательную колонку и сверить состав таблицы", async () => {
+    assert.ok(await options.first().isChecked());
+    assert.deepEqual(await headers(), detailed);
+  }, async c => {
+    await c.scrollIntoViewIfNeeded();
+    const box = await c.boundingBox();
+    assert.ok(box);
+    const x = box.x + box.width/2, y = box.y + box.height/2;
+    assert.ok(await c.evaluate((e,[x,y]) => e === document.elementFromPoint(x,y),[x,y]));
+    await page.mouse.click(x,y);
+  });
   for (let i = 1; i < detailed.length; i++) {
     for (const enabled of [false, true]) {
       await check(options.nth(i), (enabled ? "показать " : "скрыть ") + detailed[i], async () => {
@@ -476,6 +497,17 @@ try {
         await route.fulfill({ response, body });
       });
     }
+    if (editor) await page.route(/\/src\/lib\/(files|storage)\.ts(?:\?.*)?$/, async route => {
+      const response = await route.fetch();
+      const picker = new URL(route.request().url()).pathname.endsWith("/files.ts");
+      const match = picker ? /async function chooseOpenPath\([^)]*\)\s*\{/ : /async function readTextFile\([^)]*\)\s*\{/;
+      const source = await response.text();
+      assert.match(source, match);
+      const body = source.replace(match, header => header + (picker
+        ? 'if (arguments[0] === "Импорт договоров") return "test-contract.csv";'
+        : 'if (arguments[0] === "test-contract.csv") return "Номер;Заказчик\\nqa-import;Учебный заказчик";'));
+      await route.fulfill({ response, body });
+    });
     const button = name => page.getByRole("button", { name, exact: true });
     await page.goto("http://127.0.0.1:1428");
     await page.locator(".pay-review").waitFor();
