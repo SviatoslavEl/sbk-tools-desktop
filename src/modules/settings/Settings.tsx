@@ -1,3 +1,4 @@
+import { fileSize } from "../../lib/fileSize";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
@@ -89,7 +90,7 @@ export function Settings({
   const [backupLoading, setBackupLoading] = useState(true);
   const [backupError, setBackupError] = useState("");
   const [verificationMessage, setVerificationMessage] = useState("");
-  const [verification, setVerification] = useState<{ path: string; at: string } | null>(null);
+  const [verification, setVerification] = useState<{ path: string; at: string; viewer: boolean } | null>(null);
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
   const maintenanceOperation = useRef(false);
   const accessOperation = useRef(false);
@@ -336,8 +337,10 @@ export function Settings({
       const result: BackupInfo = encryptBackup
         ? await createEncryptedBackup(backupPassword)
         : await createBackup();
+      setVerification(null);
+      setVerificationMessage("");
       setMessage(
-        `Резервная копия создана: ${result.fileName} (${(result.sizeBytes / 1024 / 1024).toFixed(1)} МБ)`,
+        `Резервная копия создана: ${result.fileName} (${fileSize(result.sizeBytes)})`,
       );
       setBackupPassword("");
       reloadBackups();
@@ -356,11 +359,11 @@ export function Settings({
       const result = path.toLowerCase().endsWith(".enc")
         ? await verifyEncryptedBackup(path, backupPassword)
         : await verifyBackup(path);
-      const summary = `${result.modules ? result.modules.length + " разделов, " : ""}${result.files} файлов, ${(result.unpackedBytes / 1024 / 1024).toFixed(1)} МБ.`;
+      const summary = `${result.modules ? result.modules.length + " разделов, " : ""}${result.files} файлов, после распаковки ${fileSize(result.unpackedBytes)}.`;
       setVerificationMessage(result.missingLinks
         ? `Ошибка комплектности. ${summary} Отсутствующих или изменённых вложений — ${result.missingLinks}. Сверьте исходные документы.`
         : `Копия проверена: ${summary} Повреждений не обнаружено.`);
-      setVerification({ path, at: new Date().toLocaleString("ru-RU") });
+      setVerification({ path, at: new Date().toLocaleString("ru-RU"), viewer: !workspaceAccess.editor });
     } catch (reason) {
       setVerificationMessage(`Ошибка проверки: ${String(reason)}`);
     } finally {
@@ -414,8 +417,8 @@ export function Settings({
       const result = await auditAttachments(remove);
       setMessage(
         remove
-          ? `Очистка завершена: удалено ${result.removedFiles} файлов (${(result.orphanedBytes / 1024 / 1024).toFixed(1)} МБ).`
-          : `Проверка завершена: ${result.storedFiles} файлов, неподключённых — ${result.orphanedFiles} (${(result.orphanedBytes / 1024 / 1024).toFixed(1)} МБ).`,
+          ? `Очистка завершена: удалено ${result.removedFiles} файлов (${fileSize(result.orphanedBytes)}).`
+          : `Проверка завершена: ${result.storedFiles} файлов, неподключённых — ${result.orphanedFiles} (${fileSize(result.orphanedBytes)}).`,
       );
     } catch (reason) {
       setMessage(`Ошибка проверки вложений: ${String(reason)}`);
@@ -726,7 +729,7 @@ export function Settings({
           </p>
           <div className={`notice ${verificationMessage.startsWith("Ошибка") ? "error" : "neutral"}`} role="status">
             <strong>{backupLoading ? "Проверяем список копий…" : backupError ? "Состояние резервных копий не подтверждено" : latestBackup ? `Последняя копия: ${new Date(latestBackup.modifiedAt).toLocaleString("ru-RU")}` : "Резервных копий пока нет в рабочей папке"}</strong>
-            {verification && <span>Проверена в этом сеансе: {verification.path.split(/[\\/]/).pop()} · {verification.at}</span>}
+            {verification && <span>Проверена в этом сеансе: {verification.path.split(/[\\/]/).pop()} · {verification.at}{verification.viewer && " · В режиме просмотра результат не записывается в общий журнал."}</span>}
             {backupTask?.operation !== "verify" && <span>{verificationMessage || "Целостность существующих копий в этом сеансе не проверялась."}</span>}
           </div>
           {backupError && <div className="notice error" role="alert"><span>{backupError}</span><button type="button" onClick={() => void reloadBackups()}>Повторить загрузку</button></div>}
@@ -779,7 +782,7 @@ export function Settings({
                   </strong>
                   <small>
                     {new Date(item.modifiedAt).toLocaleString("ru-RU")} ·{" "}
-                    {(item.sizeBytes / 1024 / 1024).toFixed(1)} МБ
+                    {fileSize(item.sizeBytes)}
                   </small>
                 </span>
                 <div className="button-row">

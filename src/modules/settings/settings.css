@@ -286,3 +286,21 @@
 @media (prefers-reduced-motion: reduce) {
   .backup-activity-spinner { animation: none; }
 }
+
+.settings-module .backup-list > div > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.settings-module .backup-list .link-button {
+  min-height: 28px;
+  padding-inline: 5px;
+  border-radius: 6px;
+}
+.settings-module .backup-list .link-button:enabled:hover {
+  background: var(--primary-soft);
+}
+.settings-module .backup-list .link-button:disabled {
+  color: var(--text-muted);
+  opacity: .68;
+  text-decoration: none;
+}

@@ -406,6 +406,18 @@ describe("settings navigation and backup confidence", () => {
     expect(text()).toContain("Ошибка проверки");
   });
 
+  it("does not display verification of the previous file under the new backup", async () => {
+    hooks.list.mockResolvedValue([copy]);
+    render(); await flush();
+    button("Проверить", section("Резервное копирование")).props.onClick?.(); await flush();
+    expect(text()).toContain("Проверена в этом сеансе:");
+    hooks.backup.mockResolvedValue({ ...copy, fileName: "second.sbkbackup", sizeBytes: 132688 * 1024 });
+    button("Создать резервную копию").props.onClick?.(); await flush();
+    expect(text()).toContain("second.sbkbackup (129,6 МБ)");
+    expect(text()).not.toContain("Проверена в этом сеансе:");
+    expect(text()).not.toContain("Повреждений не обнаружено");
+  });
+
   it("verifies an external encrypted file without requesting a restore, including in viewer mode", async () => {
     hooks.editor = false;
     hooks.chooseOpenPath.mockResolvedValue("/demo/archive.sbkbackup.ENC");
@@ -413,6 +425,8 @@ describe("settings navigation and backup confidence", () => {
     render(); await flush();
     button("Проверить файл").props.onClick?.(); await flush();
     expect(hooks.verifyEncrypted).toHaveBeenCalledWith("/demo/archive.sbkbackup.ENC", "");
+    expect(text()).toContain("В режиме просмотра результат не записывается в общий журнал.");
+    expect(text()).toContain("после распаковки 7,9 КБ");
     expect(text(section("Резервное копирование"))).toContain("Повреждений не обнаружено");
     expect(nodes().some(node => node.type === ConfirmDialog)).toBe(false);
     expect(hooks.restore).not.toHaveBeenCalled();

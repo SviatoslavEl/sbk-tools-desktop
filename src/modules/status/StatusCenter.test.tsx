@@ -146,3 +146,17 @@ it("does not mistake an unreadable backup directory or an unknown lease for empt
   expect(primaryText(section("Резервная копия"))).toContain("Состояние неизвестно");
   expect(text()).not.toContain("Копий не найдено");
 });
+
+it("distinguishes the newest file timestamp from the snapshot and the shared verification time", async () => {
+  const latest = { fileName: "qa.sbkbackup", path: "/synthetic/qa.sbkbackup", sizeBytes: 1024, modifiedAt: "2026-10-16T08:03:00Z", pinned: false };
+  const receipt = { ...latest, checkedAt: "2026-10-16T08:06:00Z", check: {
+    files: 9, attachments: 1, sha256: "a".repeat(64), createdAt: "2026-10-16T08:00:00Z",
+    unpackedBytes: 2048, modules: ["staff"], records: {staff: 3}, missingLinks: 0, missingByModule: {}
+  } };
+  health.backup = {latest, verification: {status:"verified", message:"", receipt, lastFull:receipt}};
+  render(); await flush();
+  const summary = primaryText(section("Резервная копия"));
+  expect(summary).toContain("Последний файл · " + new Date(latest.modifiedAt).toLocaleString("ru-RU"));
+  expect(summary).toContain("Проверка редактором · " + new Date(receipt.checkedAt).toLocaleString("ru"));
+  expect(summary).toContain("снимок от " + new Date(receipt.check.createdAt).toLocaleString("ru"));
+});

@@ -1,3 +1,4 @@
+import { fileSize } from "../../lib/fileSize";
 import { ToolIcon } from "../../components/ToolIcon";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { activityEvent, getActivities, markActivityErrorsRead, unreadErrors, type ActivityEntry } from "../../lib/activity";
@@ -92,17 +93,17 @@ export function StatusCenter({ workspace, onSettings, onOpen: openRecord }: { wo
       <section className="surface"><h2><ToolIcon name="lock" />Редактирование базы</h2><strong data-state={editorUnknown ? "unknown" : health?.editor.ownedByThisInstance ? "success" : "neutral"}>{editorUnknown ? loading && !health ? "Проверяем…" : "Состояние неизвестно" : editor.label}</strong>{!editorUnknown && ownerLabel && <p className="status-owner">{ownerLabel}</p>}<p className="status-next-step">{editorUnknown ? "Обновите проверку перед сменой режима." : health?.editor.ownedByThisInstance ? "Изменения доступны в этом экземпляре." : health?.editor.busy ? "Для изменений обратитесь к текущему редактору." : "Включить режим редактора можно в настройках."}</p>{editor.detail && <p className="help-text">{editor.detail}</p>}<details><summary>Сведения о сеансе</summary>{editorUnknown && ownerLabel && <p>Последняя полученная запись: {ownerLabel}</p>}{deviceLabel && <p>{deviceLabel}</p>}{owner?.startedAt && <p>Сеанс с {new Date(owner.startedAt).toLocaleString("ru")}</p>}<p className="help-text">{health?.editor.message || workspace.accessMessage}</p></details></section>
       <section className="surface">
         <h2><ToolIcon name="archive" />Резервная копия</h2>
-        <strong data-state={backupsUnknown ? "unknown" : latest && verification?.status === "verified" && !stale ? "success" : "warning"}>{backupsUnknown ? loading && !health ? "Проверяем…" : "Состояние неизвестно" : latest ? `Последний файл · ${new Date(receipt?.check.createdAt || latest.modifiedAt).toLocaleString("ru")}` : "Копий не найдено"}</strong>
+        <strong data-state={backupsUnknown ? "unknown" : latest && verification?.status === "verified" && !stale ? "success" : "warning"}>{backupsUnknown ? loading && !health ? "Проверяем…" : "Состояние неизвестно" : latest ? `Последний файл · ${new Date(latest.modifiedAt).toLocaleString("ru-RU")}` : "Копий не найдено"}</strong>
         <p className="status-next-step">{backupsUnknown ? "Обновите проверку, чтобы узнать состояние копий."
           : !latest ? "Создайте резервную копию в настройках."
-          : receipt ? `Проверка · ${new Date(receipt.checkedAt).toLocaleString("ru")} · ${verification?.status === "verified" ? "успешно" : "неполная копия"}`
+          : receipt ? `Проверка редактором · ${new Date(receipt.checkedAt).toLocaleString("ru")} · ${verification?.status === "verified" ? "успешно" : "неполная копия"}`
           : "Целостность не подтверждена. Проверьте копию в настройках."}</p>
         {!backupsUnknown && receipt && <p>{receipt.check.modules.length} разделов · {receipt.check.files} файлов · вложений {receipt.check.attachments ?? "—"}</p>}
         {!backupsUnknown && receipt && verification?.status !== "verified" && <div role="alert" className="notice warning">{verification?.message}{!!receipt.check.missingLinks && ` Несовпадений — ${receipt.check.missingLinks}. ${describeBackupModules(Object.keys(receipt.check.missingByModule ?? {}), receipt.check.missingByModule)}`}</div>}
-        {!backupsUnknown && full && <p>Последняя проверенная полная копия · {new Date(full.check.createdAt).toLocaleString("ru")}</p>}
+        {!backupsUnknown && full && <p>Последняя проверенная полная копия · снимок от {new Date(full.check.createdAt).toLocaleString("ru")}</p>}
         {!backupsUnknown && stale && <div className="notice warning" role="alert">Нет подтверждённой полной копии за {maxHours} ч. Обновление снимка базы её не заменяет.</div>}
         <details><summary>Файл, состав и ограничения проверки</summary>
-          {latest && <><p className="status-path">{latest.fileName}</p><p>{(latest.sizeBytes / 1024 / 1024).toFixed(1)} МБ · {latest.pinned === null ? "Закрепление неизвестно" : latest.pinned ? "Закреплена" : "Не закреплена"}</p></>}
+          {latest && <><p className="status-path">{latest.fileName}</p><p>{fileSize(latest.sizeBytes)} · {latest.pinned === null ? "Закрепление неизвестно" : latest.pinned ? "Закреплена" : "Не закреплена"}</p></>}
           {receipt && <><p>Разделы и число записей · {describeBackupModules(receipt.check.modules, receipt.check.records)}</p><p>SHA-256 · {receipt.check.sha256}</p></>}
           {full && full.fileName !== latest?.fileName && <p>Полная копия · {full.fileName}. Проверена {new Date(full.checkedAt).toLocaleString("ru")}.</p>}
           <p className="help-text">{verification?.message || "Состояние проверки неизвестно"}</p>
