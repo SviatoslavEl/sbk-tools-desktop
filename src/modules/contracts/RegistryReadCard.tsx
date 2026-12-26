@@ -51,8 +51,11 @@ export function ContractReadCard({ record, onClose,onPayments }: { onPayments?:(
     performingLegalEntity: "Юрлицо-исполнитель", number: "Номер", date: "Дата", customer: "Заказчик", subject: "Предмет", industry: "Отрасль", serviceType: "Вид услуги", standards: "Стандарты", workScope: "Состав работ", contractRole: "Роль в договоре", amount: "Сумма, ₽", ourShareAmount: "Стоимость нашей части, ₽", startDate: "Начало", endDate: "Окончание", stage: "Стадия", paymentStatus: "Оплата", actsStatus: "Акты", paidAmount: item.payments?"Чистые поступления, ₽":"Оплачено, ₽", paymentPlannedDate: item.payments?"Ближайший открытый срок":"Плановая дата оплаты", paymentActualDate: item.payments?"Последнее поступление":"Фактическая дата оплаты", nextImportantDate: "Ближайшая важная дата", responsible: "Ответственный", contact: "Дополнительные контакты", contactName: "Контактное лицо", contactPosition: "Должность контакта", contactPhone: "Телефон", contactEmail: "Email", reviewAvailable: "Есть отзыв", disclosureAllowed: "Раскрытие разрешено", discloseCustomer: "Разрешено раскрывать заказчика", discloseNumber: "Разрешено раскрывать номер", discloseSubject: "Разрешено раскрывать предмет", discloseAmount: "Разрешено раскрывать стоимость", notes: "Примечания",
   };
   return <RegistryReadCard title={`Договор ${item.number}`} module="contract-experience" record={record} onClose={onClose}>
-    {onPayments&&<button className="secondary" type="button" onClick={()=>onPayments(record.id)}>Этапы и оплаты</button>}
-    <strong>Действующая цена</strong> <AmountSummary item={item}/><EvidenceBadge item={item}/>
+    <div className="contract-read-summary">
+      <AmountSummary item={item} layout="field" />
+      {onPayments && <button className="secondary" type="button" onClick={() => onPayments(record.id)}>Этапы и оплаты</button>}
+    </div>
+    <EvidenceBadge item={item}/>
     {!item.disclosureAllowed && <p className="notice warning">Запрещено раскрывать информацию. Справочная отметка — все сведения доступны внутри программы.</p>}
     <ReadFields fields={Object.entries(labels).map(([key, label]) => {
       const value = item[key as keyof ContractData];

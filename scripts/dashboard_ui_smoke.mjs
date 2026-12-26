@@ -340,18 +340,33 @@ async function run(editor) {
   };
   await paymentDetail(task.filter({ hasText: "00042" }));
   await paymentDetail(el(".dashboard-card").filter({ hasText: "Просроченные оплаты" }).locator("button"));
-  const contract = page.getByRole("dialog", { name: "Карточка договора", exact: true });
+  const contract = page.getByRole("dialog", {
+    name: editor ? "Карточка договора" : "Просмотр: Договор 00042", exact: true,
+  });
   const ending = el(".dashboard-card").filter({ hasText: "Договоры завершаются" });
   await check(btn(ending, "00042: 22 дн."), "проверить завершение договора 00042", async () => {
     await contract.waitFor();
     assert.equal(await el(".page-symbol").getAttribute("data-tool"), "contracts");
-    assert.equal(await contract.locator("header h2").innerText(), "00042");
-    assert.equal(await contract.getByLabel("Номер *", { exact: true }).inputValue(), "00042");
-    assert.equal(await contract.locator("fieldset.registry-editor-fields").evaluate(e => e.disabled), !editor);
+    assert.equal(await contract.locator(":scope > header h2").innerText(), editor ? "00042" : "Договор 00042");
+    if (editor) {
+      const number = contract.getByLabel("Номер *", { exact: true });
+      assert.equal(await number.inputValue(), "00042");
+      assert.ok(await number.isEditable());
+      assert.equal(await contract.getByLabel("Окончание", { exact: true }).inputValue(), "2027-01-16");
+      await btn(contract, "Сохранить договор").waitFor();
+    } else {
+      const fields = contract.locator(".drawer-body > dl.registry-read-fields").first();
+      const value = label => fields.locator("div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
+      assert.equal(await value("Номер").innerText(), "00042");
+      assert.equal(await value("Окончание").innerText(), "2027-01-16");
+      assert.equal(await contract.locator("fieldset.registry-editor-fields").count(), 0);
+      assert.equal(await btn(contract, "Сохранить договор").count(), 0);
+    }
   });
-  await check(btn(contract, "Закрыть карточку договора"), "вернуться к договорам", async () => {
+  await check(btn(contract, editor ? "Закрыть карточку договора" : "Закрыть просмотр"), "вернуться к договорам", async () => {
     await hide(contract);
     await el(".contracts-list").waitFor();
+    assert.deepEqual(await snapshot(), before);
   });
   await back();
   await go(el(".home-open"), "payments", el(".pay-top"));

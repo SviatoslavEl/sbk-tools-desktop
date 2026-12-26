@@ -11,6 +11,25 @@ import { WorkspaceAccessProvider } from "../../lib/workspaceAccess";
 
 const record = <T,>(payload: T) => ({ id: "read-card", payload, title: "QA", createdAt: "2026-09-17", updatedAt: "2026-09-17", archived: false });
 describe("read-only registry information remains accessible", () => {
+  it.each([
+    ["", "валюта не указана", true],
+    ["BYN", "BYN", true],
+    ["RUB", "₽", false],
+  ] as const)("separates the price, currency %s and payment action in the viewer", (currency, label, showEquivalent) => {
+    const item = { ...emptyContract(), currency, amount: 800_000, adjustedAmount: 654_321.87 };
+    const html = renderToStaticMarkup(
+      <WorkspaceAccessProvider editor={false} message="Просмотр">
+        <ContractReadCard record={record(item)} onClose={vi.fn()} onPayments={vi.fn()} />
+      </WorkspaceAccessProvider>,
+    );
+    const summary = html.split('class="contract-read-summary">')[1]?.split('<details')[0] ?? "";
+    expect(summary).toContain(">Действующая цена</");
+    expect(summary).toContain('class="registry-money">654\u202f321,87</span>');
+    expect(summary).toContain('class="contract-price-currency">' + label + "</span>");
+    expect(summary.includes("Эквивалент не подтверждён")).toBe(showEquivalent);
+    expect(summary).toMatch(/<button[^>]*(?<!disabled)>Этапы и оплаты<\/button>/);
+    expect(html).not.toContain("Сохранить договор");
+  });
   it("formats only the three amounts with kopecks, preserving the stored contract and identifiers", () => {
     const item = Object.freeze({ ...emptyContract(), number: "00123456789", contactPhone: "79991234567", amount: 1234567.89, ourShareAmount: 123456.7, paidAmount: 0 });
     const html = renderToStaticMarkup(<ContractReadCard record={record(item)} onClose={vi.fn()} />);

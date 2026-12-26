@@ -54,9 +54,11 @@ try {
           await c.click();
           assert.notEqual(await c.getAttribute("aria-expanded"),before);
           if(before==="false")await page.locator(".iw-chat:visible").first().waitFor();
+          const second=await c.evaluate(e=>window.qaTarget(e));
           await c.click();
           assert.equal(await c.getAttribute("aria-expanded"),before);
           if(before==="false")assert.equal(await page.locator(".iw-chat:visible").count(),0);
+          results.push([...second,"chat",1366,768]);
         });
       }
       const buttons=page.locator(".sortable-header:visible");
@@ -70,8 +72,10 @@ try {
           assert.notEqual(first,before);
           assert.equal(await b.getAttribute("aria-pressed"),"true");
           assert.equal(await b.evaluate(e=>e.closest("table").querySelectorAll('th[aria-sort="ascending"],th[aria-sort="descending"]').length),1);
+          const second=await b.evaluate(e=>window.qaTarget(e));
           await b.press("Enter");
           assert.equal(await state(),first==="ascending"?"descending":"ascending");
+          results.push([...second,"sort",1366,768]);
         });
       }
       for(const summary of await page.locator("details > summary:visible").elementHandles()){
@@ -83,6 +87,66 @@ try {
           assert.equal(await expanded(),!old);
           await s.press("Space");
           assert.equal(await expanded(),old);
+        });
+      }
+      const btn=(name)=>page.getByRole("button",{name,exact:true});
+      if(screen==="status"){
+        const stamp=page.locator(".status-toolbar p");
+        await stamp.filter({hasText:"Проверено:"}).waitFor();
+        const old=await stamp.innerText();
+        await page.clock.setFixedTime(new Date("2026-12-25T10:00:15Z"));
+        await check(btn("Проверить сейчас"),"refresh",async c=>{
+          await c.click();
+          await stamp.filter({hasText:"13:00:15"}).waitFor();
+          assert.notEqual(await stamp.innerText(),old);
+          assert.equal(await c.isEnabled(),true);
+        });
+        await check(btn("Проверить данные"),"quality",async c=>{
+          await c.click();
+          const report=page.locator(".quality-report");
+          await btn("Обновить проверку").waitFor();
+          assert.match(await report.innerText(),/карточек [1-9]/);
+          assert.match(await report.innerText(),/проверить наличие файлов на диске нельзя/);
+          assert.equal((await report.innerText()).includes("Для сохранения решения нужен редактор"),!editor);
+        });
+        await check(btn("Настройки и резервные копии"),"backups",async c=>{
+          await c.click();
+          await page.locator(".backup-surface:visible").waitFor();
+          assert.equal(await btn("Резервные копии").getAttribute("aria-pressed"),"true");
+          await nav.nth(i).click();
+          await page.locator(".status-toolbar").waitFor();
+        });
+      }
+      if(screen==="settings"){
+        const sections=page.locator(".settings-sections button");
+        assert.equal(await sections.count(),5);
+        for(let index of [1,2,3,4,0]){
+          await check(sections.nth(index),"section",async c=>{
+            await c.press("Enter");
+            assert.equal(await c.getAttribute("aria-pressed"),"true");
+            assert.equal(await page.locator(".settings-sections button[aria-pressed=true]").count(),1);
+            if(index===1)await page.locator("section[aria-label='Мои устройства']").waitFor();
+            else assert.ok(await page.locator(".settings-grid > section:visible h2").count()>0);
+          });
+        }
+      }
+      if(screen==="about"){
+        const info=page.getByLabel("Информация о сборке",{exact:true});
+        await page.locator(".about-build-info summary").click();
+        const expected=await info.inputValue();
+        assert.match(expected,/3[.]2[.]1/);
+        await check(info,"readonly",async t=>{
+          await t.focus();
+          await t.press("x");
+          assert.equal(await t.evaluate(e=>e.readOnly),true);
+          assert.equal(await t.inputValue(),expected);
+        });
+        await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
+        await check(btn("Скопировать информацию о сборке"),"copy",async c=>{
+          await c.dblclick();
+          await page.locator(".about-build-info [role=status]").filter({hasText:"скопирована"}).waitFor();
+          const actual=await page.evaluate(()=>navigator.clipboard.readText());
+          assert.equal(actual,expected);
         });
       }
       assert.equal(await page.locator(".page-symbol").getAttribute("data-tool"),screen);

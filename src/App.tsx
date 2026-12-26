@@ -841,7 +841,7 @@ function App() {
               {activeTool === "counterparties" && <CounterpartiesRegistry onPayments={id=>selectTool("payments",id)} key={`counterparties-${workspace.root}`} intelligenceHandoff={intelligenceHandoff?.destination === "counterparties" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "counterparties" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
               {activeTool === "staff" && <StaffRegistry key={`staff-${workspace.root}`} intelligenceHandoff={intelligenceHandoff?.destination === "staff" ? intelligenceHandoff : undefined} onIntelligenceHandoffConsumed={intelligenceConsumed} openRecordId={openRecord?.tool === "staff" ? openRecord.id : undefined} onRecordOpened={recordOpened} />}
               {activeTool === "archive" && <Archive key={workspace.root} />}
-              {activeTool === "status" && <StatusCenter onOpen={selectTool} key={`status-${workspace.root}`} workspace={workspace} onSettings={() => selectTool("settings")} />}
+              {activeTool === "status" && <StatusCenter onOpen={selectTool} key={`status-${workspace.root}`} workspace={workspace} onSettings={() => selectSettingsSection("backups")} />}
               {activeTool === "settings" && (
                 <Settings section={section ?? "workspace"} onSectionChange={selectSettingsSection}
                   collapsed={collapsed} onCollapsed={updateCollapsed} workspace={workspace} onWorkspaceChange={acceptSettingsAccess} onOpenIntelligence={() => selectTool("intelligence")} />

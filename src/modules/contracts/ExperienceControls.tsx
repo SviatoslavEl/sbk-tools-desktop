@@ -15,16 +15,28 @@ import {
 import { contractAmountText, currencyLabel } from "./contractAmount";
 import { effectiveAmount } from "./validation";
 
-export function AmountSummary({ item: c }: { item: ContractData }) {
+export function AmountSummary({ item: c, layout = "column" }: { item: ContractData; layout?: "column" | "field" }) {
+  const amount = effectiveAmount(c) ?? c.adjustedAmount ?? c.amount;
   const rub = experienceAmount(c);
+  const equivalent = c.currency !== "RUB" && (
+    <small>{rub === null ? "Эквивалент не подтверждён" : contractAmountText(rub / 100) + " ₽"}</small>
+  );
+  if (layout === "field") {
+    return (
+      <div className="contract-price">
+        <span>Действующая цена</span>
+        <div className="contract-price-value">
+          <span className="registry-money">{contractAmountText(amount)}</span>
+          <span className="contract-price-currency">{currencyLabel(c.currency)}</span>
+        </div>
+        {equivalent}
+      </div>
+    );
+  }
   return (
     <>
-      <span className="registry-money">
-        {contractAmountText(effectiveAmount(c) ?? c.adjustedAmount ?? c.amount, "column", c.currency)}
-      </span>
-      {c.currency !== "RUB" && (
-        <small>{rub === null ? "Эквивалент не подтверждён" : contractAmountText(rub / 100) + " ₽"}</small>
-      )}
+      <span className="registry-money">{contractAmountText(amount, "column", c.currency)}</span>
+      {equivalent}
     </>
   );
 }
@@ -103,9 +115,7 @@ export function EvidenceFields({
             />
           </label>
         ))}
-        <div>
-          Действующая цена <AmountSummary item={c} />
-        </div>
+        <AmountSummary item={c} layout="field" />
         <label>
           База цены
           <select
