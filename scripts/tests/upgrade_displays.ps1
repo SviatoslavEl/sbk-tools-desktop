@@ -1,11 +1,12 @@
 # Windows PowerShell 5.1 / pwsh. Inspect is read-only and needs no running app.
-# In upgrade_ui.ps1 call the other parameter set only on update, after the
+# In upgrade_ui.ps1 call the other parameter set after checking the installed revision and the
 # normal layout pass in each role, with the synthetic staff list still open.
 [CmdletBinding(DefaultParameterSetName='Inspect')]
 param(
     [Parameter(ParameterSetName='Inspect', Mandatory)][switch]$Inspect,
     [Parameter(ParameterSetName='Update', Mandatory)][ValidateRange(1,2147483647)][int]$Child,
     [Parameter(ParameterSetName='Update', Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Revision,
+    [Parameter(ParameterSetName='Update', Mandatory)][ValidateSet('original','update')][string]$Phase,
     [Parameter(ParameterSetName='Update', Mandatory)][ValidateSet('viewer','editor')][string]$Mode
 )
 $ErrorActionPreference = 'Stop'
@@ -114,7 +115,8 @@ $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
 $layoutScript = Join-Path $PSScriptRoot 'upgrade_layout.ps1'
 $app = Get-Process -Id $Child
 $handle = $app.MainWindowHandle
-if ($env:CANDIDATE_COMMIT -ne $Revision -or $handle -eq [IntPtr]::Zero -or
+$expectedRevision = if ($Phase -eq 'original') { 'def16fda08e106cb408a303143c24073f9540c98' } else { $env:CANDIDATE_COMMIT }
+if ($expectedRevision -ne $Revision -or $handle -eq [IntPtr]::Zero -or
     $app.Path -ne (Join-Path $base 'App\SBK-Tools-Fast.exe') -or
     $env:SBK_TOOLS_WORKSPACE -ne (Join-Path $base 'ProductData') -or
     $env:WEBVIEW2_USER_DATA_FOLDER -ne (Join-Path $base 'BrowserProfile') -or
@@ -190,7 +192,7 @@ foreach ($size in $available) {
         $active = Wait-DisplayMode $target
         Assert-DisplayDpi
         Write-DisplayEvent 'confirmed' @{ target=$target.key; actual=$active.key; dpi=$initialDpi }
-        & $layoutScript -Child $Child -Revision $Revision -Phase update -Mode $Mode
+        & $layoutScript -Child $Child -Revision $Revision -Phase $Phase -Mode $Mode
         $after = [SbkUpgradeDisplay]::Current()
         Assert-DisplayDpi
         if ($after.key -ne $target.key) { throw "Display changed during layout check to $($after.key)" }

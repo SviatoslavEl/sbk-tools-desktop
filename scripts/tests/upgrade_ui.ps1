@@ -148,6 +148,7 @@ if ($Phase -in @('original','update')) {
   $viewerFailure = $null
   try {
     & (Join-Path $PSScriptRoot 'upgrade_layout.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode viewer
+    if ($Phase -eq 'update' -or !$env:CANDIDATE_RUN) { & (Join-Path $PSScriptRoot 'upgrade_displays.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode viewer }
   } catch {
     $viewerFailure = $_
     Write-Warning $_
@@ -161,5 +162,6 @@ if ($Phase -in @('original','update')) {
   $null = Find-Control 'Редактировать сотрудника Учебная карточка обновления'
   Write-Host "PASS $Phase viewer card, no active save, editor reacquired"
   & (Join-Path $PSScriptRoot 'upgrade_layout.ps1') -Child $Child -Revision $Revision -Phase $Phase
+  if ($Phase -eq 'update' -or !$env:CANDIDATE_RUN) { & (Join-Path $PSScriptRoot 'upgrade_displays.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode editor }
   if ($viewerFailure) { throw $viewerFailure }
 }
