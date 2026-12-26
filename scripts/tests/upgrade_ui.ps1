@@ -27,6 +27,49 @@ function Use-Control([string]$Label) {
     $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
   }
 }
+function Assert-Detail([string]$Expected) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  while ($timer.ElapsedMilliseconds -lt 10000) {
+    $visibleText = $window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
+      ForEach-Object { $_.Current.Name -replace '[\s\u00a0\u202f]+',' ' }
+    if ($visibleText -match $Expected) { return }
+    Start-Sleep -Milliseconds 240
+  }
+  throw "Missing detail: $Expected. Last texts: $($visibleText | Select-Object -Last 60)"
+}
+
+function Test-PaymentCard([string]$Mode) {
+  Use-Control 'Реестр договоров'
+  Use-Control 'Этапы и оплаты по договору 00042'
+  $null = Find-Control 'Условия и история'
+  Assert-Detail 'Осталось по цене 85 000([,.]00)?'
+  Assert-Detail '^25 000([,.]00)?'
+  Write-Host "PASS $Phase $Mode contract 00042 stage 25000 and total 85000 outstanding"
+  $checks = @(
+    @('Условия и история','Утверждено.*00042'),
+    @('Расчёт','Как рассчитаны показатели'),
+    @('Поступления','Платёж № 00222.*15 000'),
+    @('Документы','Акт № 00001.*40 000'),
+    @('График','Открыто по графику 85 000'),
+    @('Этапы','Срок работ')
+  )
+  foreach ($pair in $checks) {
+    Use-Control $pair[0]
+    Assert-Detail $pair[1]
+    Write-Host "PASS $Phase $Mode payment details $($pair[0])"
+  }
+  Use-Control 'Карточка договора'
+  if ($Mode -eq 'editor') {
+    $null = Find-Control 'Сохранить договор'
+    Use-Control 'Закрыть карточку договора'
+  } else {
+    $null = Find-Control 'Договор 00042'
+    $null = Find-Control 'Действующая цена'
+    Use-Control 'Закрыть просмотр'
+  }
+  $null = Find-Control 'Этапы и оплаты по договору 00042'
+  Write-Host "PASS $Phase $Mode return to registry and unchanged contract"
+}
 Use-Control 'О программе'
 Use-Control 'Техническая справка о сборке'
 $info = Find-Control 'Информация о сборке'
@@ -71,6 +114,7 @@ if ($Phase -ne 'initialize') {
   }
   Use-Control 'Закрыть карточку сотрудника'
   Write-Host "PASS $Phase staff field value after reopening"
+  Test-PaymentCard 'editor'
 }
 
 # Exercise both UI modes before and after the upgrade, with a disposable unlocked folder.
@@ -89,6 +133,7 @@ if ($Phase -in @('original','update')) {
   $command = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $save)
   if ($command -and $command.Current.IsEnabled) { throw 'Save available to viewer' }
   Use-Control 'Закрыть просмотр'
+  Test-PaymentCard 'viewer'
   Use-Control 'Настройки'
   Use-Control 'Войти в режим редактирования'
   $null = Find-Control 'Перейти в режим просмотра'

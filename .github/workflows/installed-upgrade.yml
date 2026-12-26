@@ -25,6 +25,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install pypdf==5.6.0 python-docx==1.2.0
+      - name: Create synthetic contract, companies and ledger fixture
+        shell: pwsh
+        run: |
+          $env:SBK_PAYMENT_FIXTURE = Join-Path $env:RUNNER_TEMP 'qa-contract.json'
+          node_modules/.bin/vite-node.cmd scripts/payment_demo.ts
       - name: Fetch checksum-pinned original installer
         shell: pwsh
         run: |

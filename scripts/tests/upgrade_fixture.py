@@ -31,6 +31,26 @@ def main(action: str):
                    basisOther="", basisNumber="", startDate="", endDate="", status="Работает", phone="",
                    email="", experienceYears=2, experienceNotes="", availableFrom="", availableTo="",
                    hourlyRate=0, disclosureAllowed=False, documents=[proof], notes="")
+    # Match the user's independent example, values in kopecks in the payment ledger.
+    fixture = json.loads((temp / "qa-contract.json").read_text(encoding="utf-8"))
+    row = fixture["records"][0]
+    contract = row["payload"]
+    contract.update(amount=100_000, paidAmount=15_000)
+    plan = contract["payments"]
+    terms = plan["versions"][0]
+    terms["amount"] = 10_000_000
+    terms["stages"][0]["amount"] = 4_000_000
+    terms["stages"][1].update(amount=6_000_000, progress=[])
+    terms["lines"] = terms["lines"][1:]
+    for line, stage in zip(terms["lines"], terms["stages"], strict=True):
+        line["amount"] = line["parts"][0]["amount"] = stage["amount"]
+    plan["documents"][0]["amount"] = plan["documents"][0]["parts"][0]["amount"] = 4_000_000
+    operation = fixture["ledger"]["operations"][1]
+    fixture["ledger"]["operations"] = [operation]
+    operation["amount"] = operation["allocations"][0]["amount"] = 1_500_000
+    contract_db = root / "contract-experience" / "data.sqlite3"
+    assert contract_db.is_file()
+    drafts = {"company-directory-v1": fixture["companies"], "payments-ledger-v1": fixture["ledger"]}
     staff = root / "staff" / "data.sqlite3"
     settings = root / "settings" / "data.sqlite3"
     assert staff.is_file() and settings.is_file()
@@ -42,9 +62,22 @@ def main(action: str):
         with sqlite3.connect(staff) as conn:
             conn.execute("INSERT INTO records(id,title,payload,created_at,updated_at) VALUES (?,?,?,?,?)",
                          (record_id, name, json.dumps(payload, ensure_ascii=False), stamp, stamp))
+        with sqlite3.connect(contract_db) as conn:
+            conn.execute("INSERT INTO records(id,title,payload,created_at,updated_at) VALUES (?,?,?,?,?)",
+                         (row["id"], row["title"], json.dumps(contract, ensure_ascii=False), stamp, stamp))
+            for key, value in drafts.items():
+                conn.execute("INSERT INTO drafts(key,payload,updated_at) VALUES (?,?,?)",
+                             (key, json.dumps(value, ensure_ascii=False), stamp))
         with sqlite3.connect(settings) as conn:
             conn.execute("INSERT INTO drafts(key,payload,updated_at) VALUES (?,?,?)",
                          ("qa-upgrade-marker", '{"size":125}', stamp))
+    with sqlite3.connect(contract_db.as_uri()+"?mode=ro", uri=True) as conn:
+        saved = conn.execute("SELECT payload FROM records WHERE id=? AND archived=0", (row["id"],)).fetchone()
+        assert saved and json.loads(saved[0]) == contract
+        for key, value in drafts.items():
+            stored = conn.execute("SELECT payload FROM drafts WHERE key=?", (key,)).fetchone()
+            assert stored and json.loads(stored[0]) == value, key
+    print("PASS", action, "contract, counterparties and payment ledger are intact")
     assert attachment.read_bytes() == source
     with sqlite3.connect(staff.as_uri()+"?mode=ro", uri=True) as conn:
         title,body,archived = conn.execute("SELECT title,payload,archived FROM records WHERE id=?", (record_id,)).fetchone()
