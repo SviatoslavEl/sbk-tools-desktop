@@ -91,6 +91,7 @@ export async function testRegistry({ page, result, shot, kind, drag, visible }) 
   const save = card.getByRole("button", { name: entry.save, exact: true });
   const body = card.locator(".drawer-body");
   const saveTarget = await save.evaluate(el => window.qaTarget(el));
+  const inputTarget = await input.evaluate(el => window.qaTarget(el));
   await input.fill(entry.value);
   const box = await body.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -114,5 +115,6 @@ export async function testRegistry({ page, result, shot, kind, drag, visible }) 
   assert.equal(await read(), before);
   result.draftRetained = true;
   return [[target, "Выделить имя в ячейке и открыть нужную карточку клавишей " + entry.command],
+    [inputTarget, "Сверить точное значение поля после ошибки сохранения и прокрутки"],
     [saveTarget, "Проверить отказ тестового хранилища и сохранность ввода в форме"]];
 }

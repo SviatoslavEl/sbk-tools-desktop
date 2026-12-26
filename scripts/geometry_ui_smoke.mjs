@@ -158,6 +158,7 @@ async function copy({page, result, record, shot, kind}) {
   assert.equal(selected,expected);
   await page.bringToFront();
   const next = page.locator(".pay-contract-register .pay-register-name").nth(1);
+  const neighborTarget = await next.evaluate(el => window.qaTarget(el));
   const nextField = next.locator("span").first();
   const expectCard = async number => {
     const title = page.locator(".pc-detail-view h2").first();
@@ -176,6 +177,7 @@ async function copy({page, result, record, shot, kind}) {
 
   // A stage is another selectable button. Dragging must not toggle the row.
   const stage = page.locator(".pc-stages tbody .pc-pin button").first();
+  const stageTarget = await stage.evaluate(el => window.qaTarget(el));
   const stageText = await stage.innerText();
   const expanded = await stage.getAttribute("aria-expanded");
   assert.equal(await dragText(stage), stageText);
@@ -199,6 +201,8 @@ async function copy({page, result, record, shot, kind}) {
   await expectCard(record.payload.number);
   result.clickOtherRow = true;
   return [[target, "Выделить мышью и вставить через Ctrl+C и Ctrl+V, " + (kind === "number" ? "номер" : "заказчик")],
+    [stageTarget, "Выделить название без раскрытия, затем изменить состояние клавишей " + activation],
+    [neighborTarget, "Щёлкнуть внутри выделения и сверить номер соседнего договора в заголовке"],
     [target, "Открыть клавишей " + activation + " после выделения"],
     [target, "Перевыделить соседнюю строку, щёлкнуть внутри и вне выделения"]];
 }

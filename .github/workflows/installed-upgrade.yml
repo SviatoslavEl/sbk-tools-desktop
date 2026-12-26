@@ -60,6 +60,7 @@ jobs:
           gh run download $env:CANDIDATE_RUN -n 'SBK-Tools-Windows-x64-Installed' -D "$env:RUNNER_TEMP\candidate"
           if ($LASTEXITCODE -ne 0) { throw 'Installer is unavailable' }
       - name: Apply update to the original tree and verify data across two launches
+        id: installed_update
         if: env.CANDIDATE_RUN != ''
         shell: pwsh
         run: ./scripts/tests/upgrade_probe.ps1
@@ -83,6 +84,14 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: python -I scripts/tests/upgrade_proposals.py
+      - name: Confirm dashboard settings survive restart in two disposable profiles
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_dashboard_restart.ps1 -Revision $env:CANDIDATE_COMMIT
+      - name: Check staff history and archives on a copy of the isolated fixture
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_staff_extra.ps1
       - name: Save synthetic proposal checks
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
