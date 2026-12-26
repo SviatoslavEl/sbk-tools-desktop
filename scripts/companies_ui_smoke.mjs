@@ -5,6 +5,11 @@ import { createRequire } from "node:module";
 import { collectInteractions, emitQa } from "./interaction_probe.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
+// CI can run just the gaps from the previous acceptance run, or a comma-separated
+// subset of stage names. A normal invocation still includes the existing suite.
+const requested = process.env.SBK_COMPANY_STAGES || process.argv[2] || "all";
+const stagesRequested = new Set(requested.split(","));
+const stagesRun = new Set();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
 const key = "sbk-tools:draft:contract-experience:company-directory-v1";
 const results = [], failures = [];
@@ -17,16 +22,35 @@ const external = [0, 1, 2, 3, 4, 5, 6], internal = [7, 8], all = [...external, .
 const filtered = [0, 1, 3, 5, 6], marked = [0, 3, 6];
 
 async function preview(page, editor) {
-  // Retain the application's own permissions, filtering, fresh read and workbook builder.
-  // Intercept only the preview role and the unsupported native write boundary.
-  await page.route(/\/src\/lib\/storage\.ts(?:\?.*)?$/, async route => {
+  // Only preview adapters are substituted. The app still handles access, version
+  // comparison, updates, link resolution, form validation and export composition.
+  await page.route(/\/src\/lib\/(storage|networkDiagnostics|files)\.ts(?:\?.*)?$/, async route => {
     const response = await route.fetch();
     let body = await response.text();
-    if (!editor) body = body.replace("editor: true,", "editor: false,");
-    const writer = /async function writeXlsx\s*\([^)]*\)\s*\{/;
-    assert.ok(writer.test(body), "Не найден адаптер записи XLSX в Vite");
-    body = body.replace(writer, header => header +
-      '\nif (window.qaCompanySheets) { window.qaCompanySheets.push(structuredClone([arguments[0], arguments[1]])); return; }\n');
+    const before = (name, code) => {
+      const pattern = new RegExp("function " + name + "\\s*\\([^)]*\\)\\s*\\{");
+      assert.ok(pattern.test(body), "Не найден адаптер " + name);
+      body = body.replace(pattern, head => head + "\n" + code + "\n");
+    };
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("storage.ts")) {
+      body = body.replace("editor: true,", "editor: window.qaCompanyEditor ?? " + editor + ",");
+      before("writeXlsx", 'if (window.qaCompanySheets) { window.qaCompanySheets.push(structuredClone([arguments[0], arguments[1]])); return; }');
+      before("recordHistory", 'if (window.qaCompanyHistory && arguments[0] === "contract-experience") return structuredClone(window.qaCompanyHistory[arguments[1]] ?? []);');
+      before("copyAttachment", [
+        'if (window.qaCompanyFiles && arguments[1] === "contract-experience") {',
+        '  window.qaCompanyFiles.copies.push(arguments[0]);',
+        '  const f = window.qaCompanyFiles.meta[arguments[0]];',
+        '  if (!f || f.error) throw new Error(f?.error || "Нет такого тестового файла");',
+        '  return structuredClone(f);',
+        '}',
+      ].join("\n"));
+    } else if (path.endsWith("files.ts")) {
+      before("chooseOpenPath", "if (window.qaCompanyFiles) return window.qaCompanyFiles.picks.shift()?.[0] ?? null;");
+      before("chooseOpenPaths", "if (window.qaCompanyFiles) return window.qaCompanyFiles.picks.shift() ?? [];");
+    } else {
+      before("invoke", 'if (window.qaCompanyFiles && arguments[0] === "open_document_path") { window.qaCompanyFiles.opened.push(arguments[1].path); return Promise.resolve(); }');
+    }
     await route.fulfill({ response, body });
   });
   await page.goto("http://127.0.0.1:1428");
@@ -474,22 +498,697 @@ async function run(editor) {
     });
   }
 
+
+  // Extra stages are independent. Reset the isolated directory and records
+  // before each stage, including after a failure or a transfer to another tool.
+  const drafts = "sbk-tools:records:contract-experience";
+  const widthsKey = "sbk-registry-widths-counterparties-v1";
+  const field = (root, label) => root.getByLabel(label, { exact: true });
+  const save = btn(card, "Сохранить компанию");
+  const saveCopy = async (label, i, verify) => {
+    const before = (await read()).value.companies;
+    const id = companies[i].id;
+    const rest = list => list.filter(c => c.id !== id);
+    await check(save, label, async () => {
+      await hidden(card);
+      const after = (await read()).value.companies;
+      assert.deepEqual(rest(after), rest(before));
+      assert.equal(after.length, before.length);
+      const saved = after.find(c => c.id === id);
+      verify(saved);
+      await page.reload();
+      await expectRows(external);
+      assert.deepEqual((await read()).value.companies.find(c => c.id === id), saved);
+    });
+  };
+  async function seed(list = companies, withContract = false) {
+    await page.evaluate(async ({ key, list, withContract, drafts, widthsKey }) => {
+      const records = [];
+      if (withContract) {
+        const { emptyContract } = await import("/src/modules/contracts/types.ts");
+        const payload = {
+          ...emptyContract(), number: "QA-741", date: "2026-03-15", amount: 100000,
+          customer: list[3].name, customerCompanyId: list[3].id,
+          performingLegalEntity: list[7].name, performingLegalEntityId: list[7].id,
+        };
+        records.push({ id: "qa-contract", title: "QA-741", payload, archived: false,
+          updatedAt: list[0].updatedAt, createdAt: list[0].createdAt });
+      }
+      localStorage.setItem("sbk-tools:last-tool", "counterparties");
+      localStorage.setItem(key, JSON.stringify({ value: { schemaVersion: 3, companies: list }, savedAt: new Date().toISOString() }));
+      localStorage.setItem(drafts, JSON.stringify(records));
+      localStorage.removeItem(widthsKey);
+    }, { key, list, withContract, drafts, widthsKey });
+    await page.reload();
+    await expectRows(external);
+    assert.equal(await page.locator(".workspace-access-chip strong").innerText(), mode);
+  }
+
+  async function emptyAndRetry() {
+    const before = await digest();
+    await page.evaluate(({ key, drafts }) => {
+      localStorage.removeItem(key);
+      localStorage.removeItem(drafts);
+    }, { key, drafts });
+    const output = btn(registry, "Выгрузить в Excel");
+    for (let n = 0; n < 2; n++) {
+      await page.reload();
+      await registry.getByText("Справочник пока пуст", { exact: true }).waitFor();
+      await counts(0, 0);
+      assert.equal(await rows.count(), 0);
+      assert.equal(await add.isEnabled(), editor);
+      assert.equal(await output.isDisabled(), true);
+      assert.deepEqual(await digest(), [null, null]);
+    }
+    await page.evaluate(k => localStorage.setItem(k, '{"value":{"companies":null}}'), key);
+    await page.reload();
+    const warning = registry.getByRole("alert");
+    await warning.getByText("Не удалось прочитать справочник.", { exact: true }).waitFor();
+    assert.equal(await add.isDisabled(), true);
+    assert.equal(await output.isDisabled(), true);
+    assert.equal(await rows.count(), 0);
+    assert.equal((await digest())[0], '{"value":{"companies":null}}');
+    await page.evaluate(({ key, drafts, before }) => {
+      localStorage.setItem(key, before[0]);
+      localStorage.setItem(drafts, before[1]);
+    }, { key, drafts, before });
+    await check(btn(registry, "Повторить чтение"), "восстановить список после ошибки чтения и проверить права", async () => {
+      await hidden(warning);
+      await expectRows(external);
+      await counts(7, 0);
+      assert.equal(await add.isEnabled(), editor);
+      assert.equal(await output.isEnabled(), true);
+      await page.reload();
+      await expectRows(external);
+      assert.deepEqual(await digest(), before);
+    });
+  }
+
+  async function pageSizes() {
+    const large = Array.from({ length: 205 }, (_, i) => ({
+      ...companies[0], id: "list-" + i, inn: String(1000000000 + i),
+      name: "Проверка " + String(i + 1).padStart(3, "0"),
+    }));
+    await page.evaluate(({ key, large }) => {
+      localStorage.setItem(key, JSON.stringify({ value: { schemaVersion: 3, companies: large }, savedAt: new Date().toISOString() }));
+    }, { key, large });
+    await page.reload();
+    await rows.nth(24).waitFor();
+    const buttons = label => btn(registry, label);
+    const before = await digest();
+    const available = await sizes.locator("option").evaluateAll(options => options.map(o => Number(o.value)));
+    assert.deepEqual(available, [2, 10, 25, 50, 100]);
+    // The existing 2-row test already covers first/middle/last and return.
+    for (const size of available.filter(v => v !== 2)) {
+      const total = Math.ceil(large.length / size);
+      const verify = async n => {
+        await registry.getByText(n + " из " + total, { exact: true }).waitFor();
+        await counts(large.length, 0);
+        const expected = large.slice((n - 1) * size, n * size).map(c => c.name);
+        assert.deepEqual(await rows.locator(".sticky-cell strong").allTextContents(), expected);
+        assert.equal(await buttons("Назад").isDisabled(), n === 1);
+        assert.equal(await buttons("Далее").isDisabled(), n === total);
+      };
+      await check(sizes, "показать первые " + size + " из 205, сверить все имена", () => verify(1), choose(String(size)));
+      for (let n = 2; n <= total; n++) {
+        await check(buttons("Далее"), "сверить каждую строку страницы " + n + " из " + total, () => verify(n));
+      }
+      await check(buttons("Назад"), "вернуться с последней страницы без смещения строк", () => verify(total - 1));
+    }
+    assert.deepEqual(await digest(), before);
+  }
+
+  async function columnWidths() {
+    const before = await digest();
+    const grips = table.getByRole("separator");
+    const keys = ["name", "details", "decisionMakers", "authorizedSigners", "contacts", "relations"];
+    const values = () => grips.evaluateAll(list => list.map(el => Number(el.getAttribute("aria-valuenow"))));
+    const saved = () => page.evaluate(k => JSON.parse(localStorage.getItem(k)), widthsKey);
+    const baseline = await values();
+    assert.equal(baseline.length, 6);
+    const widths = {};
+    for (const [i, id] of keys.entries()) {
+      const grip = grips.nth(i);
+      await grip.evaluate(g => g.scrollIntoView({ block: "nearest", inline: "center" }));
+      await grip.hover();
+      const bounds = await grip.boundingBox();
+      const x = Math.floor(bounds.x + bounds.width / 2), y = Math.floor(bounds.y + bounds.height / 2);
+      const width = Number(await grip.getAttribute("aria-valuenow"));
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(x + 24, y, { steps: 4 });
+        assert.deepEqual((await saved()) || {}, widths, "Запись ширины до отпускания кнопки");
+      } finally { await page.mouse.up(); }
+      widths[id] = width + 24;
+      assert.deepEqual(await saved(), widths);
+      assert.equal((await values())[i], widths[id]);
+      assert.equal(await table.locator("col").nth(i + 1).evaluate(c => c.style.width), widths[id] + "px");
+    }
+    await page.reload();
+    await expectRows(external);
+    assert.deepEqual(await values(), Object.values(widths));
+    const reset = btn(registry, "Сбросить ширину");
+    await check(reset, "сбросить все шесть ширин и проверить повторный запуск списка", async () => {
+      await hidden(reset);
+      assert.deepEqual(await saved(), {});
+      assert.deepEqual(await values(), baseline);
+      await page.reload();
+      await expectRows(external);
+      assert.deepEqual(await values(), baseline);
+      assert.deepEqual(await digest(), before);
+    });
+  }
+
+  async function scrollAndCopy() {
+    const before = await digest();
+    const scroll = registry.getByRole("region", { name: "Список контрагентов" });
+    try {
+      await page.setViewportSize({ width: 1000, height: 610 });
+      await scroll.focus();
+      assert.equal(await scroll.evaluate(el => el === document.activeElement), true);
+      await scroll.hover();
+      await page.mouse.wheel(2200, 2200);
+      await page.waitForFunction(() => {
+        const s = document.querySelector(".counterparties-tool .table-scroll");
+        return s.scrollLeft > 0 && s.scrollTop > 0;
+      });
+      await page.mouse.wheel(-2200, -2200);
+      await page.waitForFunction(() => {
+        const s = document.querySelector(".counterparties-tool .table-scroll");
+        return s.scrollLeft === 0 && s.scrollTop === 0;
+      });
+      const first = btn(table, name(0));
+      await first.hover();
+      assert.equal(await first.evaluate(el => el.matches(":hover")), true);
+      await first.focus();
+      await page.keyboard.press("Shift+Tab");
+      assert.equal(await tick(0).evaluate(el => el === document.activeElement), true);
+      await page.keyboard.press("Tab");
+      assert.equal(await first.evaluate(el => el === document.activeElement), true);
+      // Use the browser's own copy and paste events with an isolated clipboard.
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:1428" });
+      await page.evaluate(() => navigator.clipboard.writeText("qa-clipboard-empty"));
+      const details = rows.first().locator("td").nth(2);
+      await details.evaluate((el, inn) => {
+        const target = Array.from(el.childNodes).find(n => n.nodeType === Node.TEXT_NODE && n.data.includes(inn));
+        const start = target.data.indexOf(inn);
+        const range = document.createRange();
+        range.setStart(target, start);
+        range.setEnd(target, start + inn.length);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+      }, companies[0].inn);
+      await page.keyboard.press("Control+c");
+      const copy = await page.evaluate(() => navigator.clipboard.readText());
+      assert.equal(copy, companies[0].inn);
+      await check(search, "вставить скопированный ИНН, проверить единственную строку", async () => {
+        await expectRows([0]);
+        assert.ok((await search.inputValue()).includes(companies[0].inn));
+        assert.deepEqual(await digest(), before);
+      }, async input => {
+        await input.focus();
+        await page.keyboard.press("Control+v");
+      });
+    } finally { await page.setViewportSize({ width: 1366, height: 768 }); }
+  }
+
+  async function historyAfterSort() {
+    // The browser's history adapter normally returns []. Supply snapshots by ID,
+    // leaving the real history dialog and save/restore handlers in place.
+    const before = await digest();
+    await page.evaluate(list => {
+      window.qaCompanyHistory = Object.fromEntries(list.map((c, i) => ["company:" + c.id, [{
+        id: i + 1, action: "updated", createdAt: c.updatedAt,
+        snapshot: { ...c, address: "Адрес версии " + i },
+      }]]));
+    }, companies);
+    const order = [...filtered].reverse();
+    await search.fill("Подборка");
+    await expectRows(filtered);
+    await table.locator(".sortable-header").first().press("Enter");
+    await expectRows(order);
+    const loadHistory = async (parent, i) => {
+      const title = "История изменений: " + name(i);
+      const history = dialog(title);
+      const restore = btn(history, "Восстановить это состояние");
+      await check(btn(parent, title), "сопоставить адрес версии с выбранной строкой и проверить права", async () => {
+        await history.locator("tbody tr").waitFor();
+        assert.deepEqual(await history.locator("tbody tr > *").allTextContents(), ["Адрес", "Адрес версии " + i, companies[i].address]);
+        assert.equal(await restore.isEnabled(), editor);
+        assert.equal(await history.locator(".history-entry-list button[aria-pressed=true]").count(), 1);
+      });
+      return { history, restore, close: btn(history, "Закрыть окно «" + title + "»") };
+    };
+    for (const [pos, i] of [[0, 6], [2, 3], [4, 0]]) {
+      const { history, close } = await loadHistory(rows.nth(pos), i);
+      await close.click();
+      await hidden(history);
+      await expectRows(order);
+    }
+    assert.deepEqual(await digest(), before);
+    if (!editor) {
+      const active = await openCard(3, openButton(3));
+      const { history, close } = await loadHistory(active, 3);
+      await history.getByText(/Просмотр истории доступен/).waitFor();
+      await close.click();
+      await hidden(history);
+      await active.waitFor();
+      assert.ok((await active.innerText()).includes(companies[3].address));
+      assert.deepEqual(await digest(), before);
+      return;
+    }
+    const { restore } = await loadHistory(rows.nth(2), 3);
+    const confirm = dialog("Вернуть сохранённое состояние?");
+    await check(restore, "показать подтверждение до записи прежней версии", async () => {
+      await confirm.waitFor();
+      assert.deepEqual(await digest(), before);
+    });
+    await check(btn(confirm, "Отмена"), "оставить текущую версию и выбор", async () => {
+      await hidden(confirm);
+      await restore.waitFor();
+      assert.deepEqual(await digest(), before);
+    });
+    await restore.click();
+    await check(btn(confirm, "Восстановить"), "вернуть прежний адрес только выбранной компании и перечитать карточку", async () => {
+      await hidden(confirm);
+      const saved = (await read()).value.companies;
+      assert.deepEqual(saved.filter(c => c.id !== companies[3].id), companies.filter((_, i) => i !== 3));
+      assert.equal(saved.find(c => c.id === companies[3].id).address, "Адрес версии 3");
+      await page.reload();
+      await expectRows(external);
+      await openButton(3).click();
+      assert.equal(await field(card, "Адрес").inputValue(), "Адрес версии 3");
+    });
+  }
+
+  const expand = async title => {
+    const toggle = btn(card, "Раскрыть: " + title);
+    const block = card.locator(".collapsible-editor-block").filter({ has: btn(page, "Свернуть: " + title) });
+    await check(toggle, "показать поля выбранного блока", () => block.locator(".collapsible-editor-content").waitFor());
+  };
+  const contactBlocks = card.locator(".collapsible-editor-block").filter({ has: page.locator('input[type="email"]') });
+  const primary = root => field(root, "Основной контакт");
+  async function contactsAndLinks() {
+    const who = "Тестовый контакт П. П.", position = "Координатор", note = "Звонок «по заявке» № 7";
+    const second = "Второй контакт";
+    const active = await openCard(3, openButton(3));
+    if (!editor) {
+      const labels = await active.locator(".registry-read-fields dd").allTextContents();
+      for (const value of [who, position, note, second, name(6), "Иная связь"]) assert.ok(labels.includes(value));
+      const blocks = active.locator(".registry-read-fields");
+      assert.ok((await blocks.filter({ hasText: who }).innerText()).includes("Нет"));
+      assert.ok((await blocks.filter({ hasText: second }).innerText()).includes("Да"));
+      for (const label of ["Удалить связь", "Добавить связь", "Добавить ЛПР", "Удалить ЛПР"]) assert.equal(await btn(active, label).count(), 0);
+      return;
+    }
+    const first = contactBlocks.nth(0), last = contactBlocks.nth(1);
+    await expand(companies[3].decisionMakers[0].fullName);
+    for (const [label, value] of [["ФИО", who], ["Должность", position], ["Примечание", note]]) {
+      await check(field(first, label), "проверить значение контакта и состояние формы", async () => {
+        assert.equal(await field(first, label).inputValue(), value);
+        await card.getByText("Есть несохранённые изменения", { exact: true }).waitFor();
+      }, fill(value));
+    }
+    await check(btn(card, "Добавить ЛПР"), "добавить незаполненный второй контакт", async () => {
+      assert.equal(await field(last, "ФИО").inputValue(), "");
+      assert.equal(await primary(last).isChecked(), false);
+      assert.equal(await primary(first).isChecked(), true);
+    });
+    await field(last, "ФИО").fill(second);
+    await check(primary(last), "назначить второго основным, снять признак с первого", async () => {
+      assert.equal(await primary(last).isChecked(), true);
+      assert.equal(await primary(first).isChecked(), false);
+    });
+    await expand(name(0));
+    const relation = field(card, "Связанная компания");
+    await check(btn(card, "Удалить связь"), "убрать связь с прежним контрагентом", async () => {
+      await card.getByText("Связи не указаны.", { exact: true }).waitFor();
+      assert.equal(await relation.count(), 0);
+    });
+    await check(btn(card, "Добавить связь"), "проверить исключение самой компании и закрытых записей", async () => {
+      const ids = await relation.locator("option").evaluateAll(options => options.filter(o => !o.disabled).map(o => o.value));
+      for (const i of [3, 9, 10]) assert.ok(!ids.includes(companies[i].id));
+      assert.ok(ids.includes(companies[6].id));
+    });
+    await check(relation, "переназначить связь по идентификатору", async () => {
+      assert.equal(await relation.inputValue(), companies[6].id);
+      await btn(card, "Свернуть: " + name(6)).waitFor();
+    }, choose(companies[6].id));
+    await field(card, "Тип связи").selectOption("Иная связь");
+    await saveCopy("сохранить состав ЛПР и новую связь, проверить ID после перезагрузки", 3, saved => {
+      assert.deepEqual(saved.decisionMakers[0], { ...companies[3].decisionMakers[0], fullName: who, position, notes: note, isPrimary: false });
+      assert.equal(saved.decisionMakers.length, 2);
+      assert.equal(saved.decisionMakers[1].fullName, second);
+      assert.equal(saved.decisionMakers[1].isPrimary, true);
+      assert.equal(saved.affiliations.length, 1);
+      assert.equal(saved.affiliations[0].targetCompanyId, companies[6].id);
+      assert.equal(saved.affiliations[0].type, "Иная связь");
+    });
+    await openButton(3).click();
+    await expand(name(6));
+    assert.equal(await relation.inputValue(), companies[6].id);
+    await expand(who);
+    assert.equal(await field(first, "Должность").inputValue(), position);
+    assert.equal(await field(first, "Примечание").inputValue(), note);
+    assert.equal(await primary(first).isChecked(), false);
+    await expand(second);
+    assert.equal(await primary(last).isChecked(), true);
+    const keeper = (await read()).value.companies.find(c => c.id === companies[3].id).decisionMakers[1];
+    await check(btn(first, "Удалить ЛПР"), "убрать только первого контакта и сохранить основного", async () => {
+      assert.equal(await contactBlocks.count(), 1);
+      assert.equal(await field(first, "ФИО").inputValue(), second);
+      assert.equal(await primary(first).isChecked(), true);
+    });
+    await saveCopy("проверить отсутствие удалённого ЛПР и ID основного", 3, saved => assert.deepEqual(saved.decisionMakers, [keeper]));
+  }
+
+  async function licenseDates() {
+    const active = await openCard(2, openButton(2));
+    const before = await digest();
+    if (!editor) {
+      const texts = await active.locator(".registry-read-document dd").allTextContents();
+      for (const item of ["Лицензия", "28.02.2028", "01.03.2028"]) assert.ok(texts.includes(item));
+      assert.equal(await active.getByText("Проверить лицензию для закупки").count(), 0);
+      return;
+    }
+    const summary = card.getByText("Проверить лицензию для закупки", { exact: true });
+    const panel = card.locator("details").filter({ hasText: "Проверить лицензию для закупки" });
+    const message = panel.getByRole("status");
+    await check(summary, "раскрыть условия лицензии и проверить подсказку", async () => {
+      assert.match(await message.innerText(), /Укажите область действия/);
+    });
+    const scope = field(panel, "Область действия"), clauses = field(panel, "Нужные пункты через запятую");
+    await scope.fill("  ПрОеКт  ");
+    await clauses.fill("1, 3");
+    for (const [date, eligible] of [["2028-02-27", false], ["2028-02-28", true], ["2028-02-29", true], ["2028-03-01", true], ["2028-03-02", false]]) {
+      await check(field(panel, "Контрольная дата"), "проверить действие лицензии на " + date, async () => {
+        assert.match(await message.innerText(), eligible ? /^Подходит/ : /^Нет совпадения/);
+      }, fill(date));
+    }
+    await field(panel, "Контрольная дата").fill("2028-02-29");
+    await check(clauses, "отклонить пункт вне лицензии", async () => assert.match(await message.innerText(), /^Нет совпадения/), fill("1, 5"));
+    await clauses.fill("1");
+    assert.match(await message.innerText(), /^Подходит/);
+    await check(scope, "отклонить чужую область лицензии", async () => assert.match(await message.innerText(), /^Нет совпадения/), fill("Производство"));
+    await btn(card, "Отмена").click();
+    await hidden(card);
+    assert.deepEqual(await digest(), before);
+  }
+
+  async function paymentLink() {
+    const before = await digest();
+    const active = await openCard(3, openButton(3));
+    const links = active.locator(".company-payment-links");
+    const payment = btn(links, "Договор QA-741");
+    await check(links.locator("summary"), "проверить единственную ссылку на договор этой компании", async () => {
+      await payment.waitFor();
+      assert.equal(await links.getByRole("button").count(), 1);
+      assert.equal(await payment.isEnabled(), true);
+    });
+    if (editor) {
+      const address = field(card, "Адрес");
+      await check(address, "заблокировать переход к оплатам до сохранения или отмены", async () => {
+        assert.equal(await payment.isDisabled(), true);
+        assert.equal(await address.inputValue(), "Несохранённый адрес");
+        assert.deepEqual(await digest(), before);
+      }, fill("Несохранённый адрес"));
+      await address.fill(companies[3].address);
+      assert.equal(await payment.isEnabled(), true);
+    }
+    await check(payment, "перейти к этапам именно указанного договора и заказчика", async () => {
+      await hidden(active);
+      const heading = page.locator(".pc-detail-view h2").first();
+      await heading.waitFor();
+      const text = await heading.innerText();
+      assert.ok(text.includes("QA-741") && text.includes(name(3)), text);
+      assert.deepEqual(await digest(), before);
+    });
+  }
+
+  async function switchRole() {
+    const before = await digest();
+    const active = await openCard(0, openButton(0));
+    const address = field(card, "Адрес");
+    const draft = "Правка до смены роли";
+    if (editor) await address.fill(draft);
+    for (const writable of [!editor, editor]) {
+      await page.evaluate(value => {
+        window.qaCompanyEditor = value;
+        window.dispatchEvent(new Event("focus"));
+      }, writable);
+      const role = writable ? "Режим редактора" : "Режим просмотра";
+      await page.locator(".workspace-access-chip strong").filter({ hasText: role }).waitFor();
+      await active.waitFor();
+      if (editor) {
+        assert.equal(await address.inputValue(), draft);
+        assert.equal(await address.isEnabled(), writable);
+        assert.equal(await save.isEnabled(), writable);
+        if (!writable) await active.getByText(/Редактирование недоступно/).waitFor();
+      } else {
+        assert.equal(await btn(active, "Сохранить компанию").count(), 0);
+        assert.equal(await active.locator("input:enabled,textarea:enabled,select:enabled").count(), 0);
+      }
+      assert.deepEqual(await digest(), before);
+    }
+    if (!editor) {
+      await btn(active, "Закрыть просмотр").click();
+      await hidden(active);
+      assert.equal(await add.isDisabled(), true);
+    } else {
+      await saveCopy("сохранить прежний ввод после возврата прав", 0, c => assert.equal(c.address, draft));
+    }
+  }
+
+  async function globalSearch() {
+    const before = await digest();
+    const global = page.locator(".global-search");
+    await btn(page, "Глобальный поиск").click();
+    await global.locator("select").first().selectOption("counterparties");
+    await global.locator("select").nth(1).selectOption("inn");
+    const input = global.locator("input").first();
+    const results = global.locator(".search-result");
+    await check(input, "найти внутреннюю компанию по полному ИНН", async () => {
+      await results.getByText(name(7), { exact: true }).waitFor();
+      assert.equal(await results.count(), 1);
+    }, fill(companies[7].inn));
+    await check(results, "перейти из поиска к внутренней карточке с тем же ИНН", async () => {
+      await hidden(global);
+      const active = editor ? card : dialog("Просмотр: " + name(7));
+      await active.waitFor();
+      assert.equal(await active.locator("header h2").first().innerText(), name(7));
+      if (editor) assert.equal(await field(active, "ИНН").inputValue(), companies[7].inn);
+      else assert.ok((await active.innerText()).includes(companies[7].inn));
+      await btn(active, editor ? "Отмена" : "Закрыть просмотр").click();
+      await hidden(active);
+      await expectRows(internal);
+      assert.deepEqual(await digest(), before);
+    });
+  }
+
+  async function excerptToDraft() {
+    // No model or external endpoint. The only permitted IPC request is the
+    // fixed readiness probe. Restore the browser adapter before local search.
+    const before = await digest();
+    await page.locator(".topbar .workspace-chat-button").click();
+    const pane = page.locator(".workspace-chat-pane");
+    const composer = field(pane, "Сообщение для ИИ");
+    await composer.fill("Тестовый вопрос");
+    await composer.press("Enter");
+    await btn(pane, "Qwen через Ollama").click();
+    await btn(pane, "Сохранить подключение").click();
+    await page.evaluate(async () => {
+      const { getWorkspaceInfo } = await import("/src/lib/storage.ts");
+      const workspace = await getWorkspaceInfo();
+      window.qaProbes = [];
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: () => 1, unregisterCallback: () => {},
+        async invoke(cmd, args) {
+          if (cmd === "workspace_info") return workspace;
+          if (cmd === "test_intelligence_connection") return { models: ["qwen3:4b"], message: "Тест" };
+          if (cmd === "run_intelligence_chat") {
+            const text = args.turns.at(-1).content;
+            window.qaProbes.push(text);
+            if (text === "Проверка связи. Ответь только словом ОК.") return { text: "ОК", truncated: false };
+          }
+          throw new Error("Запрос за пределами изолированной проверки");
+        },
+      };
+    });
+    try {
+      await btn(pane, "Проверить подключение").click();
+      await pane.locator(".iw-model-connected").waitFor();
+      assert.deepEqual(await page.evaluate(() => window.qaProbes), ["Проверка связи. Ответь только словом ОК."]);
+    } finally { await page.evaluate(() => { delete window.__TAURI_INTERNALS__; }); }
+    await btn(pane, "Перейти в чат").click();
+    await pane.locator(".iw-chat-tools summary").click();
+    await btn(pane, "Поиск по реестрам").click();
+    const global = page.locator(".global-search");
+    await global.locator("select").first().selectOption("counterparties");
+    await global.locator("select").nth(1).selectOption("inn");
+    await global.locator("input").first().fill(companies[0].inn);
+    await check(btn(global, "Вставить в чат фрагмент «" + name(0) + "»"), "добавить найденную компанию только в локальный черновик чата", async () => {
+      await hidden(global);
+      const text = await composer.inputValue();
+      assert.ok(text.includes("Тестовый вопрос") && text.includes("Контрагенты · " + name(0)));
+      assert.ok(text.includes(companies[0].inn) && !text.includes(companies[1].inn));
+      assert.deepEqual(await digest(), before);
+    });
+  }
+
+  function file(name, hash = "b") {
+    return { fileName: name, relativePath: "attachments/contract-experience/qa/" + name,
+      mimeType: "application/pdf", sha256: hash.repeat(64), sizeBytes: 8192 };
+  }
+  async function fileAdapter(picks, available) {
+    await page.evaluate(({ picks, available }) => {
+      window.qaCompanyFiles = { picks, copies: [], opened: [], meta: available };
+    }, { picks, available });
+  }
+  const pickedFiles = () => page.evaluate(() => window.qaCompanyFiles);
+  const openFile = (target, item) => check(target, "проверить путь запроса на открытие вложения", async () => {
+    const { opened } = await pickedFiles();
+    assert.equal(opened.length, 1);
+    assert.ok(opened[0].endsWith("/" + item.relativePath));
+  });
+
+  async function signers() {
+    const initial = file("Доверенность.pdf");
+    const replacement = file("Доверенность-2.pdf", "c");
+    await fileAdapter([[replacement.fileName]], { [replacement.fileName]: replacement });
+    await btn(registry, "Внутренние").click();
+    await expectRows(internal);
+    const active = await openCard(7, openButton(7));
+    if (!editor) {
+      await openFile(btn(active, "Открыть " + initial.fileName), initial);
+      assert.equal(await btn(active, "Удалить подписанта").count(), 0);
+      assert.equal(await btn(active, "Заменить доверенность").count(), 0);
+      return;
+    }
+    const signer = companies[7].authorizedSigners[0];
+    await expand(signer.fullName);
+    await openFile(btn(active, "Открыть"), initial);
+    await check(btn(card, "Заменить доверенность"), "обновить имя файла по данным тестового адаптера", async () => {
+      await card.locator(".document-file").getByText(/Доверенность-2\.pdf/).waitFor();
+      assert.deepEqual((await pickedFiles()).copies, [replacement.fileName]);
+    });
+    await saveCopy("сохранить замену доверенности того же подписанта", 7, c => {
+      assert.deepEqual(c.authorizedSigners, [{ ...signer, document: replacement }]);
+    });
+    await btn(registry, "Внутренние").click();
+    await expectRows(internal);
+    await openButton(7).click();
+    await expand(signer.fullName);
+    await card.locator(".document-file").getByText(/Доверенность-2\.pdf/).waitFor();
+    await check(btn(card, "Удалить подписанта"), "убрать единственного подписанта", async () => {
+      await card.getByText("Подписанты по доверенности не указаны.", { exact: true }).waitFor();
+    });
+    await saveCopy("перечитать пустой список подписантов", 7, c => assert.deepEqual(c.authorizedSigners, []));
+  }
+
+  async function documentCommands() {
+    const active = await openCard(2, openButton(2));
+    const license = file("Лицензия.pdf"), replacement = file("Перевыпуск.pdf", "d");
+    const oversized = "Слишком большой.pdf";
+    await fileAdapter([[], ["Неверный.exe", oversized], [replacement.fileName]], {
+      [oversized]: { error: "Тестовый отказ адаптера при превышении 100 МБ" },
+      [replacement.fileName]: replacement,
+    });
+    if (!editor) {
+      await openFile(btn(active, "Открыть " + license.fileName), license);
+      for (const command of ["Добавить файлы", "Заменить файл", "Убрать из карточки"]) assert.equal(await btn(active, command).count(), 0);
+      return;
+    }
+    const docs = active.locator(".company-documents");
+    const addFiles = btn(docs, "Добавить файлы");
+    const before = await digest();
+    await check(addFiles, "отменить выбор файла в адаптере без изменения карточки", async () => {
+      const adapter = await pickedFiles();
+      assert.equal(adapter.picks.length, 2);
+      assert.deepEqual(adapter.copies, []);
+      assert.deepEqual(await digest(), before);
+      assert.equal(await docs.locator(".collapsible-editor-block").count(), 1);
+    });
+    await check(addFiles, "отсеять расширение до копирования и отобразить тестовый отказ по размеру", async () => {
+      const error = await docs.getByRole("alert").innerText();
+      assert.ok(error.includes("Неподдерживаемый формат") && error.includes("100 МБ"));
+      assert.deepEqual((await pickedFiles()).copies, [oversized]);
+      assert.equal(await docs.locator(".collapsible-editor-block").count(), 1);
+      assert.deepEqual(await digest(), before);
+    });
+    await expand("Лицензия");
+    await openFile(btn(docs, "Открыть " + license.fileName), license);
+    await check(btn(docs, "Заменить файл"), "снять подтверждение сверки при замене файла", async () => {
+      await btn(docs, "Открыть " + replacement.fileName).waitFor();
+      assert.equal(await field(docs, "Владелец и условия сверены с файлом").isChecked(), false);
+    });
+    await saveCopy("перечитать новую ссылку на документ без устаревшей сверки", 2, c => {
+      assert.equal(c.documents.length, 1);
+      assert.equal(c.documents[0].relativePath, replacement.relativePath);
+      assert.equal(c.documents[0].sha256, replacement.sha256);
+      assert.equal(c.documents[0].checkedHash, undefined);
+      assert.equal(c.documents[0].ownerId, undefined);
+    });
+    await openButton(2).click();
+    await expand("Перевыпуск");
+    const confirm = dialog("Убрать документ из карточки?");
+    const remove = btn(docs, "Убрать из карточки");
+    await remove.click();
+    await check(btn(confirm, "Отмена"), "оставить заменённый документ в форме", async () => {
+      await hidden(confirm);
+      await btn(docs, "Открыть " + replacement.fileName).waitFor();
+    });
+    await remove.click();
+    await check(btn(confirm, "Убрать"), "снять документ с карточки", () => docs.getByText("Документы компании (0)", { exact: true }).waitFor());
+    await saveCopy("перечитать пустой список документов", 2, c => assert.deepEqual(c.documents, []));
+  }
+
+  async function prepare(stage) {
+    const list = structuredClone(companies);
+    if (stage === contactsAndLinks && !editor) {
+      const c = list[3], person = c.decisionMakers[0];
+      Object.assign(person, { fullName: "Тестовый контакт П. П.", position: "Координатор", notes: "Звонок «по заявке» № 7", isPrimary: false });
+      c.decisionMakers.push({ ...person, id: "p12", fullName: "Второй контакт", isPrimary: true });
+      c.affiliations[0].targetCompanyId = companies[6].id;
+    }
+    if (stage === licenseDates || stage === documentCommands) {
+      const attachment = file("Лицензия.pdf");
+      list[2].documents = [{ ...attachment, id: "doc-1", type: "Лицензия", name: "Лицензия", ownerId: list[2].id,
+        number: "QA-98", issuedAt: "2028-02-28", expiresAt: "2028-03-01", notes: "",
+        licenseScope: "Проект", clauses: ["1", "3"], checkedHash: attachment.sha256 }];
+    }
+    if (stage === signers) list[7].authorizedSigners[0].document = file("Доверенность.pdf");
+    await seed(list, stage === paymentLink);
+  }
+
   try {
     companies = await preview(page, editor);
-    const original = await digest();
-    const stages = [filtersAndSort, inspectCards, selectionAndExport, chatPane, changeCompany];
-    if (editor) stages.push(archiveAndRestore, createBranch);
-    for (const stage of stages) {
+    const base = [filtersAndSort, inspectCards, selectionAndExport, chatPane, changeCompany];
+    if (editor) base.push(archiveAndRestore, createBranch);
+    const extra = [emptyAndRetry, pageSizes, columnWidths, scrollAndCopy, historyAfterSort, contactsAndLinks,
+      licenseDates, signers, documentCommands, switchRole, globalSearch, paymentLink, excerptToDraft];
+    for (const stage of [...base, ...extra]) {
+      const group = extra.includes(stage) ? "extra" : "base";
+      if (![group, "all", stage.name].some(s => stagesRequested.has(s))) continue;
+      stagesRun.add(stage.name);
+      const start = results.length;
       try {
         // Reset session-only filters between independent stages. Stored records survive reloads.
-        if (stage !== stages[0]) await page.reload();
-        await expectRows(external);
-        assert.equal(await page.locator(".workspace-access-chip strong").innerText(), mode);
+        if (group === "extra") await prepare(stage);
+        else {
+          if (stage !== base[0]) await page.reload();
+          await expectRows(external);
+          assert.equal(await page.locator(".workspace-access-chip strong").innerText(), mode);
+        }
+        const original = await digest();
         await stage();
-        if (!editor) assert.deepEqual(await digest(), original);
+        if (!editor && stage !== pageSizes) assert.deepEqual(await digest(), original);
+        assert.deepEqual(errors, []);
+        console.log("Companies stage passed", mode, stage.name, results.length - start);
       } catch (error) {
+        results.length = start;
         failures.push(mode + " / " + stage.name);
-        console.error(mode, stage.name, String(error).slice(0, 1200));
+        console.error(mode, stage.name, String(error.stack || error).slice(0, 1400));
       }
     }
     assert.deepEqual(errors, []);
@@ -500,6 +1199,8 @@ async function run(editor) {
 
 try {
   for (const editor of [false, true]) await run(editor);
+  for (const name of stagesRequested) assert.ok(["all", "base", "extra"].includes(name) || stagesRun.has(name), "Неизвестный сценарий " + name);
+  assert.ok(stagesRun.size > 0);
   assert.deepEqual(failures, []);
   console.log("Companies UI: verified interactions", results.length);
 } finally {
