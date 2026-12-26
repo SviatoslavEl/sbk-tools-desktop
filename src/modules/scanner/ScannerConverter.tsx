@@ -35,6 +35,7 @@ export function ScannerConverter({ active, blocked, busy, onBusyChange, dropHand
   const [pageProgress, setPageProgress] = useState<ScannerProgress | null>(null);
   const currentJob = useRef("");
   const gate = useRef(new ScannerSingleFlight());
+  const picker = useRef(new ScannerSingleFlight());
   const matching = (path: string) => converterSourceMatches(path, formats[format]);
   const queue = paths.filter((path) => !matching(path));
   const resultCount = Object.values(outcomes).reduce((count, outcome) => count + (outcome.paths?.length || 0), 0);
@@ -56,21 +57,23 @@ export function ScannerConverter({ active, blocked, busy, onBusyChange, dropHand
       if (currentJob.current === payload.jobId && payload.event.type === "progress") setPageProgress(payload.event);
     }), () => undefined), [active]);
 
-  const selectFiles = async () => {
+  const selectFiles = () => picker.current.run(async () => {
+    if (blocked || busy || gate.current.busy) return;
     try { append(await chooseOpenPaths("Выберите файлы для конвертации", converterSourceExtensions)); }
     catch (reason) { setError(`Не удалось выбрать файлы. ${String(reason)}`); }
-  };
+  });
 
-  const selectDirectory = async () => {
+  const selectDirectory = () => picker.current.run(async () => {
+    if (blocked || busy || gate.current.busy) return;
     try {
       const selected = await chooseDirectory("Выберите папку для результатов конвертации");
       if (selected && !gate.current.busy) { setDirectory(selected); setOutcomes({}); setError(""); }
     } catch (reason) { setError(`Не удалось выбрать папку. ${String(reason)}`); }
-  };
+  });
 
   const convert = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (blocked || busy || !directory || !queue.length) return;
+    if (blocked || busy || picker.current.busy || !directory || !queue.length) return;
     void gate.current.run(async () => {
       onBusyChange(true);
       setError("");

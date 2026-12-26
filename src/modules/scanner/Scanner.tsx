@@ -240,6 +240,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   const [splitOutcomes, setSplitOutcomes] = useState<BatchOutcome[]>([]);
   const splitPlan = useRef<SplitPlan | null>(null);
   const documentSaveGate = useRef(new ScannerSingleFlight());
+  const filePickerGate = useRef(new ScannerSingleFlight());
   const [batchDirectory, setBatchDirectory] = useState("");
   const [batchPlanning, setBatchPlanning] = useState(false);
   const batchCancelled = useRef(false);
@@ -593,10 +594,25 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [compressionMode, dpi, quality]);
 
+  const pickFiles = async <T,>(choose: () => Promise<T>) => {
+    if (activeJobRef.current || mergeInspecting || intelligenceOcrBusy.current) return;
+    const generation = previewSession.current?.sourceGeneration;
+    const current = () => intelligenceOcrMounted.current && !networkAccessIsPaused()
+      && workspaceModeRef.current === workspaceMode && !activeJobRef.current
+      && generation === previewSession.current?.sourceGeneration;
+    return filePickerGate.current.run(async () => {
+      try {
+        const selected = await choose();
+        return current() ? selected : undefined;
+      } catch (reason) {
+        if (current()) setError(`Не удалось выбрать файл или папку. Проверьте доступ и повторите выбор. ${String(reason)}`, workspaceMode);
+      }
+    });
+  };
   const chooseDocument = async () => {
     if (intelligenceOcrBusy.current) { setError("Дождитесь завершения загрузки документа для OCR, затем замените файл."); return; }
     if (activeJobRef.current || mergeInspecting) { setError("Дождитесь завершения текущей обработки, затем замените файл."); return; }
-    const path = await chooseOpenPath(`Выберите ${scannerSourceFormats}`, scannerSourceExtensions);
+    const path = await pickFiles(() => chooseOpenPath(`Выберите ${scannerSourceFormats}`, scannerSourceExtensions));
     if (!path) return;
     await openDocumentPath(path);
   };
@@ -712,8 +728,8 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     finally { intelligenceOcrBusy.current = false; if (intelligenceOcrMounted.current) { setIntelligenceOcrReturning(false); refreshIntelligenceOcr((value) => value + 1); } }
   };
   const chooseBatch = async () => {
-    const paths = await chooseOpenPaths("Выберите файлы для пакета", scannerSourceExtensions);
-    if (paths.length) { setWorkspaceMode("document"); setBatchPaths(paths); setBatchPlan([]); setError("", "document"); setResultPath("", "document"); setResultKind("", "document"); setProgress(null, "document"); }
+    const paths = await pickFiles(() => chooseOpenPaths("Выберите файлы для пакета", scannerSourceExtensions));
+    if (paths?.length) { setWorkspaceMode("document"); setBatchPaths([...new Set(paths)]); setBatchPlan([]); setError("", "document"); setResultPath("", "document"); setResultKind("", "document"); setProgress(null, "document"); }
   };
   const previewMergePage = async (page: MergePageItem) => {
     if (latestMergePreviewJob.current) void invoke("scanner_cancel", { jobId: latestMergePreviewJob.current }).catch(() => undefined);
@@ -740,14 +756,13 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   };
   const chooseMerge = async () => {
     if (activeJobRef.current || mergeInspecting || mergeSaveGate.current.busy) return;
-    setWorkspaceMode("merge");
-    const paths = await chooseOpenPaths("Выберите файлы в порядке объединения", scannerSourceExtensions);
-    await addMergePaths(paths);
+    const paths = await pickFiles(() => chooseOpenPaths("Выберите файлы в порядке объединения", scannerSourceExtensions));
+    if (paths?.length) await addMergePaths(paths);
   };
   const addMergePaths = async (paths: string[]) => {
     if (activeJobRef.current || mergeInspecting || mergeSaveGate.current.busy) return;
     setWorkspaceMode("merge");
-    const newPaths = paths.filter((path) => !mergePaths.includes(path));
+    const newPaths = [...new Set(paths)].filter((path) => !mergePaths.includes(path));
     if (!newPaths.length) return;
     setMergeInspecting(true); setError("", "merge"); setResultPath("", "merge"); setResultKind("", "merge"); setWarnings([], "merge");
     const inspected: MergePageItem[] = [];
@@ -819,10 +834,10 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   });
 
   const prepareBatch = async () => {
-    if (!batchPaths.length || activeJobRef.current || batchPlanning) return;
+    if (!batchPaths.length || activeJobRef.current || batchPlanning || filePickerGate.current.busy) return;
     setBatchPlanning(true);
     try {
-      const directory = await chooseDirectory("Выберите папку для обработанных PDF"); if (!directory) return;
+      const directory = await pickFiles(() => chooseDirectory("Выберите папку для обработанных PDF")); if (!directory) return;
       const paths = await invoke<string[]>("scanner_plan_outputs", { directory, names: plannedBatchNames(batchPaths) });
       setBatchDirectory(directory); setBatchPlan(batchPaths.map((inputPath, index) => ({ inputPath, outputPath: paths[index], status: "planned" })));
       setError("", "document");

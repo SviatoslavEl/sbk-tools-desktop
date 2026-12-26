@@ -1,7 +1,7 @@
 import { todayIso } from "../payments/calendar";
 import type { StoredRecord } from "../../lib/storage";
 import type { ContractData } from "../contracts/types";
-import type { StaffData } from "../staff/types";
+import { currentStaffDocuments, type StaffData } from "../staff/types";
 import type { ProcurementData } from "../procurement/types";
 import { calendarDaysUntil, submissionPending } from "../procurement/deadlines";
 
@@ -55,7 +55,7 @@ export function buildTaskQueue(procurements: StoredRecord<ProcurementData>[], co
       }
     }
   }
-  for (const record of staff.filter((entry) => !entry.archived && entry.payload.status !== "Сотрудничество завершено")) for (const document of record.payload.documents) {
+  for (const record of staff.filter((entry) => !entry.archived && entry.payload.status !== "Сотрудничество завершено")) for (const document of currentStaffDocuments(record.payload.documents)) {
     if (!document.unlimited) add({ id: `staff:${record.id}:${document.id}`, tool: "staff", recordId: record.id, title: record.payload.fullName, action: `Обновить документ: ${document.name || document.type}`, date: document.expiresDate, responsible: "" });
   }
   return tasks.sort((left, right) => left.days - right.days || left.title.localeCompare(right.title, "ru") || left.id.localeCompare(right.id));

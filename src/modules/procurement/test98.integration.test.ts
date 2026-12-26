@@ -6,10 +6,12 @@ import csv from "./fixtures/test98/monitor.csv?raw";
 import { mergeInvitation, readMail, monitorRows } from "./sources";
 import { proposalFromProcurement } from "../proposals/sources";
 import { priceProposal } from "../proposals/pricing";
-import { emptyScenario, emptyProcurement, normalizeProcurement } from "./types";
+import { emptyScenario, emptyProcurement, emptyRequirement, normalizeProcurement } from "./types";
 import { decodeInvitation, rubleNmc } from "./invitationPrice";
-import { documentHtml, experienceReferenceBody } from "./documents";
-import { criterion, verifiedExperience, freshLinks } from "./assessment";
+import { emptyOrganizationalAssignment, emptyStaff, emptyStaffDocument } from "../staff/types";
+import { procurementNmcIssue, scenarioFinancials } from "./domain";
+import { documentHtml, experienceReferenceBody, reviewedMatrix, summaryBody, teamListBody } from "./documents";
+import { criterion, verifiedExperience, freshLinks, defaultRule } from "./assessment";
 import {
   emptyCompany,
   normalizeCompanyDirectory,
@@ -243,4 +245,64 @@ describe("test.98 · связанные операции", () => {
       expect(saved.experience[0].snapshot.disclosureAllowed).toBe(true);
     },
   );
+  it("сверяет коммерческую закупку без НМЦ с действующими основаниями при повторной выгрузке", () => {
+    const contracts = sample();
+    const rules = { unit: "contract" as const, amountBasis: "full" as const, minAmount: 2_000_000, totalThreshold: 3_000_000 };
+    const applicantName = "ООО Пример";
+    const bid = reopen(includeSelection({
+      ...emptyProcurement(), name: "Запрос цены", customer: "Заказчик", subject: "Аудит",
+      status: "Подготовка", applicantId: "p", applicantName, nmcNotRequired: true, submissionDeadline: "2026-12-24",
+    }, contracts, rules, calculateSelection(contracts, rules, contracts), "2026-02-21"));
+    expect(procurementNmcIssue(bid)).toBeUndefined();
+    const experience = bid.requirements[bid.requirements.length - 1];
+    experience.source = "ТЗ п. 2";
+    experience.status = "Подтверждено";
+    const job = {
+      ...emptyOrganizationalAssignment(), id: "job", position: "Аудитор", engagementType: "Штат" as const,
+      legalEntity: applicantName, status: "Работает" as const, startDate: "2022-01-01",
+    };
+    const certificate = {
+      ...emptyStaffDocument(), id: "cert", name: "CISSP", issuer: "(ISC)²", seriesNumber: "QA-1",
+      issuedDate: "2024-01-01", expiresDate: "2029-09-30", verifiedOn: "2024-06-01", verificationSource: "Тестовый реестр",
+      evidenceKind: "professional" as const, relativePath: "attachments/staff/qa/test.pdf", sha256: "a".repeat(64),
+    };
+    const person = {
+      ...emptyStaff(), fullName: "Пример А", organizationalAssignments: [job], role: job.position,
+      documents: [certificate], availableFrom: "2025-01-01", availableTo: "2027-01-31", disclosureAllowed: true,
+    };
+    const staff = [{ id: "staff", payload: person }];
+    const staffProof = {
+      linkId: "team", personId: "staff", assignmentId: "job", documentId: "cert", sha256: certificate.sha256,
+      qualification: "CISSP", issuer: "ISC2", staffOnly: true, throughEnd: false,
+    };
+    bid.requirements.push({
+      ...emptyRequirement(), text: "Действующий CISSP", source: "ТЗ п. 3", evidenceKind: "Сотрудник", status: "Подтверждено",
+      rule: { ...defaultRule(), proofIds: ["team"], staffProof },
+    });
+    expect(reviewedMatrix(bid, staff, contracts).confirmed).toBe(1);
+    bid.team = [{ id: "team", sourceModule: "staff", sourceId: "staff", title: "Специалист", capturedAt: "2026-02-21", snapshot: structuredClone(person) }];
+    bid.participationScenarios = [{ ...emptyScenario(), id: "chosen", selected: true, customerPriceGross: 1_220_000, directCosts: 900_000 }];
+    const saved = reopen(bid);
+    expect(reviewedMatrix(saved, staff, contracts).confirmed).toBe(2);
+    expect(scenarioFinancials(saved.participationScenarios[0])).toMatchObject({ priceNet: 1_000_000, profit: 100_000, margin: 10 });
+    const gross = (item: typeof saved) => priceProposal(proposalFromProcurement(item, "scenario:chosen").lines).totals.grossMinor;
+    expect(gross(saved)).toBe("122000000");
+    expect(experienceReferenceBody(saved).replace(/\s/g, "")).toContain("5000000");
+    expect(teamListBody(saved)).toContain("до 2029-09-30");
+    const html = documentHtml(saved, "Сводка", summaryBody(saved, staff, contracts));
+    expect(html).toContain("Заказчик не установил");
+    expect(html.match(/<td>Подтверждено<\/td>/g)).toHaveLength(2);
+    const edited = reopen(saved);
+    edited.participationScenarios[0].customerPriceGross = 1_342_000;
+    expect(gross(reopen(edited))).toBe("134200000");
+    expect(gross(reopen(saved))).toBe("122000000");
+    contracts[0].payload.disclosureAllowed = false;
+    person.documents[0].expiresDate = "2026-12-23";
+    expect(reviewedMatrix(saved, staff, contracts).confirmed).toBe(0);
+    const updated = summaryBody(saved, staff, contracts);
+    expect(updated).not.toContain("<td>Подтверждено</td>");
+    expect(updated.match(/<td>Требует уточнения<\/td>/g)).toHaveLength(2);
+    expect(saved.requirements.map(row => row.status)).toEqual(["Подтверждено", "Подтверждено"]);
+    expect(teamListBody(saved)).toContain("до 2029-09-30");
+  });
 });

@@ -5,7 +5,7 @@ import { BidPackage } from "./BidPackage";
 import { Correspondence, InvitationPanel } from "./InvitationPanel";
 import { Applicant, DecisionSummary } from "./AssessmentPanel";
 import { assessment, criterion, freshLinks } from "./assessment";
-import { staffProofChanged, type LiveStaff } from "./staffProof";
+import { staffProofChanged } from "./staffProof";
 import { listRecords, writeTextFile } from "../../lib/storage";
 import { matchTerms } from "../search/terms";
 import { MAX_AMOUNT, amountIssue } from "../calculator/amount";
@@ -26,7 +26,6 @@ import type { StaffData } from "../staff/types";
 import { RegistryCellText } from "../contracts/RegistryOverviewCells";
 import {
   buildRebidSteps,
-  complianceSummary,
   markSignificantChange,
   procurementNmcIssue,
   procurementWarnings,
@@ -41,6 +40,7 @@ import {
   money,
   nmcLabel,
   safeBase,
+  reviewedMatrix,
   summaryBody,
   teamListBody,
   workAllocationBody,
@@ -108,11 +108,6 @@ const procurementColumns = [
   { key: "status", label: "Статус", compact: true, width: 88 },
   { key: "matrix", label: "Матрица", compact: false, width: 102 },
 ];
-
-function reviewedMatrix(item:ProcurementData,liveStaff?:LiveStaff, liveContracts?:import("./assessment").LiveContracts) {
-  return complianceSummary(item.requirements.map(row=>row.status==="Подтверждено" && (row.evidenceKind==="Сотрудник"||row.evidenceKind==="Опыт")
-    && !criterion(item,row,liveStaff,liveContracts).confirmed?{...row,status:"Требует уточнения" as const}:row));
-}
 
 export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, onCreateProposal, intelligenceHandoff, onIntelligenceHandoffConsumed }: { openRecordId?: string; openField?:"deadline"; onRecordOpened?: () => void; onCreateProposal?: (proposal: ProposalData) => void; intelligenceHandoff?: Extract<IntelligenceHandoff, { destination: "procurement" }>; onIntelligenceHandoffConsumed?: () => void } = {}) {
   const workspaceAccess = useWorkspaceAccess();
@@ -284,7 +279,7 @@ export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, o
                     {columns.visible("status") && <td className="bid-col-status"><span className="bid-row-status" data-status={item.status}>{item.status}</span></td>}
                     {columns.visible("matrix") && <td>
                       {compliance.confirmed} из {compliance.total}
-                      {item.requirements.some(row=>row.evidenceKind==="Сотрудник")&&<small>по снимку</small>}
+                      {item.requirements.some(row=>row.evidenceKind==="Сотрудник" || row.evidenceKind==="Опыт")&&<small>по снимку</small>}
                     </td>}
                     <td className="registry-row-actions"><div className="row-actions">
                       <button className="secondary small" type="button" aria-label={`Открыть закупку ${item.name}`} onClick={() => setEditing(record)}>Открыть</button>
@@ -573,33 +568,50 @@ export function ProcurementEditor({
       key,
       item[key].filter((entry) => entry.id !== id) as ProcurementData[K],
     );
+  const exportInFlight = useRef(false);
+  const [exporting, setExporting] = useState(false);
+  async function runExport(write: () => Promise<unknown>) {
+    if (exportInFlight.current || saveInFlight.current) return;
+    exportInFlight.current = true;
+    setExporting(true);
+    setError("");
+    try {
+      await write();
+    } catch (reason) {
+      setError("Не удалось выгрузить документ. " + (reason instanceof Error ? reason.message : String(reason)));
+    } finally {
+      exportInFlight.current = false;
+      setExporting(false);
+    }
+  }
   const reference = async (team:boolean) => {
     const title=team?"Состав команды":"Справка об опыте";
-    try {
-      const path=await chooseSavePath(title,team?"команда.html":"опыт.html",["html"]);
-      if(!path) return;
-      const links=team?item.team:item.experience;
-      const current=await listRecords(team?"staff":"contract-experience");
-      const allowed=freshLinks(links,current).filter(l=>team || ["discloseCustomer","discloseSubject","discloseAmount","discloseNumber"].every(k=>l.snapshot[k]===true));
-      if(!links.length || links.length!==allowed.length) throw new Error("Снимок устарел, не выбран или раскрытие не разрешено. Проверьте раздел «Опыт и команда».");
-      if(team && item.requirements.some(row=>row.evidenceKind==="Сотрудник" && row.status!=="Неприменимо" &&
-        (row.mandatory||row.rule?.staffProof) && !criterion(item,row,current).confirmed))
-        throw new Error("Сверьте сотрудника, назначение и версию документа до выдачи состава команды.");
-      if(!team && item.requirements.some(row=>row.evidenceKind==="Опыт" && row.status!=="Неприменимо" &&
-        row.rule?.proofIds?.length && !criterion(item,row,undefined,current as StoredRecord<ContractData>[]).confirmed)){
-        throw Error("Сверьте требования и подтвердите актуальный подбор до выдачи справки.");
-      }
-      const body=team?teamListBody(item):experienceReferenceBody(item);
-      await writeTextFile(path,documentHtml(item,title,body));
-    } catch (reason) {setError(String(reason))}
+    const path=await chooseSavePath(title,team?"команда.html":"опыт.html",["html"]);
+    if(!path) return;
+    const links=team?item.team:item.experience;
+    const current=await listRecords(team?"staff":"contract-experience");
+    const allowed=freshLinks(links,current).filter(l=>team || ["discloseCustomer","discloseSubject","discloseAmount","discloseNumber"].every(k=>l.snapshot[k]===true));
+    if(!links.length || links.length!==allowed.length) throw new Error("Снимок устарел, не выбран или раскрытие не разрешено. Проверьте раздел «Опыт и команда».");
+    if(team && item.requirements.some(row=>row.evidenceKind==="Сотрудник" && row.status!=="Неприменимо" &&
+      (row.mandatory||row.rule?.staffProof) && !criterion(item,row,current).confirmed))
+      throw new Error("Сверьте сотрудника, назначение и версию документа до выдачи состава команды.");
+    if(!team && item.requirements.some(row=>row.evidenceKind==="Опыт" && row.status!=="Неприменимо" &&
+      row.rule?.proofIds?.length && !criterion(item,row,undefined,current as StoredRecord<ContractData>[]).confirmed)){
+      throw Error("Сверьте требования и подтвердите актуальный подбор до выдачи справки.");
+    }
+    const body=team?teamListBody(item):experienceReferenceBody(item);
+    await writeTextFile(path,documentHtml(item,title,body));
   };
   const exportSummary = async () => {
-    await exportText(
-      "Сводка закупки",
-      `${safeBase(item.name)}-сводка.html`,
-      ["html"],
-      documentHtml(item, "Сводка закупки", summaryBody(item)),
-    );
+    const path = await chooseSavePath("Сводка закупки", `${safeBase(item.name)}-сводка.html`, ["html"]);
+    if (!path) return;
+    // The file dialog may stay open while a certificate or consent changes.
+    const confirmed = item.requirements.filter(row => row.status === "Подтверждено");
+    const [people, experience] = await Promise.all([
+      confirmed.some(row => row.evidenceKind === "Сотрудник") ? listRecords<StaffData>("staff") : [],
+      confirmed.some(row => row.evidenceKind === "Опыт") ? listRecords<ContractData>("contract-experience") : [],
+    ]);
+    await writeTextFile(path, documentHtml(item, "Сводка закупки", summaryBody(item, people, experience)));
   };
   const exportHtmlDocument = async (
     label: string,
@@ -736,6 +748,7 @@ export function ProcurementEditor({
           const row=store.records.find(r=>r.id===l.sourceId);
           return !row || !!snapshotDifferences(l.snapshot,row.payload)?.length;
         })&&<div className="notice warning">Реестр изменился или недоступен. Выводы по снимкам требуют проверки. <button type="button" className="secondary small" onClick={()=>setTab("links")}>Сверить опыт и команду</button><button type="button" className="secondary small" onClick={()=>setTab("calculations")}>Сверить расчёты</button></div>}
+        {exporting && <div className="notice" role="status">Подготовка документа…</div>}
         {error && <div className="notice error" role="alert">{error}</div>}
         {savedMessage && <div className="notice success" role="status">{savedMessage}</div>}
         {validationAttempted && blockingWarnings.length > 0 && (
@@ -1332,8 +1345,8 @@ export function ProcurementEditor({
               <button
                 className="secondary"
                 type="button"
-                disabled={!steps.length}
-                onClick={() => void exportRebid().catch((reason) => setError(String(reason)))}
+                disabled={exporting || !steps.length}
+                onClick={() => void runExport(exportRebid)}
               >
                 Экспорт таблицы
               </button>
@@ -1460,66 +1473,68 @@ export function ProcurementEditor({
               <button
                 className="secondary"
                 type="button"
-                onClick={() => void exportSummary()}
+                disabled={exporting}
+                onClick={() => void runExport(exportSummary)}
               >
                 Сводка и матрица HTML
               </button>
               <button
                 className="secondary"
                 type="button"
-                onClick={() =>
-                  void exportHtmlDocument(
+                disabled={exporting}
+                onClick={() => void runExport(() =>
+                  exportHtmlDocument(
                     "Обезличенный расчёт",
                     "обезличенный-расчёт",
                     anonymousCalculationBody(item),
                   )
-                }
+                )}
               >
                 Обезличенный расчёт
               </button>
               <button
                 className="secondary"
                 type="button"
-                onClick={() =>
-                  void exportHtmlDocument(
+                disabled={exporting}
+                onClick={() => void runExport(() =>
+                  exportHtmlDocument(
                     "Распределение работ",
                     "распределение-работ",
                     workAllocationBody(item),
                   )
-                }
+                )}
               >
                 Распределение работ
               </button>
               <button
                 className="secondary"
                 type="button"
-                onClick={() =>
-                  void reference(false)
-                }
+                disabled={exporting}
+                onClick={() => void runExport(() => reference(false))}
               >
                 Справка об опыте
               </button>
               <button
                 className="secondary"
                 type="button"
-                onClick={() =>
-                  void reference(true)
-                }
+                disabled={exporting}
+                onClick={() => void runExport(() => reference(true))}
               >
                 Состав команды
               </button>
               <button
                 className="secondary"
                 type="button"
-                onClick={() => void exportChecklist()}
+                disabled={exporting}
+                onClick={() => void runExport(exportChecklist)}
               >
                 Чек-лист XLSX
               </button>
               <button
                 className="secondary"
                 type="button"
-                disabled={!steps.length}
-                onClick={() => void exportRebid().catch((reason) => setError(String(reason)))}
+                disabled={exporting || !steps.length}
+                onClick={() => void runExport(exportRebid)}
               >
                 Согласование цены XLSX
               </button>

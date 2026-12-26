@@ -1,4 +1,4 @@
-import { primaryAssignment, staffAssignments, type StaffData, type StaffDocument, type OrganizationalAssignment } from "./types";
+import { calendarDate, currentStaffDocuments, primaryAssignment, staffAssignments, type StaffData, type StaffDocument, type OrganizationalAssignment } from "./types";
 import { matchTerms, normalizeTerms } from "../search/terms";
 
 export interface StaffSelectionCriteria {
@@ -36,11 +36,10 @@ export function filteredAssignments(item: StaffData, filters: AssignmentFilters)
 export function matchesStaffAssignmentFilters(item: StaffData, filters: AssignmentFilters): boolean {
   return filteredAssignments(item,filters).length>0;
 }
-export function calendarDate(value?:string):value is string {
-  return Boolean(value && /^\d{4}-\d{2}-\d{2}$/u.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value);
-}
+export { calendarDate } from "./types";
 export function staffDocumentsValid(item: StaffData, today = new Date().toLocaleDateString("sv-SE")): boolean {
-  return item.documents.length > 0 && item.documents.every((document) => {
+  const current = currentStaffDocuments(item.documents);
+  return current.length > 0 && current.every((document) => {
     if (document.issuedDate && (!calendarDate(document.issuedDate) || document.issuedDate>today)) return false;
     if (document.category === "certificate" || document.category === "permit" || document.expiresDate) return documentIsValid(document,today);
     return true;
@@ -114,7 +113,7 @@ export function staffSearchText(item:StaffData) {
   return [item.fullName,item.role,item.grade,item.primarySpecialization,item.qualification,item.experienceNotes,item.location,
     ...staffAssignments(item).flatMap(a=>[a.legalEntity,a.department,a.position,a.engagementType]),
     ...(item.skills||[]), ...(item.competencies||[]),...(item.industries||[]),...(item.additionalSpecializations||[]),
-    ...(item.documents||[]).flatMap(d=>[d.type,d.name,d.fileName,d.issuer,d.seriesNumber,d.issuedDate,d.expiresDate])].join(" ");
+    ...currentStaffDocuments(item.documents).flatMap(d=>[d.type,d.name,d.fileName,d.issuer,d.seriesNumber,d.issuedDate,d.expiresDate])].join(" ");
 }
 
 export function travelReady(value: string): boolean {
@@ -173,9 +172,10 @@ export function matchStaff(item: StaffData, criteria: StaffSelectionCriteria, to
   const keyword = criteria.keywords.trim();
   const certificateQuery = criteria.certificateQuery?.trim() || (isCredentialLabel(keyword)&&!keyword.includes(" ")?keyword:"");
   const credentials = [...new Set(keyword.split(/[^a-z0-9]+/iu).filter(isCredentialLabel))];
-  if (credentials.some(name=>!item.documents.some(d=>qualifiedCertificate(d,name)
+  const currentDocuments = currentStaffDocuments(item.documents);
+  if (credentials.some(name=>!currentDocuments.some(d=>qualifiedCertificate(d,name)
         && (criteria.certificateMode!=="valid" || documentIsValid(d,effectiveToday))))) rejected.push("Упоминание квалификации требует подтверждения сертификатом");
-  const certificates = (item.documents||[]).filter((document) => isProfessionalCertificate(document) && documentMatches(document,certificateQuery) && (!criteria.issuer || issuerKey(document.issuer)===issuerKey(criteria.issuer)));
+  const certificates = currentDocuments.filter((document) => isProfessionalCertificate(document) && documentMatches(document,certificateQuery) && (!criteria.issuer || issuerKey(document.issuer)===issuerKey(criteria.issuer)));
   const requested = credentialCodes(certificateQuery);
   // This is the registry's date filter, not an admission decision. Show
   // unverified records for review, leaving issuer checks to the roster.

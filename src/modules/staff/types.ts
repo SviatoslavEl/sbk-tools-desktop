@@ -100,3 +100,22 @@ export function primaryAssignment(item: StaffData): OrganizationalAssignment {
 export const emptyStaff = (): StaffData => ({
   fullName: "", birthDate: "", role: "", grade: "", skills: [], qualification: "", primarySpecialization: "", additionalSpecializations: [], competencies: [], industries: [], location: "", travelReadiness: "", organizationalAssignments: [], basis: "Трудовой договор", basisOther: "", basisNumber: "", startDate: "", endDate: "", status: "Не указано", phone: "", email: "", experienceYears: 0, experienceNotes: "", availableFrom: "", availableTo: "", hourlyRate: 0, disclosureAllowed: false, documents: [], notes: "",
 });
+
+export function calendarDate(value?:string):value is string {
+  return Boolean(value && /^\d{4}-\d{2}-\d{2}$/u.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value);
+}
+
+/** Only explicit, dated renewals replace earlier versions in active lists.
+ * Never remove an original or its attachment from the stored personnel card. */
+export function currentStaffDocuments(documents: StaffDocument[] = []): StaffDocument[] {
+  if (!documents?.length) return [];
+  const replaced = new Set<string>();
+  for (const doc of documents) {
+    if (doc?.category !== "certificate" || !doc.renewalOf || doc.id === doc.renewalOf) continue;
+    if (doc.unlimited ? !doc.expiresDate
+      : calendarDate(doc.expiresDate) && (!doc.issuedDate || calendarDate(doc.issuedDate) && doc.issuedDate <= doc.expiresDate)) {
+      replaced.add(doc.renewalOf);
+    }
+  }
+  return documents.filter(doc => doc && (doc.category !== "certificate" || !replaced.has(doc.id)));
+}

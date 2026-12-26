@@ -1,5 +1,6 @@
+import { targets } from "./attachments";
 import { describe, expect, it, vi } from "vitest";
-import { recordEntry, searchableFields, searchEntries, type SearchEntry } from "./index";
+import { chatExcerpt, recordEntry, searchableFields, searchEntries, type SearchEntry } from "./index";
 vi.mock("../../lib/storage", () => ({ listRecords: vi.fn(), readDraft: vi.fn() }));
 const entry = (patch: Partial<SearchEntry> = {}): SearchEntry => ({ id: "1", title: "Договор №25", tool: "contracts", fields: ["ООО Ёлка", "ИНН 7712345678", "Сертификат Иванов"], archived: false, updatedAt: "2026-09-01", ...patch });
 describe("local global search", () => {
@@ -35,5 +36,44 @@ describe("global search in chat", () => {
     const hidden = recordEntry({ ...base, payload: { ...allowed, discloseNumber: false } }, "contracts");
     expect(searchEntries([hidden], "Секрет")[0]).toMatchObject({ title: "Секрет", restricted: true });
     expect(recordEntry({ ...base, payload: {} }, "staff").restricted).toBe(true);
+  });
+});
+
+describe("document and archive disclosure boundaries", () => {
+  it.each([[null], [{ text: "Другое поле", page: 1 }]])("labels stored extracted text and keeps it local (%j)", (fragment) => {
+    const record = recordEntry({ id: "p", title: "Тендер", archived: false, createdAt: "", updatedAt: "",
+      payload: { documentVersions: [{ fileName: "ТЗ.pdf", extractedText: "Смета", fragments: fragment ? [fragment] : [] }] } }, "procurement");
+    const [hit] = searchEntries([record], "Смета");
+    expect(hit.documentText).toContain("ТЗ.pdf");
+    expect(chatExcerpt(hit)).toBeUndefined();
+  });
+
+  it("does not offer archived records to chat", () => {
+    const [hit] = searchEntries([entry({ archived: true, restricted: false })], "Ёлка", "all", true);
+    expect(chatExcerpt(hit)).toBeUndefined();
+  });
+});
+
+describe("staff certificate renewals", () => {
+  const versions = [
+    { id: "old", name: "OSCP", category: "certificate", seriesNumber: "Прежний", expiresDate: "2029-01-03", fileName: "old.pdf", disclosureBlocked: true },
+    { id: "new", renewalOf: "old", name: "OSCP", category: "certificate", seriesNumber: "Нынешний", expiresDate: "2026-03-04", fileName: "new.pdf" },
+  ];
+  const staff = recordEntry({ id: "s", title: "Тест", archived: false, createdAt: "", updatedAt: "",
+    payload: { documents: versions, disclosureAllowed: true } }, "staff");
+  it("uses only the latest expiry even when the previous term was longer", () => {
+    const find = (day: string) => searchEntries([staff], "OSCP", "staff", false, "active-certificate", day);
+    expect(find("2026-03-04")[0].snippet).toContain("04.03.2026");
+    expect(find("2026-03-05")).toEqual([]);
+    expect(searchEntries([staff], "Прежний", "staff", false, "certificate")).toEqual([]);
+  });
+  it("omits superseded text and files while retaining disclosure restrictions and history", () => {
+    expect(searchEntries([staff], "Прежний")).toEqual([]);
+    expect(searchEntries([staff], "2029-01-03")).toEqual([]);
+    expect(staff.fields).not.toContain("old");
+    expect(searchEntries([staff], "Нынешний")).toHaveLength(1);
+    expect(targets([staff], false).map(item => item.ref.fileName)).toEqual(["new.pdf"]);
+    expect(staff.restricted).toBe(true);
+    expect(versions).toHaveLength(2);
   });
 });

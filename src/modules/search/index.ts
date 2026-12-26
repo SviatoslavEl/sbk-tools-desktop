@@ -4,7 +4,7 @@ import { isProfessionalCertificate } from "../staff/selection";
 import { listRecords, readDraft, type ModuleId, type StoredRecord } from "../../lib/storage";
 import { visibleRegistration, buildCompanyDirectoryMigration, emptyCompanyDirectory, normalizeCompanyName, type CompanyDirectoryData } from "../contracts/companies";
 import type { ContractData } from "../contracts/types";
-import type { StaffData } from "../staff/types";
+import { currentStaffDocuments, type StaffData } from "../staff/types";
 import type { RegistryField } from "./registryQuery";
 
 export type SearchTool = "procurement" | "calculator" | "contracts" | "staff" | "counterparties" | "proposals";
@@ -32,7 +32,7 @@ function prepare(entry:SearchEntry) {
 }
 export const searchLabels: Record<SearchTool, string> = { procurement: "Закупки", calculator: "Расчёты", contracts: "Договоры", staff: "Кадры", counterparties: "Контрагенты", proposals: "Коммерческие предложения" };
 const modules: Array<[ModuleId, SearchTool]> = [["procurement", "procurement"], ["calculator", "calculator"], ["contract-experience", "contracts"], ["staff", "staff"], ["commercial-proposals", "proposals"]];
-const excluded = /^(id|.*Id|.*Ids|sha256|.*Path|.*Password|password|.*Verifier|verifier|salt|token|.*Token|signature|dataUrl|base64|mimeType|schemaVersion|snapshot|sourceSnapshot)$/i;
+const excluded = /^(id|.*Id|.*Ids|renewalOf|sha256|.*Path|.*Password|password|.*Verifier|verifier|salt|token|.*Token|signature|dataUrl|base64|mimeType|schemaVersion|snapshot|sourceSnapshot)$/i;
 export const normalizeSearch = (text: string) => text.normalize("NFKC").toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/\s+/g, " ").trim();
 /** Only business modules enter this index. Credentials/settings/drafts and file bytes never do. */
 export function searchableFields(value: unknown, depth = 0): string[] {
@@ -57,19 +57,41 @@ function indexCertificates(staff?: Partial<StaffData>): IndexedCertificate[] {
 }
 
 export function recordEntry(record: StoredRecord, tool: SearchTool): SearchEntry {
-  const documents = tool === "procurement" ? (record.payload as {documentVersions?: Array<{fileName?:string;fragments?:Array<{text:string;locator?:string;page?:number}>}>})?.documentVersions || [] : [];
-  const fragments = documents.flatMap((document) => (document.fragments || []).map((fragment) => `[${document.fileName || "Документ"} · ${fragment.locator || (fragment.page ? `стр. ${fragment.page}` : "извлечённый текст")}] ${fragment.text}`));
+  // Use one view for text, certificate filters and OCR targets. Read disclosure
+  // flags from the complete history below, even if a document was replaced.
+  const staff = tool === "staff" ? record.payload as Partial<StaffData> | undefined : undefined;
+  const indexedStaff = staff && Array.isArray(staff.documents)
+    ? { ...staff, documents: currentStaffDocuments(staff.documents.filter(Boolean)) }
+    : staff;
+  const source = indexedStaff ?? record.payload;
+  const payload = source as { documentVersions?: Array<{
+    fileName?: string; extractedText?: string; fragments?: Array<{ text: string; locator?: string; page?: number }>;
+  }> } | undefined;
+  const documents = tool === "procurement" && Array.isArray(payload?.documentVersions) ? payload.documentVersions : [];
+  const fragments: string[] = [];
+  // Index document text with its origin only. A second unlabelled copy would
+  // be treated as an ordinary business field eligible for chat insertion.
+  const metadata = documents.map(({ fileName, extractedText, fragments: parts, ...rest }) => {
+    const name = fileName || "Документ";
+    for (const fragment of parts ?? []) {
+      const location = fragment.locator || (fragment.page ? `стр. ${fragment.page}` : "извлечённый текст");
+      fragments.push(`[${name} · ${location}] ${fragment.text}`);
+    }
+    if (extractedText?.trim()) fragments.push(`[${name} · извлечённый текст] ${extractedText}`);
+    return { ...rest, fileName };
+  });
+  const fields = searchableFields(documents.length ? { ...payload, documentVersions: metadata } : source);
   // The text shown locally may contain fields that are not cleared for
   // disclosure. Keep search available while disabling insertion in AI drafts.
   const privacy = record.payload as Partial<ContractData> | undefined;
-  const restricted = tool === "staff" ? privacy?.disclosureAllowed !== true || (record.payload as Partial<StaffData>)?.documents?.some(d=>d?.disclosureBlocked===true)===true : tool === "contracts" && contractRestricted(privacy);
+  const restricted = tool === "staff" ? privacy?.disclosureAllowed !== true || (Array.isArray(staff?.documents) && staff.documents.some(doc => doc?.disclosureBlocked === true)) : tool === "contracts" && contractRestricted(privacy);
   return bindSources({
     restricted, id: record.id, tool, title: record.title || "Без названия", archived: record.archived,
-    updatedAt: record.updatedAt, fields: [...fragments, ...searchableFields(record.payload)],
-    certificates: tool === "staff" ? indexCertificates(record.payload as Partial<StaffData>) : undefined,
+    updatedAt: record.updatedAt, fields: [...fragments, ...fields],
+    certificates: tool === "staff" ? indexCertificates(indexedStaff) : undefined,
     contractNumber: tool === "contracts" ? privacy?.number : undefined,
     inn: tool === "counterparties" ? (record.payload as { inn?: string })?.inn : undefined,
-  },record.payload);
+  }, source);
 }
 
 const contractKey = (text: string) => normalizeSearch(String(text).replace(/^\s*[№#]/u, "")).replace(/\s+/gu, "").replace(/[‐‑–—]/gu, "-");
@@ -137,7 +159,8 @@ export function searchEntries(entries: SearchEntry[], query: string, tool: Searc
     const position=pos.length?Math.min(...pos):0;
     const start = Math.max(0, position - 65);
     const source = start > 0 && field.startsWith("[") ? field.slice(0, field.indexOf("]") + 1) + " " : "";
-    const snippet = `${source}${start ? "…" : ""}${field.slice(start, start + 230)}${field.length > start + 230 ? "…" : ""}`;
+    const end = start + Math.max(150, 230 - source.length);
+    const snippet = `${source}${start ? "…" : ""}${field.slice(start, end)}${field.length > end ? "…" : ""}`;
     const score = (title === normalizedQuery ? 100 : 0) + terms.filter((term) => title.includes(term)).length * 10;
     const fromDocument=field.startsWith("[")&&field.includes("] ");
     return [{...entry,snippet,score,kind:result.kind,matchReason:result.reason,
@@ -146,7 +169,7 @@ export function searchEntries(entries: SearchEntry[], query: string, tool: Searc
 }
 /** Only the visible excerpt can be copied to the draft. Never pass the complete index entry or hidden metadata. */
 export function chatExcerpt(hit: SearchHit): string | undefined {
-  if (hit.kind==="adjacent" || hit.restricted || ((hit.tool === "staff" || hit.tool === "contracts") && hit.restricted !== false)) return;
+  if (hit.archived || hit.kind==="adjacent" || hit.restricted || ((hit.tool === "staff" || hit.tool === "contracts") && hit.restricted !== false)) return;
   return [searchLabels[hit.tool] + " · " + hit.title, hit.snippet === hit.title ? "" : hit.snippet].filter(Boolean).join("\n");
 }
 

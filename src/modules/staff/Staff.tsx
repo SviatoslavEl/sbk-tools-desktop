@@ -43,6 +43,7 @@ import {
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import {
   cooperationBases,
+  currentStaffDocuments,
   emptyOrganizationalAssignment,
   emptyStaff,
   emptyStaffDocument,
@@ -312,7 +313,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
         .filter((record) => {
           const item = record.payload;
           const matches = checkQuery(prepared.get(record.id)!).kind==="exact";
-          const categories = item.documents.map((document) =>
+          const categories = currentStaffDocuments(item.documents).map((document) =>
             documentExpiry(document, expiryDays,referenceDay),
           );
           const expiryMatches =
@@ -415,11 +416,11 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     });
   }, [selectedStaffRecords]);
   const documentCount = normalizedRecords.reduce(
-    (sum, record) => sum + record.payload.documents.length,
+    (sum, record) => sum + currentStaffDocuments(record.payload.documents).length,
     0,
   );
   const expiringCount = useMemo(() => normalizedRecords.reduce(
-    (count, record) => count + record.payload.documents.filter(
+    (count, record) => count + currentStaffDocuments(record.payload.documents).filter(
       document => documentExpiry(document, expiryDays, referenceDay) === "expiring",
     ).length, 0,
   ), [normalizedRecords, expiryDays, referenceDay]);
@@ -482,7 +483,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             item.phone,
             item.email,
             item.experienceYears || item.experienceConfirmedZero ? item.experienceYears : "",
-            item.documents.length,
+            currentStaffDocuments(item.documents).length,
           ];
         }),
       ),
@@ -1013,7 +1014,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                             <span className="person-initials" aria-hidden="true">{(item.fullName || "").trim().split(/\s+/).slice(0, 2).map(part => part.charAt(0)).join("").toUpperCase()}</span>
                             <span>
                               <strong>{item.fullName}</strong>
-                              {isCredentialLabel(search) && !item.documents.some(d=>isProfessionalCertificate(d) && documentMatches(d,search))
+                              {isCredentialLabel(search) && !currentStaffDocuments(item.documents).some(d=>isProfessionalCertificate(d) && documentMatches(d,search))
                                 && <small className="staff-gap">Упоминание · проверьте сертификат</small>}
                               <small>
                                 {item.birthDate
@@ -1134,7 +1135,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
           initialValue={editing === "new" ? intelligenceSeed?.data : undefined}
           onClose={() => setEditing(null)}
           onSave={async (item, id) => {
-            await store.save(item.fullName, item, id);
+            await store.save(item.fullName, item, id, editing === "new" ? undefined : editing.updatedAt);
             setEditing(null);
           }}
         />
@@ -1978,6 +1979,22 @@ export function StaffEditor({
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [saving, setSaving] = useState(false);
   const saveInFlight = useRef(false);
+  const attachmentInFlight = useRef(false);
+  const [attaching, setAttaching] = useState(false);
+  const runAttachment = async (operation: () => Promise<void>) => {
+    if (attachmentInFlight.current || saveInFlight.current || !editorAccess.editor) return;
+    attachmentInFlight.current = true;
+    setAttaching(true);
+    setError("");
+    try {
+      await operation();
+    } catch (reason) {
+      setError("Не удалось прикрепить файл. Предыдущие данные сохранены в форме. Проверьте доступ к файлу и повторите попытку. " + String(reason));
+    } finally {
+      attachmentInFlight.current = false;
+      setAttaching(false);
+    }
+  };
   const [workspacePath, setWorkspacePath] = useState("");
   const [validationAttempt, setValidationAttempt] = useState(0);
   const emailHintId = useId();
@@ -1997,7 +2014,7 @@ export function StaffEditor({
     setItem((current) => ({ ...current, [key]: value,
       ...((key==="fullName"||key==="birthDate")&&value!==current[key]&&record ? {documents:resetOwnerProofs(current)}:{}) }));
   const save = async () => {
-    if (saveInFlight.current) return;
+    if (saveInFlight.current || attachmentInFlight.current) return;
     if (!editorAccess.editor) { setError("Режим редактора завершён. Введённые поля сохранены в открытом окне, но запись в общую базу запрещена."); return; }
     if (!item.fullName.trim()) {
       setError("Заполните ФИО.");
@@ -2092,7 +2109,9 @@ export function StaffEditor({
     );
     setSavedSnapshot(JSON.stringify(item));
     } catch (reason) {
-      setError(`Карточка не сохранена. Введённые данные остались в форме. Проверьте доступность рабочей папки и повторите сохранение. ${String(reason)}`);
+      setError(/(Карточка|Запись) изменилась/iu.test(String(reason))
+        ? "Карточка уже изменена. Ваши правки остались в форме. Скопируйте их и откройте актуальную версию для сверки."
+        : `Карточка не сохранена. Введённые данные остались в форме. Проверьте доступность рабочей папки и повторите сохранение. ${String(reason)}`);
     } finally { saveInFlight.current = false; setSaving(false); }
   };
   const tabs: Array<[StaffTab, string]> = importMode
@@ -2123,11 +2142,11 @@ export function StaffEditor({
     startDate: readinessAssignment.startDate,
   });
   const { requestClose: confirmClose, confirmation: discardConfirmation } = useUnsavedChanges(!saving && JSON.stringify(item) !== savedSnapshot, async () => {
-    if (saveInFlight.current) return;
+    if (saveInFlight.current || attachmentInFlight.current) return;
     await discardStagedAttachments("staff", recordId).catch(() => undefined);
     onClose();
   });
-  const requestClose = () => { if (!saveInFlight.current) confirmClose(); };
+  const requestClose = () => { if (!saveInFlight.current && !attachmentInFlight.current) confirmClose(); };
   return (<>
     <DrawerBackdrop onClose={requestClose}>
     <aside
@@ -2155,6 +2174,7 @@ export function StaffEditor({
           type="button"
           aria-label="Закрыть карточку сотрудника"
           title="Закрыть"
+          disabled={saving || attaching}
           onClick={requestClose}
         >
           ×
@@ -2175,8 +2195,8 @@ export function StaffEditor({
       <div className="drawer-body">
         {error && <div className="notice error" role="alert">{error}</div>}
         {!editorAccess.editor && <p className="notice warning" role="status">Редактирование недоступно. Введённые данные сохранены в открытой форме; не закрывайте её, если хотите продолжить после возврата доступа.</p>}
-        <p className="registry-save-status" role="status">{saving ? "Сохраняем карточку… Не закрывайте программу." : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений"}{workspacePath && <><br />Рабочая папка: {workspacePath}</>}</p>
-        <fieldset className="registry-editor-fields" disabled={saving || !editorAccess.editor}>
+        <p className="registry-save-status" role="status">{attaching ? "Прикрепляем файл…" : saving ? "Сохраняем карточку… Не закрывайте программу." : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений"}{workspacePath && <><br />Рабочая папка: {workspacePath}</>}</p>
+        <fieldset className="registry-editor-fields" disabled={saving || attaching || !editorAccess.editor}>
         {tab === "general" && (
           <>
             <h3>Общие сведения</h3>
@@ -2324,17 +2344,21 @@ export function StaffEditor({
         )}
         {tab === "education" && (
           <DocumentsEditor
+            runAttachment={runAttachment}
+            onFileError={setError}
             title="Образование и дипломы"
             categories={["education"]}
             recordId={recordId}
             documents={item.documents}
             validationAttempt={validationAttempt}
-            disabled={saving || !editorAccess.editor}
+            disabled={saving || attaching || !editorAccess.editor}
             onChange={(documents) => update("documents", documents)}
           />
         )}
         {tab === "certificates" && (
           <DocumentsEditor
+            runAttachment={runAttachment}
+            onFileError={setError}
             focus={focus}
             previous={record?.payload.documents}
             title="Сертификаты, удостоверения и допуски"
@@ -2342,18 +2366,20 @@ export function StaffEditor({
             recordId={recordId}
             documents={item.documents}
             validationAttempt={validationAttempt}
-            disabled={saving || !editorAccess.editor}
+            disabled={saving || attaching || !editorAccess.editor}
             onChange={(documents) => update("documents", documents)}
           />
         )}
         {tab === "contracts" && (
           <DocumentsEditor
+            runAttachment={runAttachment}
+            onFileError={setError}
             title="Договоры — основания сотрудничества"
             categories={["contract"]}
             recordId={recordId}
             documents={item.documents}
             validationAttempt={validationAttempt}
-            disabled={saving || !editorAccess.editor}
+            disabled={saving || attaching || !editorAccess.editor}
             onChange={(documents) => update("documents", documents)}
           />
         )}
@@ -2434,12 +2460,14 @@ export function StaffEditor({
         {tab === "files" && (
           <>
             <DocumentsEditor
+              runAttachment={runAttachment}
+              onFileError={setError}
               title="Прочие документы"
               categories={["other"]}
               recordId={recordId}
               documents={item.documents}
               validationAttempt={validationAttempt}
-              disabled={saving || !editorAccess.editor}
+              disabled={saving || attaching || !editorAccess.editor}
               onChange={(documents) => update("documents", documents)}
             />
             <h3>Все сохранённые файлы</h3>
@@ -2546,11 +2574,12 @@ export function StaffEditor({
         <button
           className="secondary"
           type="button"
+          disabled={saving || attaching}
           onClick={requestClose}
         >
           Отмена
         </button>
-        <button className="primary" type="button" disabled={!editorAccess.editor || saving} onClick={() => void save()}>
+        <button className="primary" type="button" disabled={!editorAccess.editor || saving || attaching} onClick={() => void save()}>
           {saving ? "Сохраняем…" : "Сохранить карточку"}
         </button>
       </footer>
@@ -2761,6 +2790,8 @@ function OrganizationalAssignmentsEditor({
 }
 
 function DocumentsEditor({
+  runAttachment,
+  onFileError,
   validationAttempt,
   focus,
   previous,
@@ -2774,6 +2805,8 @@ function DocumentsEditor({
   focus?:StaffFocus;
   previous?:StaffDocument[];
   validationAttempt: number;
+  runAttachment: (operation: () => Promise<void>) => Promise<void>;
+  onFileError: (message: string) => void;
   title: string;
   categories: StaffDocument["category"][];
   recordId: string;
@@ -2995,7 +3028,7 @@ function DocumentsEditor({
                 <button
                   className="secondary small"
                   type="button"
-                  onClick={() => void openFile(doc)}
+                  onClick={() => openFile(doc).catch(reason => onFileError("Не удалось открыть файл. Проверьте доступ к рабочей папке. " + String(reason)))}
                 >
                   Открыть
                 </button>
@@ -3003,7 +3036,7 @@ function DocumentsEditor({
               <button
                 className="secondary small"
                 type="button"
-                onClick={() => void addFile(doc)}
+                onClick={() => runAttachment(() => addFile(doc))}
               >
                 {doc.fileName ? "Заменить файл" : "Добавить файл"}
               </button>

@@ -1,10 +1,12 @@
-import { criterion, verifiedExperience } from "./assessment";
+import { criterion, verifiedExperience, type LiveContracts } from "./assessment";
+import { complianceSummary } from "./domain";
+import type { LiveStaff } from "./staffProof";
 import { currencyLabel, contractAmountText } from "../contracts/contractAmount";
 import { canDiscloseContract } from "../contracts/evidence";
 import { effectiveAmount } from "../contracts/validation";
 import { reviewCalculationSnapshot } from "../calculator/snapshot";
 import type { ContractData } from "../contracts/types";
-import type { StaffData } from "../staff/types";
+import { currentStaffDocuments, type StaffData } from "../staff/types";
 import { procurementCurrency } from "./invitationPrice";
 import type { ProcurementData } from "./types";
 
@@ -18,10 +20,19 @@ export function documentHtml(item: ProcurementData, title: string, body: string)
   return `<!doctype html><html lang="ru"><meta charset="utf-8"><title>${html(title)}</title><style>body{font:14px/1.5 Arial,sans-serif;max-width:960px;margin:36px auto;color:#17221d}h1,h2{color:#226b37}table{width:100%;border-collapse:collapse}th,td{padding:8px;border:1px solid #b9c9bd;text-align:left;vertical-align:top}.meta{color:#607067;font-size:12px}.warn{color:#9b2d34}.muted{color:#607067}</style><h1>${html(title)}</h1><p class="meta">Шаблон SBK-PROCUREMENT/1 · создано ${html(new Date().toLocaleString("ru-RU"))}</p><p><b>Закупка:</b> ${html(item.name)}<br><b>Заказчик:</b> ${html(item.customer)}<br><b>Предмет:</b> ${html(item.subject)}<br><b>НМЦ:</b> ${html(nmcLabel(item.nmc, item.nmcNotRequired === true,procurementCurrency(item)))}</p>${body}</html>`;
 }
 
-export function summaryBody(item: ProcurementData) {
-  const gaps = item.requirements.filter((row) => row.status !== "Подтверждено");
-  const questions = item.requirements.filter((row) => row.status === "Требует уточнения" || row.question.trim());
-  return `<h2>Сводка</h2><p><b>Площадка:</b> ${html(item.platform)}<br><b>Срок подачи:</b> ${html(item.submissionDeadline)}<br><b>Статус:</b> ${html(item.status)}</p><h2>Матрица соответствия</h2><table><tr><th>Требование</th><th>Источник</th><th>Подтверждение</th><th>Статус</th></tr>${item.requirements.map((row) => `<tr><td>${html(row.text)}</td><td>${html(row.evidenceKind)}</td><td>${html(row.evidence)}</td><td>${html(row.status)}</td></tr>`).join("")}</table><h2>Чек-лист подачи</h2><ul>${item.checklist.map((row) => `<li>${row.done ? "☑" : "☐"} ${html(row.text)} — ${html(row.responsible)}</li>`).join("")}</ul><h2>Пробелы и вопросы</h2><ul>${gaps.map((row) => `<li class="warn">${html(row.text)}: ${html(row.status)}</li>`).join("")}${questions.map((row) => `<li>${html(row.question || row.text)}</li>`).join("")}</ul>`;
+export function reviewedMatrix(item: ProcurementData, liveStaff?: LiveStaff, liveContracts?: LiveContracts) {
+  const requirements = item.requirements.map(row =>
+    row.status === "Подтверждено" && (row.evidenceKind === "Сотрудник" || row.evidenceKind === "Опыт")
+      && !criterion(item, row, liveStaff, liveContracts).confirmed
+      ? { ...row, status: "Требует уточнения" as const }
+      : row,
+  );
+  return { requirements, ...complianceSummary(requirements) };
+}
+
+export function summaryBody(item: ProcurementData, liveStaff: LiveStaff, liveContracts: LiveContracts) {
+  const { requirements, gaps, questions } = reviewedMatrix(item, liveStaff, liveContracts);
+  return `<h2>Сводка</h2><p><b>Площадка:</b> ${html(item.platform)}<br><b>Срок подачи:</b> ${html(item.submissionDeadline)}<br><b>Статус:</b> ${html(item.status)}</p><h2>Матрица соответствия</h2><table><tr><th>Требование</th><th>Источник</th><th>Подтверждение</th><th>Статус</th></tr>${requirements.map((row) => `<tr><td>${html(row.text)}</td><td>${html(row.source)}</td><td>${html([row.evidenceKind, row.evidence].filter(Boolean).join(" · "))}</td><td>${html(row.status)}</td></tr>`).join("")}</table><h2>Чек-лист подачи</h2><ul>${item.checklist.map((row) => `<li>${row.done ? "☑" : "☐"} ${html(row.text)} — ${html(row.responsible)}</li>`).join("")}</ul><h2>Пробелы и вопросы</h2><ul>${gaps.map((row) => `<li class="warn">${html(row.text)}: ${html(row.status)}</li>`).join("")}${questions.map((question) => `<li>${html(question)}</li>`).join("")}</ul>`;
 }
 
 export function anonymousCalculationBody(item: ProcurementData) {
@@ -72,7 +83,7 @@ export function teamListBody(item: ProcurementData) {
     const jobs = person.organizationalAssignments?.filter(job => selected.some(proof => proof.assignmentId === job.id)) ?? [];
     const positions = [...new Set(jobs.map(job => job.position))].join(", ");
     const basis = [...new Set(jobs.map(job => job.engagementType))].join(", ");
-    const documents = person.documents?.filter(d => !d.disclosureBlocked && selected.some(proof => proof.documentId === d.id && proof.sha256 === d.sha256))
+    const documents = currentStaffDocuments(person.documents).filter(d => !d.disclosureBlocked && selected.some(proof => proof.documentId === d.id && proof.sha256 === d.sha256))
       .map(d => [d.name || d.type, d.issuer, d.expiresDate ? "до " + d.expiresDate : d.unlimited ? "бессрочно" : ""].filter(Boolean).join(" · ")).join("; ") || "—";
     return `<tr><td>${index + 1}</td><td>${html(person.fullName)}</td><td>${html(positions || person.role)}</td><td>${html(person.qualification)}</td><td>${html(person.experienceYears || "требует проверки")}</td><td>${html(basis || person.basis)}</td><td>${html(documents)}</td></tr>`;
   }).join("");

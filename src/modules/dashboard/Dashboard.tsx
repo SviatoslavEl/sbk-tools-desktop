@@ -12,7 +12,7 @@ import type { ContractData } from "../contracts/types";
 import { calendarDaysUntil, submissionPending } from "../procurement/deadlines";
 import type { ProcurementData } from "../procurement/types";
 import { documentExpiry } from "../staff/requirements";
-import type { StaffData } from "../staff/types";
+import { currentStaffDocuments, type StaffData } from "../staff/types";
 import { ToolIcon } from "../../components/ToolIcon";
 import { PaymentPulse } from "./PaymentPulse";
 import { TaskBoard } from "./TaskBoard";
@@ -133,7 +133,7 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
     : staff.records
         .filter((record) => record.payload.status !== "Сотрудничество завершено")
         .flatMap((record) =>
-          record.payload.documents.map((document) => ({
+          currentStaffDocuments(record.payload.documents).map((document) => ({
             record,
             document,
             category: documentExpiry(document, 60, today),

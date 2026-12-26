@@ -1,6 +1,6 @@
 import type { ProcurementData, ProcurementRequirement, SnapshotLink } from "./types";
 import type { Rule } from "./assessment";
-import type { StaffData, StaffDocument } from "../staff/types";
+import { currentStaffDocuments, type StaffData, type StaffDocument } from "../staff/types";
 import { assignmentCheck, calendarDate, credentialCodes, documentIsValid, issuerMatches, qualifiedCertificate } from "../staff/selection";
 import { proofIssues } from "../staff/team";
 import { matchTerms, normalizeTerms } from "../search/terms";
@@ -90,7 +90,7 @@ export function checkStaffProof(p:ProcurementData,row:ProcurementRequirement,dat
   if(proof.staffOnly&&!assignment.staff) return pending("Штат на контрольную дату не подтверждён");
   if((proof.staffOnly || r.who==="applicant") && (!p.applicantName?.trim()||normalizeTerms(job.legalEntity)!==normalizeTerms(p.applicantName)))
     return pending("Сверьте юрлицо назначения и участника");
-  const docs=employee.documents.filter(d=>d.id===proof.documentId);
+  const docs=currentStaffDocuments(employee.documents).filter(d=>d.id===proof.documentId);
   if(!proof.documentId||docs.length!==1)return pending("В снимке сотрудника нет однозначной версии документа");
   const d=docs[0];
   if(!proof.sha256||proof.sha256!==d.sha256) return pending("Не подтверждена версия файла");

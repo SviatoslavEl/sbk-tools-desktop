@@ -1,27 +1,33 @@
 import { isValidElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setViewStateWorkspace } from "../../hooks/useViewState";
-import { StaffRegistry } from "./Staff";
+import { StaffRegistry, StaffEditor } from "./Staff";
+import { StaffReadCard } from "./StaffReadCard";
+import { ConfirmDialog } from "../../components/Dialog";
+import { parseCsv } from "../../lib/csv";
 import { StaffSelectionDocuments } from "./StaffSelectionDocuments";
 import { emptyStaff, emptyStaffDocument, type StaffData, type StaffDocument } from "./types";
 import type { StoredRecord } from "../../lib/storage";
 import { pruneStaffDocumentSelection, selectedStaffAttachmentPaths, staffDocumentOptions, staffDocumentSelectionKey } from "./documentSelection";
 
-const hooks = vi.hoisted(() => ({ index: 0, editor: true, refIndex: 0, values: [] as unknown[], refs: [] as { current: unknown }[], records: [] as StoredRecord<StaffData>[], archive: vi.fn(), savePath: vi.fn(), confirm: vi.fn(), alert: vi.fn() }));
+const hooks = vi.hoisted(() => ({ index: 0, editor: true, refIndex: 0, values: [] as unknown[], refs: [] as { current: unknown }[], records: [] as StoredRecord<StaffData>[], save: vi.fn(), archiveOne: vi.fn(), csv: vi.fn(), xlsx: vi.fn(), archive: vi.fn(), savePath: vi.fn(), confirm: vi.fn(), alert: vi.fn() }));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(), useEffect: vi.fn(), useMemo: (fn: () => unknown) => fn(),
   useRef: (initial: unknown) => { const index = hooks.refIndex++; return hooks.refs[index] ||= { current: initial }; },
   useState: (initial: unknown) => { const index = hooks.index++; if (!(index in hooks.values)) hooks.values[index] = typeof initial === "function" ? initial() : initial; return [hooks.values[index], (next: unknown) => { hooks.values[index] = typeof next === "function" ? next(hooks.values[index]) : next; }]; },
 }));
-vi.mock("../../hooks/useRecords", () => ({ useRecords: (module: string) => ({ records: module === "staff" ? hooks.records : [], loading: false, error: "", reload: vi.fn() }) }));
+vi.mock("../../hooks/useRecords", () => ({ useRecords: (module: string) => ({ records: module === "staff" ? hooks.records : [], loading: false, error: "", reload: vi.fn(), save: hooks.save, archive: hooks.archiveOne }) }));
 vi.mock("../../lib/workspaceAccess", async (original) => ({ ...await original<typeof import("../../lib/workspaceAccess")>(), useWorkspaceAccess: () => ({ editor: hooks.editor, message: "" }) }));
-vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), createRegistryArchive: hooks.archive, listRecords: async () => hooks.records }));
+vi.mock("../../lib/storage", async (original) => ({ ...await original<typeof import("../../lib/storage")>(), createRegistryArchive: hooks.archive, writeTextFile: hooks.csv, writeXlsx: hooks.xlsx, listRecords: async () => hooks.records }));
 vi.mock("../../lib/files", async (original) => ({ ...await original<typeof import("../../lib/files")>(), chooseSavePath: hooks.savePath }));
 
 const document = (id: string, category: StaffDocument["category"], path?: string): StaffDocument => ({ ...emptyStaffDocument(category), id, name: `Название ${id}`, seriesNumber: `№ ${id}`, unlimited: true, relativePath: path, fileName: path ? `${id}.pdf` : undefined });
 const record = (id: string, documents: StaffDocument[]): StoredRecord<StaffData> => ({ id, title: id, createdAt: "2026-09-18", updatedAt: "2026-09-18", archived: false, payload: { ...emptyStaff(), fullName: `Сотрудник ${id}`, disclosureAllowed: true, documents } });
 const fixture = () => [record("A", [document("cert1", "certificate", "attachments/staff/A/cert1.pdf"), document("cert2", "certificate", "attachments/staff/A/cert2.pdf"), document("contract", "contract", "attachments/staff/A/contract.pdf"), document("diploma", "education")]), record("B", [document("permit", "permit", "attachments/staff/B/permit.pdf")])];
-type Props = { column?: string; onSort?: (column: string) => void; placeholder?: string; children?: ReactNode; onClick?: () => void; onChange?: (event: { target: { checked: boolean; value: string } }) => void; "aria-label"?: string; disabled?: boolean; checked?: boolean; records?: Array<Pick<StoredRecord<StaffData>, "id" | "payload">>; selected?: ReadonlySet<string> };
+type Props = {
+  onSave?: (payload: StaffData, id: string) => Promise<void>;
+  onClose?: () => void; onDoubleClick?: () => void; onConfirm?: () => Promise<void>;
+  message?: string; record?: StoredRecord<StaffData>; column?: string; onSort?: (column: string) => void; placeholder?: string; children?: ReactNode; onClick?: () => void; onChange?: (event: { target: { checked: boolean; value: string } }) => void; "aria-label"?: string; disabled?: boolean; checked?: boolean; records?: Array<Pick<StoredRecord<StaffData>, "id" | "payload">>; selected?: ReadonlySet<string> };
 function text(node: ReactNode): string { if (typeof node === "string" || typeof node === "number") return String(node); if (Array.isArray(node)) return node.map(text).join(""); return isValidElement<Props>(node) ? text(node.props.children) : ""; }
 function find(node: ReactNode, predicate: (type: unknown, props: Props) => boolean): Props | undefined { if (Array.isArray(node)) { for (const child of node) { const found = find(child, predicate); if (found) return found; } } else if (isValidElement<Props>(node)) { if (predicate(node.type, node.props)) return node.props; return find(node.props.children, predicate); } }
 
@@ -103,7 +109,89 @@ describe("staff selection ZIP actual export boundary", () => {
   };
   beforeEach(() => {
     setViewStateWorkspace(crypto.randomUUID()); hooks.editor = true; hooks.values = []; hooks.refs = []; hooks.records = fixture(); hooks.archive.mockReset().mockResolvedValue({ fileName: "staff-picked.zip" }); hooks.savePath.mockReset().mockResolvedValue("/tmp/staff-picked.zip"); hooks.confirm.mockReset().mockReturnValue(true); hooks.alert.mockReset();
+    hooks.csv.mockReset(); hooks.xlsx.mockReset(); hooks.save.mockReset(); hooks.archiveOne.mockReset();
     vi.stubGlobal("window", { alert: hooks.alert, confirm: hooks.confirm });
+  });
+  it.each(["E","C","A"])("открывает, проверяет выбор и архивирует строку %s после фильтра и обратной сортировки", async id => {
+    const storage = new Map<string,string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key:string) => storage.get(key) ?? null,
+      setItem: (key:string, value:string) => storage.set(key,value),
+    });
+    const db = await vi.importActual<typeof import("../../lib/storage")>("../../lib/storage");
+    hooks.records = ["Вне", "E","A","D","C","B"].map(key => record(key, [document(key==="Вне"?"другой":"тест","certificate")]));
+    const original = structuredClone(hooks.records);
+    localStorage.setItem("sbk-tools:records:staff", JSON.stringify(original));
+    hooks.archiveOne.mockImplementation((key:string) => db.archiveRecord("staff",key));
+    hooks.save.mockImplementation((title:string, value:StaffData, key:string, stamp:string) => db.saveRecord("staff", title, value, key, stamp));
+    const input = (label:string) => find(render(), (_, p) => p["aria-label"] === label)!;
+    const search = find(render(), (_,p) => Boolean(p.placeholder?.includes("ФИО")))!;
+    search.onChange!({target:{checked:false,value:"тест"}});
+    for(let i=0; i<2; i++) find(render(), (_,p) => p.column==="name")!.onSort!("name");
+    const rows = () => text(find(render(), t => t === "tbody")!.children);
+    expect(rows()).toMatch(/Сотрудник E.*Сотрудник D.*Сотрудник C.*Сотрудник B.*Сотрудник A/);
+    expect(rows()).not.toContain("Сотрудник Вне");
+    const label = "Сотрудник " + id;
+    const row = () => find(render(),(t,p)=>t==="tr"&&text(p.children).includes(label))!;
+    hooks.editor=false;
+    row().onDoubleClick!();
+    const readCard = find(render(), t=>t===StaffReadCard)!;
+    expect(readCard.record?.id).toBe(id);
+    expect(find(render(),t=>t===StaffEditor)).toBeUndefined();
+    readCard.onClose!();
+    hooks.editor=true;
+    input("Выбрать сотрудника "+label).onChange!({target:{checked:true,value:""}});
+    expect(button("Снять выбор (1)")).toBeDefined();
+    button("Таблица CSV").onClick!();
+    button("Таблица XLSX").onClick!();
+    await vi.waitFor(() => expect(hooks.xlsx).toHaveBeenCalledOnce());
+    const csvRows = parseCsv(hooks.csv.mock.calls[0][1]);
+    expect(csvRows).toHaveLength(2);
+    expect(csvRows[1][0]).toBe(label);
+    expect(hooks.xlsx.mock.calls[0][1].rows).toHaveLength(2);
+    expect(hooks.xlsx.mock.calls[0][1].rows[1][0]).toBe(label);
+    button("Снять выбор (1)").onClick!();
+    expect(button("Таблица XLSX").disabled).toBe(true);
+    input("Редактировать сотрудника "+label).onClick!();
+    const edit = find(render(),t=>t===StaffEditor)!;
+    expect(edit.record?.id).toBe(id);
+    const changed = {...edit.record!.payload,notes:"Ввод с переносом\n«Кириллица» ; №42"};
+    await edit.onSave!(changed,id);
+    const stored = await db.listRecords<StaffData>("staff");
+    expect(stored.find(r=>r.id===id)?.payload).toEqual(changed);
+    expect(stored.filter(r=>r.id!==id)).toEqual(original.filter(r=>r.id!==id));
+    row().onDoubleClick!();
+    const stale = find(render(), t=>t===StaffEditor)!;
+    await expect(stale.onSave!(stale.record!.payload,id)).rejects.toThrow("Запись изменилась");
+    expect(await db.listRecords<StaffData>("staff")).toEqual(stored);
+    stale.onClose!();
+    hooks.records = stored;
+    input("Архивировать "+label).onClick!();
+    const dialog = () => find(render(), t=>t===ConfirmDialog)!;
+    expect(dialog().message).toContain(label);
+    dialog().onClose!();
+    expect(await db.listRecords<StaffData>("staff")).toEqual(stored);
+    input("Архивировать "+label).onClick!();
+    await dialog().onConfirm!();
+    expect(await db.listRecords<StaffData>("staff")).toEqual(original.filter(r=>r.id!==id));
+    expect((await db.listRecords<StaffData>("staff",true)).filter(r=>r.archived).map(r=>r.id)).toEqual([id]);
+    await db.archiveRecord("staff",id,false);
+    expect((await db.listRecords<StaffData>("staff")).find(r=>r.id===id)?.payload).toEqual(changed);
+  });
+  it("после продления исключает прошлый срок из списка людей, фильтров и счётчика", () => {
+    const old = {...document("old","certificate"), name:"CISSP", expiresDate:"2020-02-29", unlimited:false};
+    const current = {...old, renewalOf:old.id, id:"new", expiresDate:"2099-12-31"};
+    hooks.records = [record("A",[old,current])];
+    expect(text(render())).toContain("Документов1");
+    const rows = () => text(find(render(), t => t === "tbody")!.children);
+    const expiry = (value:string) => find(render(), (t,p)=>t==="select"&&text(p.children).includes("Истёкшие"))!.onChange!({target:{value,checked:false}});
+    expiry("expired");
+    expect(rows()).toBe("");
+    expiry("");
+    expect(rows()).toContain("Сотрудник A");
+    hooks.records = [record("A",[old])];
+    expiry("expired");
+    expect(rows()).toContain("Сотрудник A");
   });
   it("сверяет поиск по номеру, сортировку и права в двух режимах", () => {
     hooks.editor = false;

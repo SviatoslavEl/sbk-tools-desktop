@@ -30,10 +30,9 @@ fn nsis_receives_exit_status_and_utf16_error_without_console_output() {
     assert_eq!(run("missing.tar.zst"), Some(1));
     let bytes = fs::read(message).unwrap();
     assert!(bytes.starts_with(&[0xff, 0xfe]));
-    let units: Vec<_> = bytes[2..]
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
+    let (pairs, remainder) = bytes[2..].as_chunks::<2>();
+    assert!(remainder.is_empty(), "Truncated UTF-16 diagnostic");
+    let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     let error = String::from_utf16(&units).unwrap();
     assert!(error.contains("Не удалось открыть пакет установки"));
     assert!(fs::read_to_string(log).unwrap().contains(error.trim()));

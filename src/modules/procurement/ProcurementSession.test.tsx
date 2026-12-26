@@ -2,10 +2,13 @@ import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmDialog } from "../../components/Dialog";
-import type { StoredRecord } from "../../lib/storage";
-import { ProcurementEditor } from "./Procurement";
+import { chooseSavePath } from "../../lib/files";
+import { listRecords, writeTextFile, writeXlsx, type StoredRecord } from "../../lib/storage";
+import { procurementWorkflow } from "./workflow";
+import { ProcurementProposalSource } from "../proposals/ProcurementProposalSource";
+import { ProcurementEditor, ProcurementRegistry } from "./Procurement";
 import { Stage2Workspace } from "./Stage2Workspace";
-import { emptyProcurement, type ProcurementData, type SnapshotLink } from "./types";
+import { emptyChecklist, emptyRequirement, emptyProcurement, type ProcurementData, type SnapshotLink } from "./types";
 
 const runtime = vi.hoisted(() => ({
   cursor: 0, changed: false,
@@ -39,7 +42,20 @@ vi.mock("react", async (original) => {
     },
   };
 });
-vi.mock("../../hooks/useRecords", () => ({ useRecords: () => ({ records: [], loading: false, error: null }) }));
+const registry = vi.hoisted(() => ({ records: [] as StoredRecord<ProcurementData>[], editor: true, archive: vi.fn() }));
+vi.mock("../../hooks/useRecords", () => ({
+  useRecords: (module: string) => ({ records: module === "procurement" ? registry.records : [], archive: registry.archive, loading: false, error: null }),
+}));
+vi.mock("../../lib/workspaceAccess", async original => ({
+  ...await original<typeof import("../../lib/workspaceAccess")>(), useWorkspaceAccess: () => ({ editor: registry.editor, message: "" }),
+}));
+
+vi.mock("../../lib/files", async original => ({
+  ...await original<typeof import("../../lib/files")>(), chooseSavePath: vi.fn(),
+}));
+vi.mock("../../lib/storage", async original => ({
+  ...await original<typeof import("../../lib/storage")>(), listRecords: vi.fn(), writeTextFile: vi.fn(), writeXlsx: vi.fn(),
+}));
 
 type Props = {
   children?: ReactNode; disabled?: boolean; value?: string; className?: string; id?: string; role?: string;
@@ -83,6 +99,11 @@ const link: SnapshotLink = { id: "snapshot", sourceModule: "calculator", sourceI
 beforeEach(() => {
   runtime.cursor = 0; runtime.changed = false; runtime.slots = []; runtime.effects = [];
   hostElements.clear();
+  registry.records = []; registry.editor = true; registry.archive.mockReset();
+  vi.mocked(chooseSavePath).mockReset().mockResolvedValue(null);
+  vi.mocked(listRecords).mockReset().mockResolvedValue([]);
+  vi.mocked(writeXlsx).mockReset().mockResolvedValue(undefined);
+  vi.mocked(writeTextFile).mockReset().mockResolvedValue(undefined);
   saved.mockReset().mockResolvedValue(undefined); closed.mockReset();
   const record: StoredRecord<ProcurementData> = { id: "procurement", title: "Закупка", archived: false, createdAt: "2026-09-17T10:00:00Z", updatedAt: "2026-09-17T10:00:00Z", payload: { ...emptyProcurement(), name: "Закупка", customer: "Заказчик", subject: "Работы", nmc: 100, calculations: [structuredClone(link)] } };
   props = { record, onSave: saved, onClose: closed, readOnly: false };
@@ -383,5 +404,147 @@ describe("procurement required-field feedback", () => {
     expect(nameInput().props["aria-invalid"]).toBe(false);
     expect(fieldHost("Название *").focus).not.toHaveBeenCalled();
     expect(saved).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([true, false])("procurement navigation and exports, readOnly=%s", (readOnly) => {
+  const section = () => nodes().find(node => node.props["aria-label"]?.startsWith("Раздел этапа"));
+  async function openExports() {
+    props.readOnly = readOnly;
+    render(); await flush();
+    button("5 Документы").props.onClick!(); await flush();
+    section()!.props.onChange!({ target: { value: "exports" } }); await flush();
+    expect(nodes().find(n => n.type === "fieldset")!.props.disabled).toBe(false);
+  }
+
+  it("routes every stage and section without mutating the record", async () => {
+    props.readOnly = readOnly;
+    const before = structuredClone(props.record);
+    render(); await flush();
+    for (const [index, group] of procurementWorkflow.entries()) {
+      button(`${index + 1} ${group.label}`).props.onClick!(); await flush();
+      expect(nodes().find(n => n.props["aria-label"] === "Этап подготовки закупки")!.props.value).toBe(group.id);
+      for (const [id] of group.sections) {
+        if (group.sections.length > 1) {
+          section()!.props.onChange!({ target: { value: id } }); await flush();
+          expect(section()!.props.value).toBe(id);
+        } else expect(section()).toBeUndefined();
+        if (id.startsWith("s2:")) expect(stage().props).toMatchObject({ section: id.slice(3), readOnly });
+      }
+    }
+    expect(props.record).toEqual(before);
+    expect(saved).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the matrix only after path selection and retries after a registry fault", async () => {
+    const item = props.record!.payload;
+    item.nmc = 0;
+    item.nmcNotRequired = true;
+    item.requirements = [
+      { ...emptyRequirement(), text: "Сертификат", source: "ТЗ <1>", evidenceKind: "Сотрудник", status: "Подтверждено" },
+      { ...emptyRequirement(), text: "Опыт", source: "ТЗ 2", evidenceKind: "Опыт", status: "Подтверждено" },
+      { ...emptyRequirement(), text: "Лицензия", status: "Неприменимо" },
+    ];
+    await openExports();
+    const click = () => button("Сводка и матрица HTML").props.onClick!();
+    click(); await flush();
+    expect(listRecords).not.toHaveBeenCalled();
+    expect(writeTextFile).not.toHaveBeenCalled();
+    vi.mocked(chooseSavePath).mockResolvedValue("qa.html");
+    vi.mocked(listRecords).mockRejectedValueOnce(new Error("Нет связи с реестром"));
+    click(); await flush();
+    expect(text()).toContain("Нет связи с реестром");
+    expect(writeTextFile).not.toHaveBeenCalled();
+    click(); click(); await flush();
+    expect(text()).not.toContain("Нет связи с реестром");
+    expect(listRecords).toHaveBeenCalledWith("staff");
+    expect(listRecords).toHaveBeenCalledWith("contract-experience");
+    expect(writeTextFile).toHaveBeenCalledOnce();
+    const [path, content] = vi.mocked(writeTextFile).mock.calls[0];
+    expect(path).toBe("qa.html");
+    expect(content).toContain("Заказчик не установил");
+    expect(content).toContain("<td>ТЗ &lt;1&gt;</td><td>Сотрудник</td><td>Требует уточнения</td>");
+    expect(content).not.toContain("<td>Подтверждено</td>");
+    expect(content).not.toContain("Лицензия: Неприменимо");
+    expect(item.requirements[0].status).toBe("Подтверждено");
+    expect(saved).not.toHaveBeenCalled();
+  });
+
+  it("allows cancellation, blocks overlapping XLSX writes and recovers after failure", async () => {
+    props.record!.payload.checklist = [{ ...emptyChecklist(), text: "Проверка", responsible: "QA", done: true, dueDate: "2028-02-29" }];
+    await openExports();
+    const click = () => button("Чек-лист XLSX").props.onClick!();
+    click(); await flush();
+    expect(writeXlsx).not.toHaveBeenCalled();
+    const pending = deferred<void>();
+    vi.mocked(chooseSavePath).mockResolvedValue("qa.xlsx");
+    vi.mocked(writeXlsx).mockReturnValueOnce(pending.promise);
+    click(); click(); await flush();
+    expect(writeXlsx).toHaveBeenCalledOnce();
+    expect(button("Чек-лист XLSX").props.disabled).toBe(true);
+    expect(text()).toContain("Подготовка документа");
+    pending.reject(new Error("Файл занят")); await flush();
+    expect(text()).toContain("Файл занят");
+    expect(button("Чек-лист XLSX").props.disabled).toBe(false);
+    click(); await flush();
+    expect(text()).not.toContain("Файл занят");
+    expect(writeXlsx).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(writeXlsx).mock.calls[1][1].rows[1]).toEqual(["Да", "Проверка", "QA", "2028-02-29"]);
+    expect(saved).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([true, false])("procurement list, editor=%s", editor => {
+  it("keeps first, middle and last actions attached to their own rows before and after filtering", async () => {
+    registry.editor = editor;
+    const show = () => { runtime.cursor = 0; tree = ProcurementRegistry({ onCreateProposal: vi.fn() }); };
+    const byLabel = (label: string) => nodes().find(node => node.props["aria-label"] === label);
+    const change = (label: string, value: string) => { byLabel(label)!.props.onChange!({ target: { value } }); show(); };
+    show();
+    expect(text()).toContain(editor ? "Создайте первую закупку" : "В реестре пока нет закупок");
+    expect(text().includes("Добавить закупку")).toBe(editor);
+    registry.records = Array.from({ length: 7 }, (_, i) => ({
+      ...props.record!, id: String(i + 1), payload: { ...props.record!.payload, name: "QA-" + (i + 1),
+        platform: i === 6 ? "Тест" : "Стенд", status: i % 2 ? "Подготовка" : "Черновик" },
+    }));
+    show();
+    for (const filtered of [false, true]) {
+      if (filtered) {
+        change("Поиск по закупкам", "  сТеНд  ");
+        change("Статус закупки", "Подготовка");
+      }
+      const rows = nodes().filter(n => n.type === "tr" && n.key !== null);
+      expect(rows.map(row => row.key)).toEqual(filtered ? ["2", "4", "6"] : ["1", "2", "3", "4", "5", "6", "7"]);
+      for (const position of [0, Math.floor(rows.length / 2), rows.length - 1]) {
+        const id = rows[position].key!;
+        const label = "QA-" + id;
+        for (const action of [nodes(rows[position]).find(n => n.type === "button")!, byLabel("Открыть закупку " + label)!]) {
+          action.props.onClick!(); show();
+          const card = nodes().find(n => n.type === ProcurementEditor)!;
+          expect(card.props).toMatchObject({ record: { id }, readOnly: !editor });
+          card.props.onClose!(); show();
+        }
+        byLabel("Создать КП из закупки " + label)!.props.onClick!(); show();
+        const proposal = nodes().find(n => n.type === ProcurementProposalSource)!;
+        expect(proposal.props).toMatchObject({ recordId: id, data: { name: label } });
+        proposal.props.onClose!(); show();
+        const archive = () => byLabel("Архивировать " + label);
+        if (!editor) { expect(archive()).toBeUndefined(); continue; }
+        registry.archive.mockClear();
+        archive()!.props.onClick!(); show();
+        expect(confirm()!.props).toMatchObject({ message: label });
+        confirm()!.props.onClose!(); show();
+        expect(registry.archive).not.toHaveBeenCalled();
+        archive()!.props.onClick!(); show();
+        await confirm()!.props.onConfirm!(); show();
+        expect(registry.archive).toHaveBeenCalledExactlyOnceWith(id);
+      }
+    }
+    change("Поиск по закупкам", "QA-7");
+    expect(text()).toContain("у них другой статус");
+    byLabel("Снять ограничение по статусу")!.props.onClick!(); show();
+    expect(byLabel("Открыть закупку QA-7")).toBeDefined();
+    button("Сбросить все").props.onClick!(); show();
+    expect(nodes().filter(n => n.type === "tr" && n.key !== null)).toHaveLength(7);
   });
 });

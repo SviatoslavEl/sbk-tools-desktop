@@ -1,11 +1,12 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Scanner } from "./Scanner";
+import { ScannerConverter } from "./ScannerConverter";
 
 const runtime = vi.hoisted(() => ({
   cursor: 0, changed: false,
   slots: [] as Array<{ value?: unknown; deps?: readonly unknown[]; cleanup?: () => void }>, effects: [] as Array<() => void>,
-  invoke: vi.fn(), chooseOpen: vi.fn(), dimensions: vi.fn(), fitPage: vi.fn(), setZoom: vi.fn(), viewportZoom: 1, document: "/synthetic/a.pdf",
+  invoke: vi.fn(), chooseOpen: vi.fn(), chooseMany: vi.fn(), directory: vi.fn(), dimensions: vi.fn(), fitPage: vi.fn(), setZoom: vi.fn(), viewportZoom: 1, document: "/synthetic/a.pdf",
   loadedDocuments: [] as string[],
 }));
 vi.mock("react", async (original) => {
@@ -36,7 +37,7 @@ vi.mock("react", async (original) => {
 vi.mock("../../lib/networkDiagnostics", () => ({ invoke: runtime.invoke, networkAccessIsPaused: () => false, useNetworkAccess: () => ({ phase: "connected" }) }));
 vi.mock("../../hooks/useRecords", () => ({ useRecords: () => ({ records: [], loading: false, error: null, save: vi.fn() }) }));
 vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: false, message: "Просмотр" }) }));
-vi.mock("../../lib/files", () => ({ chooseOpenPath: runtime.chooseOpen, chooseOpenPaths: vi.fn(), chooseSavePath: vi.fn(), chooseDirectory: vi.fn() }));
+vi.mock("../../lib/files", () => ({ chooseOpenPath: runtime.chooseOpen, chooseOpenPaths: runtime.chooseMany, chooseSavePath: vi.fn(), chooseDirectory: runtime.directory }));
 vi.mock("../../lib/activity", () => ({ trackedOperation: (_label: string, action: () => unknown) => action() }));
 vi.mock("./facsimileSize", async (original) => ({ ...await original<typeof import("./facsimileSize")>(), imageDimensions: runtime.dimensions }));
 vi.mock("./usePreviewPanelHeight", () => ({ usePreviewPanelHeight: () => ({ current: null }) }));
@@ -86,6 +87,8 @@ async function openDocument(path: string, first = false) {
 beforeEach(async () => {
   runtime.cursor = 0; runtime.changed = false; runtime.slots = []; runtime.effects = []; runtime.document = "/synthetic/a.pdf";
   runtime.loadedDocuments = [];
+  runtime.chooseMany.mockReset().mockResolvedValue([]);
+  runtime.directory.mockReset().mockResolvedValue(null);
   runtime.fitPage.mockReset();
   runtime.setZoom.mockReset(); runtime.viewportZoom = 1;
   runtime.invoke.mockReset().mockImplementation(async (command: string) => {
@@ -102,6 +105,73 @@ beforeEach(async () => {
   render(); await flush(); await openDocument("/synthetic/a.pdf", true);
 });
 afterEach(() => { for (const slot of runtime.slots) slot.cleanup?.(); vi.unstubAllGlobals(); });
+
+it("opens only one file picker, keeps the current document on cancellation and allows a retry", async () => {
+  const choice = deferred<string | null>();
+  runtime.chooseOpen.mockClear().mockReturnValueOnce(choice.promise);
+  const replace = button("Заменить файл").props.onClick!;
+  replace(); replace(); button("Пакетная обработка").props.onClick!();
+  await flush();
+  expect(runtime.chooseOpen).toHaveBeenCalledOnce();
+  expect(runtime.chooseMany).not.toHaveBeenCalled();
+  choice.resolve(null); await flush();
+  expect(runtime.loadedDocuments).toEqual(["/synthetic/a.pdf"]);
+  await openDocument("/synthetic/b.pdf");
+  expect(runtime.loadedDocuments).toEqual(["/synthetic/a.pdf", "/synthetic/b.pdf"]);
+});
+
+it("shows a batch picker error without losing the source or blocking another selection", async () => {
+  runtime.chooseMany.mockRejectedValueOnce(new Error("Нет доступа к папке"));
+  const batch = button("Пакетная обработка").props.onClick!;
+  batch(); batch(); await flush();
+  expect(runtime.chooseMany).toHaveBeenCalledOnce();
+  expect(text()).toContain("Нет доступа к папке");
+  runtime.chooseMany.mockResolvedValueOnce(["/synthetic/1.pdf", "/synthetic/2.pdf", "/synthetic/1.pdf"]);
+  batch(); await flush();
+  expect(text()).toContain("Выбрано файлов: 2");
+  expect(text()).not.toContain("Нет доступа к папке");
+  expect(runtime.loadedDocuments).toEqual(["/synthetic/a.pdf"]);
+  const folder = button("Выбрать папку и проверить имена").props.onClick!;
+  folder(); folder(); await flush();
+  expect(runtime.directory).toHaveBeenCalledOnce();
+  expect(text()).toContain("Выбрано файлов: 2");
+});
+
+it("discards a late file selection when switching to merge and admits one merge picker", async () => {
+  const choice = deferred<string | null>();
+  runtime.chooseOpen.mockReturnValueOnce(choice.promise);
+  button("Заменить файл").props.onClick!();
+  button("Объединение файлов").props.onClick!(); await flush();
+  choice.resolve("/synthetic/late.pdf"); await flush();
+  const choose = button("Выбрать несколько файлов").props.onClick!;
+  choose(); choose(); await flush();
+  expect(runtime.chooseMany).toHaveBeenCalledOnce();
+  expect(runtime.loadedDocuments).toEqual(["/synthetic/a.pdf"]);
+});
+
+it("keeps the previous file and settings when replacing a modified document is declined", async () => {
+  button("КонтрастныйВыраженный текст").props.onClick!(); await flush();
+  runtime.chooseOpen.mockResolvedValueOnce("/synthetic/unwanted.pdf");
+  vi.mocked(window.confirm).mockReturnValueOnce(false);
+  button("Заменить файл").props.onClick!(); await flush();
+  expect(window.confirm).toHaveBeenCalledOnce();
+  expect(button("КонтрастныйВыраженный текст").props.className).toBe("selected");
+  expect(runtime.loadedDocuments).not.toContain("/synthetic/unwanted.pdf");
+});
+
+it("admits a single concurrent converter input or directory picker and retries after cancellation", async () => {
+  for (const slot of runtime.slots) slot.cleanup?.();
+  runtime.cursor = 0; runtime.changed = false; runtime.slots = []; runtime.effects = [];
+  tree = ScannerConverter({ active: true, blocked: false, busy: false, onBusyChange: vi.fn(), dropHandler: {current: vi.fn()} });
+  const files = button("Добавить файлы").props.onClick!;
+  const folder = button("Выбрать папку").props.onClick!;
+  files(); files(); folder();
+  expect(runtime.chooseMany).toHaveBeenCalledOnce();
+  expect(runtime.directory).not.toHaveBeenCalled();
+  await flush();
+  folder(); folder(); await flush();
+  expect(runtime.directory).toHaveBeenCalledOnce();
+});
 
 async function recoveryScreen() {
   for (const slot of runtime.slots) slot.cleanup?.();

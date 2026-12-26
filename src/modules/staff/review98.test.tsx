@@ -58,6 +58,15 @@ describe("test.98 №5 · штат на одну дату",()=>{
   });
 });
 describe("test.98 №9 · доказательство в заявке",()=>{
+  it("не даёт подтвердить основание заменённой версией внутри нового снимка", () => {
+    const renewal = { ...certificate, id:"next", renewalOf:certificate.id, expiresDate:"2030-10-25", disclosureBlocked:true };
+    const previous = invitation();
+    const updated = invitation(staff({documents:[certificate, renewal]}));
+    expect(assessment(updated).admission).not.toBe("Подтверждён");
+    expect(assessment(previous).admission).toBe("Подтверждён");
+    expect(assessment(previous,[record("staff",staff({documents:[certificate,renewal]}))]).rows[0].stale).toBe(true);
+    expect(candidateGaps(staff({documents:[certificate,renewal]}),role,rules)).not.toEqual([]);
+  });
   it("калькуляция, один флажок и документ другого сотрудника не дают допуск",()=>{
     const p=invitation(), req=p.requirements[0];
     p.calculations=[{...p.team[0],sourceModule:"calculator",id:"calc"}];

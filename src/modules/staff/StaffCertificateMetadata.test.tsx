@@ -4,13 +4,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StaffEditor } from "./Staff";
 import { StaffReadCard } from "./StaffReadCard";
 import { StaffOptionalDateField } from "./StaffOptionalDateField";
-import { staffRequirements } from "./requirements";
+import { staffRequirements, urgentDocument } from "./requirements";
+import { saveRecord, listRecords, type StoredRecord } from "../../lib/storage";
+import { certificateRows } from "./team";
+import { buildTaskQueue } from "../dashboard/tasks";
+import { staffSearchText, staffDocumentsValid } from "./selection";
 import { emptyOrganizationalAssignment, emptyStaff, emptyStaffDocument, staffAssignments, type StaffData } from "./types";
 
-const hooks = vi.hoisted(() => ({ index: 0, values: [] as unknown[], editor: true }));
+const hooks = vi.hoisted(() => ({ index: 0, values: [] as unknown[], editor: true, pick: vi.fn(), copy: vi.fn(), open: vi.fn() }));
+vi.mock("../../lib/files", async original => ({...await original<typeof import("../../lib/files")>(), chooseOpenPath: hooks.pick}));
+vi.mock("../../lib/storage", async original => ({...await original<typeof import("../../lib/storage")>(), copyAttachment: hooks.copy}));
+vi.mock("../../lib/networkDiagnostics", async original => ({...await original<typeof import("../../lib/networkDiagnostics")>(), openDocumentPath: hooks.open}));
 vi.mock("react", async (importOriginal) => ({
   ...await importOriginal<typeof import("react")>(),
-  useEffect: vi.fn(), useId: () => "certificate-hint", useRef: (value: unknown) => ({ current: value }), useCallback: (callback: unknown) => callback,
+  useEffect: vi.fn(), useId: () => "certificate-hint", useRef: (value: unknown) => hooks.values[hooks.index++] ??= { current: value }, useCallback: (callback: unknown) => callback,
   useState: (initial: unknown) => {
     const index = hooks.index++;
     if (!(index in hooks.values)) hooks.values[index] = typeof initial === "function" ? initial() : initial;
@@ -32,9 +39,9 @@ const dateFields = (node: ReactNode, label: string) => find(node, (element) => e
 function staff(documents: StaffData["documents"] = []): StaffData {
   return { ...emptyStaff(), fullName: "Иванов Иван QA", documents, organizationalAssignments: [{ ...emptyOrganizationalAssignment(), legalEntity: "Компания QA", department: "ИТ", position: "Инженер QA" }] };
 }
-function editor(initialValue: StaffData) {
+function editor(initialValue: StaffData, record?: StoredRecord<StaffData>) {
   const onSave = vi.fn().mockResolvedValue(undefined);
-  const render = () => { hooks.index = 0; return StaffEditor({ initialValue, onSave, onClose: vi.fn() }); };
+  const render = () => { hooks.index = 0; return StaffEditor({ initialValue, record, onSave, onClose: vi.fn() }); };
   const list = (property: "documents" | "assignments") => {
     const element = find(render(), (node) => Array.isArray(node.props[property]))[0];
     return (element.type as (props: Props) => ReactNode)(element.props);
@@ -161,5 +168,104 @@ describe("certificate register metadata in ordinary staff cards", () => {
     selector(form.list("documents")).onChange!({target:{value:"education"}});
     await form.save();
     expect(form.onSave.mock.calls[0][0].documents).toEqual([{...initial.documents[0],category:"education"}]);
+  });
+});
+
+describe("Карточка, сертификат, вложение и контроль срока", () => {
+  const attachment = { fileName:"файл № 1.pdf", relativePath:"attachments/staff/qa/first.pdf", sha256:"a".repeat(64), sizeBytes:420, mimeType:"application/pdf" };
+  beforeEach(() => {
+    hooks.index = 0; hooks.values = []; hooks.editor = true;
+    hooks.pick.mockReset().mockResolvedValue("/qa/файл № 1.pdf");
+    hooks.copy.mockReset().mockResolvedValue(attachment);
+    hooks.open.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal("window", {});
+    const storage = new Map<string,string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key:string) => storage.get(key) ?? null,
+      setItem: (key:string, value:string) => storage.set(key,value),
+    });
+  });
+  const doc = () => ({ ...emptyStaffDocument(), name:"CISSP", issuer:"ISC2", expiresDate:"2028-02-29", seriesNumber:"QA-1" });
+  it("сохраняет историю, убирает старый срок из поиска, отбора, срочных задач и заново читает продление", async () => {
+    const initial = staff([doc()]);
+    const form = editor(initial);
+    form.tab("Сертификаты");
+    button(form.list("documents"),"Добавить файл").onClick!();
+    await vi.waitFor(() => expect(text(form.list("documents"))).toContain(attachment.fileName));
+    await form.save();
+    const [payload, id] = form.onSave.mock.calls[0];
+    expect(hooks.copy).toHaveBeenCalledExactlyOnceWith("/qa/файл № 1.pdf","staff",id);
+    await saveRecord("staff",payload.fullName,payload,id);
+    const [saved] = await listRecords<StaffData>("staff");
+    expect(saved.payload.documents[0]).toMatchObject(attachment);
+    const now = new Date("2028-02-28T12:00:00");
+    expect(urgentDocument(saved.payload.documents,60,now)?.document.id).toBe(initial.documents[0].id);
+    expect(buildTaskQueue([],[],[saved],now)).toHaveLength(1);
+    hooks.values = [];
+    const renew = editor(saved.payload,saved);
+    renew.tab("Сертификаты");
+    dateFields(renew.list("documents"), "Срок действия")[0].props.onChange("2030-10-25");
+    await renew.save();
+    const [changed, storedId] = renew.onSave.mock.calls[0];
+    expect(storedId).toBe(id);
+    await saveRecord("staff",changed.fullName,changed,storedId,saved.updatedAt);
+    const [updated] = await listRecords<StaffData>("staff");
+    const docs = updated.payload.documents;
+    expect(docs).toHaveLength(2);
+    expect(docs[0]).toEqual(saved.payload.documents[0]);
+    expect(docs[1]).toMatchObject({renewalOf:docs[0].id,expiresDate:"2030-10-25",disclosureBlocked:true});
+    expect(docs[1].relativePath).toBeUndefined();
+    expect(certificateRows([updated],"CISSP","","2028-02-28").map(r=>r.document.expiresDate)).toEqual(["2030-10-25"]);
+    expect(staffSearchText(updated.payload)).not.toContain("2028-02-29");
+    expect(staffSearchText(updated.payload)).toContain("2030-10-25");
+    expect(staffDocumentsValid(updated.payload,"2028-03-01")).toBe(true);
+    expect(urgentDocument(docs,60,now)).toBeNull();
+    expect(buildTaskQueue([],[],[updated],now)).toEqual([]);
+  });
+  it("не дублирует выбор файла при двойном нажатии и не сохраняет недокопированный файл", async () => {
+    let finish!: (value:typeof attachment) => void;
+    hooks.copy.mockImplementationOnce(() => new Promise(resolve => {finish = resolve;}));
+    const form = editor(staff([doc()]));
+    form.tab("Сертификаты");
+    const add = button(form.list("documents"),"Добавить файл");
+    add.onClick!(); add.onClick!();
+    await vi.waitFor(() => expect(hooks.copy).toHaveBeenCalled());
+    await form.save();
+    expect(form.onSave).not.toHaveBeenCalled();
+    expect(hooks.pick).toHaveBeenCalledOnce();
+    expect(hooks.copy).toHaveBeenCalledOnce();
+    finish(attachment);
+    await vi.waitFor(() => expect(text(form.list("documents"))).toContain(attachment.fileName));
+    await form.save();
+    expect(form.onSave.mock.calls[0][0].documents[0]).toMatchObject(attachment);
+  });
+  it("не теряет существующий файл при ошибке замены и позволяет повторить попытку", async () => {
+    const initial = staff([{...doc(),...attachment}]);
+    const form = editor(initial);
+    form.tab("Сертификаты");
+    hooks.copy.mockRejectedValueOnce(new Error("Источник недоступен"));
+    await button(form.list("documents"),"Заменить файл").onClick!();
+    expect(text(form.render())).toContain("Не удалось прикрепить файл");
+    expect(text(form.list("documents"))).toContain(attachment.fileName);
+    hooks.open.mockRejectedValueOnce(new Error("Нет доступа"));
+    await button(form.list("documents"),"Открыть").onClick!();
+    expect(text(form.render())).toContain("Не удалось открыть файл");
+    const replacement = { ...attachment, fileName:"новый файл.pdf", relativePath:"attachments/staff/qa/next.pdf", sha256:"b".repeat(64) };
+    hooks.copy.mockResolvedValueOnce(replacement);
+    await button(form.list("documents"),"Заменить файл").onClick!();
+    expect(text(form.render())).not.toContain("Не удалось");
+    await form.save();
+    expect(form.onSave.mock.calls[0][0].documents[0]).toMatchObject({...replacement,disclosureBlocked:true,verifiedOn:""});
+    expect(initial.documents[0]).toMatchObject(attachment);
+  });
+  it("отмена выбора файла не меняет карточку", async () => {
+    hooks.pick.mockResolvedValueOnce(null);
+    const initial = staff([doc()]);
+    const form = editor(initial);
+    form.tab("Сертификаты");
+    await button(form.list("documents"),"Добавить файл").onClick!();
+    await form.save();
+    expect(hooks.copy).not.toHaveBeenCalled();
+    expect(form.onSave.mock.calls[0][0]).toEqual({...initial,role:"Инженер QA"});
   });
 });

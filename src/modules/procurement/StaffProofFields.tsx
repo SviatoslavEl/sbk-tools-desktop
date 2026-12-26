@@ -1,7 +1,7 @@
 import type { ProcurementData, ProcurementRequirement } from "./types";
 import type { Rule } from "./assessment";
 import {staffEndNeedsReview, type StaffProof} from "./staffProof";
-import type { StaffData, StaffDocument } from "../staff/types";
+import { currentStaffDocuments, type StaffData, type StaffDocument } from "../staff/types";
 import { credentialCodes } from "../staff/selection";
 
 type Props={item:ProcurementData; row:ProcurementRequirement; patch:(u:Partial<Rule>)=>void};
@@ -19,7 +19,7 @@ export function StaffProofFields({item,row,patch}:Props) {
   const link=links.find(l=>l.id===proof.linkId && l.sourceId===proof.personId);
   const person=link?.snapshot as Partial<StaffData>|undefined;
   const kind=codes.length?"certificate":proof.kind||"certificate";
-  const docs=(person?.documents||[]).filter(d=>d.category===kind);
+  const docs=currentStaffDocuments(person?.documents).filter(d=>d.category===kind);
   const selectedDoc=docs.find(d=>d.id===proof.documentId&&d.sha256===proof.sha256);
   const change=(fields:Partial<StaffProof>)=>{
     const next={...proof,...fields};

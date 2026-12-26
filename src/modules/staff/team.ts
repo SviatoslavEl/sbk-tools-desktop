@@ -1,5 +1,5 @@
 import { assignmentCheck, availabilityIssue, calendarDate, credentialCodes, documentIsValid, documentMatches, filteredAssignments, isProfessionalCertificate, issuerMatches, qualifiedCertificate, staffBasis, type AssignmentFilters } from "./selection";
-import { staffAssignments, type StaffData, type StaffDocument } from "./types";
+import { currentStaffDocuments, staffAssignments, type StaffData, type StaffDocument } from "./types";
 import { matchTerms, normalizeTerms } from "../search/terms";
 export type Person = {id:string;payload:StaffData};
 export type Role={title:string;count:number;certificates:string[];any?:boolean;minYears?:number;staffOnly?:boolean;position?:string;competency?:string;issuer?:string;throughEnd?:boolean};
@@ -71,7 +71,8 @@ export function candidateGaps(person:StaffData,role:Role,rules:StaffingRules) {
     }
     else if(!active.some(job=>relevant(job.position,title)) && !competencies.some(c=>relevant(c,title))) gaps.push("Не подтверждена квалификация для роли · "+title);
   }
-  const missing=names.filter(name=>!(person.documents||[]).some(d=>qualifiedCertificate(d,name)
+  const current = currentStaffDocuments(person.documents);
+  const missing=names.filter(name=>!current.some(d=>qualifiedCertificate(d,name)
     && !certificateIssues(person,d,rules.date,role.issuer).length
     && (!role.throughEnd||documentIsValid(d,workTo))));
   if(missing.length&&(!role.any||missing.length===names.length))gaps.push("Проверить вид, эмитента, срок, файл и источник · "+missing.join(role.any?" или ":" и "));
@@ -117,7 +118,7 @@ export function certificateRows<T extends Person>(items:T[],query:string,entity:
     const jobChecks=jobs.map(job=>assignmentCheck(job,date));
     const here=jobChecks.filter(check=>check.active).map(check=>check.job);
     const personal=[item.fullName,...jobs.flatMap(j=>[j.position,j.legalEntity,j.department])].join(" ");
-    return (item.documents||[]).filter(isProfessionalCertificate).flatMap(d=>{
+    return currentStaffDocuments(item.documents).filter(isProfessionalCertificate).flatMap(d=>{
       if(!documentMatches({...d,type:[personal,d.type].join(" ")},query))return [];
       const valid=documentIsValid(d,date);
       const days=!d.unlimited&&valid?(Date.parse(d.expiresDate)-Date.parse(date))/86400000:Infinity;

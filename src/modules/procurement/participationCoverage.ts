@@ -1,6 +1,6 @@
 import type { ContractData } from "../contracts/types";
 import { documentIsValid } from "../staff/selection";
-import { staffAssignments, type StaffData } from "../staff/types";
+import { currentStaffDocuments, staffAssignments, type StaffData } from "../staff/types";
 import type { ProcurementData, ProcurementRequirement } from "./types";
 
 export const participationRoutes = [
@@ -87,7 +87,7 @@ export function availableParticipationEvidence(item: ProcurementData, validOn: s
   const staff = item.team.flatMap((entry): Evidence[] => {
     const person = entry.snapshot as Partial<StaffData>;
     if (person.disclosureAllowed !== true) return [];
-    return (person.documents ?? []).filter((doc) => doc.name || doc.type || doc.fileName).map((doc) => {
+    return currentStaffDocuments(person.documents).filter((doc) => doc.name || doc.type || doc.fileName).map((doc) => {
       const problem = !doc.relativePath ? "Подтверждающий файл отсутствует в снимке сотрудника."
         : doc.issuedDate && doc.issuedDate > validOn ? "Документ выдан позже проверяемой даты."
         : ["certificate", "permit"].includes(doc.category) && !documentIsValid(doc, validOn) ? "Срок действия не подтверждён на проверяемую дату."

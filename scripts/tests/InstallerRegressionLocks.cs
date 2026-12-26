@@ -40,42 +40,65 @@ public static class InstallerRegressionWizard {
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumCallback callback, IntPtr state);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
-    private static void Click(Process child, int id, int companion) {
+    private static bool OwnedBy(IntPtr window, Process child) {
+        uint pid;
+        return IsWindow(window) && GetWindowThreadProcessId(window, out pid) != 0 && pid == child.Id;
+    }
+
+    private static void Click(Process child, int id, int companion, string step, bool closesDialog) {
         var timer = Stopwatch.StartNew();
         while (!child.HasExited && timer.ElapsedMilliseconds < 15000) {
-            IntPtr button = IntPtr.Zero;
+            IntPtr owner = IntPtr.Zero, button = IntPtr.Zero;
             EnumWindows((dialog, state) => {
-                uint pid;
-                GetWindowThreadProcessId(dialog, out pid);
-                if (pid != child.Id || !IsWindowVisible(dialog) || !IsWindowEnabled(dialog)) return true;
+                if (!OwnedBy(dialog, child) || !IsWindowVisible(dialog) || !IsWindowEnabled(dialog)) return true;
                 var target = GetDlgItem(dialog, id);
+                var other = GetDlgItem(dialog, companion);
                 if (target == IntPtr.Zero || !IsWindowVisible(target) || !IsWindowEnabled(target)
-                    || GetDlgItem(dialog, companion) == IntPtr.Zero) return true;
+                    || other == IntPtr.Zero || !IsWindowVisible(other)) return true;
+                owner = dialog;
                 button = target;
                 return false;
             }, IntPtr.Zero);
-            if (button != IntPtr.Zero) {
-                const uint BM_CLICK = 0x00F5;
-                if (!PostMessageW(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero))
+            if (button != IntPtr.Zero && OwnedBy(owner, child) && OwnedBy(button, child)
+                && IsWindowEnabled(owner) && GetDlgItem(owner, id) == button) {
+                // BM_CLICK can fail in an inactive desktop. Deliver the same
+                // BN_CLICKED notification to the owning dialog, asynchronously:
+                // the wizard handles IDCANCEL by entering a modal message loop.
+                const uint WM_COMMAND = 0x0111;
+                Console.WriteLine("Wizard {0}: PID={1} dialog={2} button={3}", step, child.Id, owner, id);
+                if (!PostMessageW(owner, WM_COMMAND, new IntPtr(id), button))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
+                // Windows re-enables the owner before destroying the message box.
+                // Do not mistake the previous Yes/No for the next confirmation.
+                if (closesDialog) {
+                    timer.Restart();
+                    while (!child.HasExited && OwnedBy(owner, child)) {
+                        if (timer.ElapsedMilliseconds >= 15000)
+                            throw new InvalidOperationException("Wizard dialog did not close: " + step);
+                        Thread.Sleep(25);
+                    }
+                }
                 return;
             }
             Thread.Sleep(25);
         }
-        throw new InvalidOperationException("Missing visible installer button " + id + " for child " + child.Id);
+        throw new InvalidOperationException("Missing installer button " + id + " at " + step + " for child " + child.Id);
     }
 
     public static void Cancel(Process child, bool update) {
         const int Next = 1, CancelButton = 2, Yes = 6, No = 7;
-        if (update) Click(child, Yes, No);  // Agree to open the update wizard.
-        Click(child, CancelButton, Next);
-        Click(child, No, Yes);             // Declining the abort must return to the wizard.
-        Click(child, CancelButton, Next);
-        Click(child, Yes, No);
+        if (update) Click(child, Yes, No, "accept-update", true);
+        Click(child, CancelButton, Next, "request-cancel", false);
+        Click(child, No, Yes, "keep-wizard-open", true);
+        Click(child, CancelButton, Next, "request-cancel-again", false);
+        Click(child, Yes, No, "confirm-cancel", true);
+        if (!child.WaitForExit(15000))
+            throw new InvalidOperationException("Installer still active after confirming cancellation");
     }
 }
