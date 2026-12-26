@@ -120,7 +120,21 @@ function Wait-ScanNode([string]$Name, $Kind = $null, $Enabled = $null, [switch]$
             $node = Find-ScanNode $Name $Kind
             if ($Gone -and !$node) { return }
             if (!$Gone -and $node -and ($null -eq $Enabled -or $node.Current.IsEnabled -eq $Enabled)) { return $node }
-            if (Find-ScanNode 'Не удалось обработать документ') { throw "Scanner reported failure while waiting for $Name" }
+            $failureTitle = Find-ScanNode 'Не удалось обработать документ'
+            if ($failureTitle) {
+                Assert-ScanOwner $failureTitle
+                $message = [Windows.Automation.TreeWalker]::ControlViewWalker.GetNextSibling($failureTitle)
+                $reason = 'Message unavailable'
+                if ($message -and $message.Current.ControlType -eq [Windows.Automation.ControlType]::Text) {
+                    Assert-ScanOwner $message
+                    $reason = $message.Current.Name.Replace($base,'[fixture]').Replace($env:USERPROFILE,'[profile]')
+                    $reason = ($reason -replace '\s+',' ').Trim()
+                    $reason = $reason.Substring(0,[Math]::Min(400,$reason.Length))
+                }
+                $file = Get-Item -LiteralPath $outputPath -ErrorAction SilentlyContinue
+                Write-ScanEvent 'scanner-error' 'error' @{ expected=$Name; message=$reason; outputExists=($null -ne $file); outputBytes=$file.Length }
+                throw "Scanner reported failure while waiting for $Name ($reason)"
+            }
         } catch [Windows.Automation.ElementNotAvailableException] {
             # React is changing the preview or the active tool.
         }

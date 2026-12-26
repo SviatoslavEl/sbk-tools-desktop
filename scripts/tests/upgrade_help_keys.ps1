@@ -58,8 +58,8 @@ function Invoke-HelpItem([string]$Label) {
     elseif ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand() }
     else { throw "Missing UIA command $Label" }
 }
-function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTab','Esc')][string]$Key) {
-    $item = Find-HelpItem $Label
+function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTab','Esc')][string]$Key, $Kind = $null) {
+    $item = Find-HelpItem $Label $Kind
     $keys = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; Esc='{ESC}' }
     Assert-HelpChild
     if (!$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled -or [SbkTestFocus]::GetForegroundWindow() -ne $handle) {
@@ -110,7 +110,7 @@ function Test-HelpAndSearch([string]$Mode) {
     if (!$messages.Count) { throw 'Empty query state was not displayed' }
     $field.SetFocus()
     Start-Sleep -Milliseconds 120
-    Test-HelpKey $search Esc
+    Test-HelpKey $search Esc $edit
     Find-HelpItem $close $button -Gone
     Write-Host "PASS help $Mode empty query result, Esc closes search"
     Invoke-HelpItem 'Глобальный поиск'

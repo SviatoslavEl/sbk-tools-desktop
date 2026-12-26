@@ -68,6 +68,8 @@ public static class UpgradeDialogOwner {
     static extern IntPtr SendMessageTimeout(IntPtr control,uint message,IntPtr count,string text,uint flags,uint timeout,out IntPtr result);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]
     static extern IntPtr SendMessageTimeout(IntPtr control,uint message,IntPtr count,StringBuilder text,uint flags,uint timeout,out IntPtr result);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr control,uint message,IntPtr first,IntPtr last,uint flags,uint timeout,out IntPtr result);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window,StringBuilder name,int size);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr window,StringBuilder name,int size);
     public static bool Owned(IntPtr owner,IntPtr dialog,int child,string title) {
@@ -142,7 +144,15 @@ public static class UpgradeDialogOwner {
     public static bool SetFileName(IntPtr owner,IntPtr dialog,int child,string title,IntPtr edit,string path) {
         IntPtr result;
         if(edit==IntPtr.Zero || Control(owner,dialog,child,title,true)!=edit || !IsWindowEnabled(edit)) return false;
-        // WM_SETTEXT. No keyboard, pointer, activation or foreground routing.
+        // The modern Save As combo tracks edit notifications. WM_SETTEXT on
+        // the embedded Edit may leave the picker's proposed name unchanged.
+        // Select all and replace only within this verified filename control.
+        if(GetDlgCtrlID(edit)==1001 && GetDlgCtrlID(GetParent(edit))==0) {
+            if(SendMessageTimeout(edit,0x00B1,IntPtr.Zero,new IntPtr(-1),2,2000,out result)==IntPtr.Zero) return false; // EM_SETSEL
+            return Control(owner,dialog,child,title,true)==edit && IsWindowEnabled(edit) &&
+                SendMessageTimeout(edit,0x00C2,IntPtr.Zero,path,2,2000,out result)!=IntPtr.Zero; // EM_REPLACESEL
+        }
+        // WM_SETTEXT for the standard Open picker.
         return SendMessageTimeout(edit,0x000C,IntPtr.Zero,path,2,2000,out result)!=IntPtr.Zero && result!=IntPtr.Zero;
     }
     public static bool CheckFileName(IntPtr owner,IntPtr dialog,int child,string title,IntPtr edit,string path) {
@@ -279,6 +289,7 @@ public static class UpgradeDialogOwner {
             } elseif (![UpgradeDialogOwner]::CheckFileName($Handle,$dialogHandle,$Child,$Title,$nativeEdit,$Path)) {
                 throw 'BLOCKED dialog: native file-name readback mismatch'
             }
+            Write-Host "Owned dialog $Action file-name readback matched (pid=$Child, native=$(!$fileName))"
             if ($Action -eq 'Save' -and (Test-Path -LiteralPath $Path)) { throw 'BLOCKED dialog: output now exists' }
         }
         $invoke = $null
