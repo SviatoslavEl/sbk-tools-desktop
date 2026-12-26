@@ -10,8 +10,8 @@ permissions:
   actions: read
   contents: read
 env:
-  CANDIDATE_RUN: "51942026500"
-  CANDIDATE_COMMIT: "565f9779a112c6a7f8a54e9c2f291bd94a3e6c2b"
+  CANDIDATE_RUN: "51943793502"
+  CANDIDATE_COMMIT: "e0c9f62337a01f0fb2ce913ee11e683a395fc70b"
 jobs:
   verify:
     runs-on: windows-latest
@@ -79,6 +79,18 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: python -I scripts/tests/upgrade_scanner.py
+      - name: Verify installed proposal previews, long documents and customer ZIP
+        env:
+          PYTHONUTF8: '1'
+        run: python -I scripts/tests/upgrade_proposals.py
+      - name: Save synthetic proposal checks
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SBK-proposal-${{ github.job }}
+          path: ${{ runner.temp }}/sbk-proposals-results
+          retention-days: 7
+
       - name: Save synthetic scanner evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -127,6 +139,18 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: python -I scripts/tests/upgrade_scanner.py
+      - name: Verify installed proposal previews, long documents and customer ZIP
+        env:
+          PYTHONUTF8: '1'
+        run: python -I scripts/tests/upgrade_proposals.py
+      - name: Save synthetic proposal checks
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SBK-proposal-${{ github.job }}
+          path: ${{ runner.temp }}/sbk-proposals-results
+          retention-days: 7
+
       - name: Save synthetic scanner evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
