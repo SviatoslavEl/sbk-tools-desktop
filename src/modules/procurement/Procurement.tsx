@@ -1,4 +1,6 @@
+import { useMinuteClock } from "../../hooks/useMinuteClock";
 import { useDrawerError } from "../../hooks/useDrawerError";
+import { dateText } from "../../lib/calendarDate";
 import { selectableCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import { BidFold, RequirementFold } from "./BidFold";
@@ -162,11 +164,14 @@ export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, o
   const filtered = status ? searched.filter(({payload}) => payload.status === status) : searched;
   const emptyReason = !searched.length ? "Измените поисковый запрос или снимите ограничение по тексту."
     : query ? "Совпадения по тексту есть, но у них другой статус." : "В реестре нет закупок с этим статусом.";
-  const deadlines = store.records.map(record => procurementDeadline(record.payload));
+  const now = useMinuteClock();
+  const byRecord = useMemo(() => new Map(store.records.map(record =>
+    [record.id, procurementDeadline(record.payload, now)])), [store.records, now]);
+  const deadlines = [...byRecord.values()];
   const stats = [
     ["Закупок",store.records.length],
-    ["Просрочено",deadlines.filter(d=>d.pending && d.days!=null && d.days<0).length],
-    ["Ближайшие 7 дней",deadlines.filter(d=>d.pending && d.days!=null && d.days>=0 && d.days<=7).length],
+    ["Просрочено",deadlines.filter(d=>d.overdue).length],
+    ["Ближайшие 7 дней",deadlines.filter(d=>d.pending && !d.overdue && d.days!=null && d.days>=0 && d.days<=7).length],
     ["Подано",store.records.filter(r=>r.payload.status==="Подана").length],
     ["Побед",store.records.filter(r=>r.payload.status==="Победа").length],
   ];
@@ -253,7 +258,7 @@ export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, o
             <tbody>
               {filtered.map((record) => {
                 const item = record.payload;
-                const deadline = procurementDeadline(item);
+                const deadline = byRecord.get(record.id)!;
                 const compliance = reviewedMatrix(item);
                 return (
                   <tr key={record.id}>
@@ -264,7 +269,7 @@ export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, o
                           {...selectableCell(() => setEditing(record))}
                         >
                           <strong className="registry-identifier-text" title={item.name}>{item.name}</strong>
-                          <small>{record.updatedAt.slice(0, 10)}</small>
+                          <small>{dateText(record.updatedAt.slice(0, 10))}</small>
                         </button>
                     </td>
                     {columns.visible("customer") && <td className="bid-col-customer"><RegistryCellText text={item.customer} /></td>}
@@ -274,7 +279,7 @@ export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, o
                     {columns.visible("deadline") && <td className="bid-col-deadline">
                       <span className="bid-stack-label">Подача</span>
                       <span className={`status ${deadline.tone}`}>
-                        {item.submissionDeadline || "—"} {item.submissionTime} {item.timeZone}
+                        {dateText(item.submissionDeadline)} {item.submissionTime} {item.timeZone}
                       </span>
                       {deadline.label && <small>{deadline.label}</small>}
                     </td>}

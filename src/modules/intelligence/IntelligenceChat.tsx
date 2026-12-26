@@ -622,7 +622,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
         <div className="iw-chat-composer-actions">
           {pending ? <span className="iw-chat-scope">При остановке вопрос и файлы останутся в черновике.</span> : modelReady ? <>
             <button type="button" className="secondary" disabled={busy || !attachmentsAllowed || draft.files.length >= fileLimit}
-              title={attachmentsAllowed ? "PDF, DOC, DOCX, XLSX" : "Связь с общей папкой приостановлена"} onClick={() => void attachFiles()}>{reading ? "Читаю файлы…" : "＋ Файлы"}</button>
+              title={attachmentsAllowed ? "PDF, DOC, DOCX, XLSX" : "Связь с общей папкой приостановлена"} onClick={() => void attachFiles()}>{reading ? "Читаю файлы…" : <><ToolIcon name="plus" width={15} height={15} />Файлы</>}</button>
             <details ref={menuRef} className="iw-chat-menu iw-chat-tools" onKeyDown={(e) => {
               if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); }
             }}>

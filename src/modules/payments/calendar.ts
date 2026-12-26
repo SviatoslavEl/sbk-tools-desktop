@@ -1,14 +1,11 @@
+import { isDate } from "../../lib/calendarDate";
+export { isDate };
+
 /** ISO dates are calendar labels. Arithmetic never crosses a local DST boundary. */
 const dayMs = 86_400_000;
 
 export function todayIso(timeZone?: string, now = new Date()): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
-}
-
-export function isDate(value: unknown): value is string {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const day = new Date(value);
-  return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value;
 }
 
 export function addDays(date: string, days: number) {

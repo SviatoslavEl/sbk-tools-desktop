@@ -11,7 +11,7 @@ export const client = (c: ContractResult) => c.record.payload.customerCompanyId 
 export const company = (c: ContractResult) =>
   c.record.payload.performingLegalEntityId || c.record.payload.performingLegalEntity;
 export const title = (c: ContractResult) => c.record.payload.number || c.record.title || "Без номера";
-export const dateText = (day?: string) => (day ? day.split("-").reverse().join(".") : "—");
+export { dateText } from "../../lib/calendarDate";
 export const percent = (n: number | null) =>
   n == null ? "Нет данных" : n.toLocaleString("ru-RU", { maximumFractionDigits: 2 }) + "%";
 export function managers(c: ContractResult) {

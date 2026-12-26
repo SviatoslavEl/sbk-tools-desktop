@@ -38,3 +38,30 @@ describe("submission deadline semantics", () => {
     expect(procurementWarnings({ ...item, submissionDeadline: "2026-09-17" }, now)).toEqual([]);
   });
 });
+
+describe("cutoff in the submission time zone", () => {
+  const bid = { ...emptyProcurement(), submissionDeadline: "2026-12-25", submissionTime: "12:00", timeZone: "МСК" };
+  it.each(["МСК", "MSK", "Europe/Moscow", "UTC+3", "GMT+03:00"])("%s closes at noon and stays overdue", (timeZone) => {
+    const item = { ...bid, timeZone };
+    expect(procurementDeadline(item, new Date("2026-12-25T08:59:59Z"))).toMatchObject({ label: "сегодня", days: 0, overdue: false });
+    for (const now of [new Date("2026-12-25T09:00:00Z"), new Date("2026-12-25T10:00:00Z")]) {
+      expect(procurementDeadline(item, now)).toMatchObject({ label: "срок истёк", tone: "danger", overdue: true, days: 0 });
+      expect(procurementWarnings(item, now).some(w => w.includes("Срок подачи истёк"))).toBe(true);
+      expect(procurementDeadline({ ...item, status: "Подана" }, now)).toMatchObject({ overdue: false, label: "", tone: "neutral" });
+    }
+    expect(procurementDeadline(item, new Date("2026-12-25T21:00:00Z"))).toMatchObject({ overdue: true, days: -1 });
+  });
+  it("keeps an untimed date active until its end and treats missing times conservatively", () => {
+    for (const submissionTime of [undefined, "", "24:00", "12:70", "oops"]) {
+      expect(procurementDeadline({ ...bid, submissionTime }, new Date("2026-12-25T20:59:59Z")).overdue).toBe(false);
+    }
+    expect(procurementDeadline({ ...bid, submissionTime: "00:00" }, new Date("2026-12-24T21:00:00Z")).overdue).toBe(true);
+    expect(procurementDeadline({ ...bid, submissionDeadline: "" }, new Date("2026-12-25T11:00:00Z")).overdue).toBe(false);
+  });
+  it("uses the local date and half-hour offsets, including midnight", () => {
+    const now = new Date("2026-12-25T06:30:00Z");
+    expect(procurementDeadline({ ...bid, timeZone: "UTC+05:30" }, now).overdue).toBe(true);
+    expect(procurementDeadline({ ...bid, timeZone: "UTC-03:30" }, now).overdue).toBe(false);
+    expect(procurementDeadline({ ...bid, timeZone: "", submissionTime: "9:05" }, new Date(2026, 11, 25, 9, 5)).overdue).toBe(true);
+  });
+});

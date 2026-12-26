@@ -98,7 +98,7 @@ export function TaskBoard({
                   {task.days < 0
                     ? "Просрочено на " + Math.abs(task.days) + " дн."
                     : task.days === 0
-                      ? "Сегодня"
+                      ? (task.period === "overdue" ? "Срок истёк" : "Сегодня")
                       : "Через " + task.days + " дн."}
                 </small>
               </span>

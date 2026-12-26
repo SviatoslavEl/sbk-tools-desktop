@@ -1,7 +1,9 @@
 import { confirmAction } from "../../lib/confirmAction";
+import { refreshRestoredRegistry, useRegistryHistory } from "../contracts/useRegistryHistory";
 import { useDrawerError } from "../../hooks/useDrawerError";
 import { selectableCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
+import { DateFilter } from "../../components/DateFilter";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useViewState } from "../../hooks/useViewState";
@@ -37,10 +39,7 @@ import {
   listRecords, writeTextFile,
   readTextFile,
   readXlsx,
-  recordHistory,
-  restoreHistoryVersion,
   writeXlsx,
-  type HistoryEntry,
   type StoredRecord,
 } from "../../lib/storage";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
@@ -885,7 +884,8 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             ))}
           </select>
         </label>
-        {registryMode==="people"&&<label><span>Назначения на дату</span><input type="date" value={referenceDate} onChange={e=>{const onDate=e.target.value; setSelectionCriteria(c=>({...c,onDate}));}}/></label>}
+        {registryMode === "people" && <DateFilter label={<span>Назначения на дату</span>} value={referenceDate}
+          onChange={onDate => setSelectionCriteria(c => ({ ...c, onDate }))} />}
         <details className="registry-extra-filters"><summary>Ещё фильтры ({[basisFilter, statusFilter, expiryFilter].filter(Boolean).length})</summary><div className="form-grid">
         <label>
           <span>Основание</span>
@@ -1148,6 +1148,10 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
       {editing && viewingCard && editing !== "new" ? <StaffReadCard record={{ ...editing, payload: normalizeStaffData(editing.payload) }} onClose={() => setEditing(null)} /> : editing && (
         <StaffEditor
           focus={focus}
+          onRestored={async restored => {
+            setEditingRecord(restored);
+            await refreshRestoredRegistry("staff", store.reload);
+          }}
           key={intelligenceSeed?.id || (editing === "new" ? "new" : editing.id)}
           record={editing === "new" ? undefined : editing}
           initialValue={editing === "new" ? intelligenceSeed?.data : undefined}
@@ -1986,6 +1990,7 @@ export function StaffEditor({
   record,
   initialValue,
   importMode = false,
+  onRestored,
   onSave,
   onClose,
 }: {
@@ -1993,6 +1998,7 @@ export function StaffEditor({
   record?: StoredRecord<StaffData>;
   initialValue?: StaffData;
   importMode?: boolean;
+  onRestored?: (record: StoredRecord<StaffData>) => Promise<void>;
   onSave: (item: StaffData, id: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -2005,13 +2011,25 @@ export function StaffEditor({
   const [tab, setTab] = useState<StaffTab>(focus?.tab||"general");
   const [expanded,expand]=useState(false);
   const [error, setError, errorPanel] = useDrawerError();
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [saving, setSaving] = useState(false);
+  const [submitting, setSaving] = useState(false);
   const saveInFlight = useRef(false);
   const attachmentInFlight = useRef(false);
   const [attaching, setAttaching] = useState(false);
+  const { history, progress, needsRefresh, restore } = useRegistryHistory<StaffData>({
+    module: "staff", id: record?.id, editor: editorAccess.editor, busy: saveInFlight, attaching: attachmentInFlight,
+    question: "Вернуть данные карточки к этой версии? Текущая версия останется в истории." +
+      (JSON.stringify(item) !== savedSnapshot ? " Несохранённые изменения будут потеряны." : ""),
+    apply: restored => {
+      const value = normalizeStaffData(restored.payload);
+      setItem(value);
+      setSavedSnapshot(JSON.stringify(value));
+      return restored;
+    },
+    onRestored, setError,
+  });
+  const saving = submitting || Boolean(progress);
   const runAttachment = async (operation: () => Promise<void>) => {
-    if (attachmentInFlight.current || saveInFlight.current || !editorAccess.editor) return;
+    if (attachmentInFlight.current || saveInFlight.current || needsRefresh || !editorAccess.editor) return;
     attachmentInFlight.current = true;
     setAttaching(true);
     setError("");
@@ -2030,9 +2048,8 @@ export function StaffEditor({
   const emailValidation = validateStaffEmail(item.email, record?.payload.email);
   const emailMessage = emailValidation.error || emailValidation.warning;
   useEffect(() => {
-    if (record) void recordHistory("staff", record.id).then(setHistory).catch((reason) => setError(`Не удалось загрузить историю: ${String(reason)}`, false));
     void getWorkspaceInfo().then((workspace) => setWorkspacePath(workspace.root)).catch(() => undefined);
-  }, [record]);
+  }, [record?.id]);
   useEffect(
     () => () => {
       void discardStagedAttachments("staff", recordId);
@@ -2043,7 +2060,7 @@ export function StaffEditor({
     setItem((current) => ({ ...current, [key]: value,
       ...((key==="fullName"||key==="birthDate")&&value!==current[key]&&record ? {documents:resetOwnerProofs(current)}:{}) }));
   const save = async () => {
-    if (saveInFlight.current || attachmentInFlight.current) return;
+    if (saveInFlight.current || attachmentInFlight.current || needsRefresh) return;
     if (!editorAccess.editor) { setError("Режим редактора завершён. Введённые поля сохранены в открытом окне, но запись в общую базу запрещена."); return; }
     if (!item.fullName.trim()) {
       setError("Заполните ФИО.");
@@ -2227,10 +2244,13 @@ export function StaffEditor({
         ))}
       </nav>
       <div className="drawer-body">
-        {error && <div className="notice error" role="alert" ref={errorPanel} tabIndex={-1}>{error}</div>}
+        {error && <div className="notice error" role="alert" ref={errorPanel} tabIndex={-1}>
+          {error}
+          {needsRefresh && <button className="secondary small" type="button" disabled={saving} onClick={() => restore()}>Обновить список и историю</button>}
+        </div>}
         {!editorAccess.editor && <p className="notice warning" role="status">Редактирование недоступно. Введённые данные сохранены в открытой форме; не закрывайте её, если хотите продолжить после возврата доступа.</p>}
-        <p className="registry-save-status" role="status">{attaching ? "Прикрепляем файл…" : saving ? "Сохраняем карточку… Не закрывайте программу." : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений"}{workspacePath && <><br />Рабочая папка: {workspacePath}</>}</p>
-        <fieldset className="registry-editor-fields" disabled={saving || attaching || !editorAccess.editor}>
+        <p className="registry-save-status" role="status">{progress || (attaching ? "Прикрепляем файл…" : saving ? "Сохраняем карточку… Не закрывайте программу." : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений")}{workspacePath && <><br />Рабочая папка: {workspacePath}</>}</p>
+        <fieldset className="registry-editor-fields" disabled={saving || needsRefresh || attaching || !editorAccess.editor}>
         {tab === "general" && (
           <>
             <h3>Общие сведения</h3>
@@ -2563,22 +2583,8 @@ export function StaffEditor({
                       <button
                         className="link-button"
                         type="button"
-                        onClick={async () => {
-                          if (
-                            !(await confirmAction(
-                              "Вернуть данные карточки к этой версии? Текущая версия останется в истории.",
-                            ))
-                          )
-                            return;
-                          const restored =
-                            await restoreHistoryVersion<StaffData>(
-                              "staff",
-                              record.id,
-                              entry.id,
-                            );
-                          setItem(normalizeStaffData(restored.payload));
-                          setHistory(await recordHistory("staff", record.id));
-                        }}
+                        disabled={saving || needsRefresh || attaching || !editorAccess.editor}
+                        onClick={() => restore(entry.id)}
                       >
                         Вернуть эту версию
                       </button>
@@ -2614,8 +2620,8 @@ export function StaffEditor({
         >
           Отмена
         </button>
-        <button className="primary" type="button" disabled={!editorAccess.editor || saving || attaching} onClick={() => void save()}>
-          {saving ? "Сохраняем…" : "Сохранить карточку"}
+        <button className="primary" type="button" disabled={!editorAccess.editor || saving || needsRefresh || attaching} onClick={() => void save()}>
+          {submitting ? "Сохраняем…" : "Сохранить карточку"}
         </button>
       </footer>
     </aside>

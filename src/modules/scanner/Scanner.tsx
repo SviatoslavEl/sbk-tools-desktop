@@ -612,6 +612,18 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
       }
     });
   };
+  // A native dialog can outlive the source, the current edits or this visit.
+  const watchDocument = () => {
+    const source = previewSession.current;
+    const generation = source?.sourceGeneration;
+    const visit = finalPreviewVisit.current.epoch;
+    return () => intelligenceOcrMounted.current && !networkAccessIsPaused()
+      && !activeJobRef.current && !intelligenceOcrBusy.current
+      && previewSession.current === source && source?.sourceGeneration === generation
+      && finalPreviewVisit.current.epoch === visit && workspaceModeRef.current === workspaceMode
+      && intelligenceOcrUi.current.inputPath === inputPath
+      && intelligenceOcrUi.current.settingsKey === intelligenceOcrSettingsKey;
+  };
   const chooseDocument = async () => {
     if (intelligenceOcrBusy.current) { setError("Дождитесь завершения загрузки документа для OCR, затем замените файл."); return; }
     if (activeJobRef.current || mergeInspecting) { setError("Дождитесь завершения текущей обработки, затем замените файл."); return; }
@@ -622,7 +634,9 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   const openDocumentPath = async (path: string, preserveRecoveryDraft = false, replacementConfirmed = false) => {
     if (intelligenceOcrBusy.current && !replacementConfirmed) { setError("Дождитесь завершения загрузки документа для OCR, затем замените файл."); return; }
     if (activeJobRef.current || mergeInspecting) { setError("Дождитесь завершения текущей обработки, затем замените файл."); return; }
+    const stillCurrent = watchDocument();
     if (dirty && !replacementConfirmed && !(await confirmAction("В документе есть несохранённые изменения. Открыть другой файл и сбросить их? Исходный файл не изменится."))) return false;
+    if (dirty && !replacementConfirmed && !stillCurrent()) return false;
     intelligenceOcrBridge.current.invalidate();
     historyDocument.current = ""; setFinalPreview(null);
     splitPlan.current = null; setSplitOutcomes([]); setTemplateError(""); setTemplateNotice("");
@@ -639,7 +653,9 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   };
   const clearDocument = async () => {
     if (activeJobRef.current || mergeInspecting) return;
+    const stillCurrent = watchDocument();
     if (dirty && !(await confirmAction("Сбросить несохранённые изменения документа? Исходный файл не изменится."))) return;
+    if (dirty && !stillCurrent()) return;
     intelligenceOcrBridge.current.invalidate();
     historyDocument.current = ""; setFinalPreview(null); discardDraft();
     splitPlan.current = null; setTemplateError(""); setTemplateNotice("");
@@ -1025,7 +1041,9 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
 
   const commitFacsimile = async (addAnother: boolean) => {
     if (!documentReady || !facsimile || !facsimileSelection.selection) return;
+    const stillCurrent = watchDocument();
     if (!editingFacsimileId && facsimile.applyTo === "all" && pageCount > 1 && !(await confirmAction(`Зафиксировать факсимиле на всех ${pageCount} страницах?`))) return;
+    if (!stillCurrent()) return;
     lastFacsimileWidth.current = facsimile.width;
     lastFacsimileWidthMm.current = facsimile.width * (pageSizeMm?.[0] || 210);
     const committed = { ...facsimile, lockedSelection: facsimileSelection.selection };
@@ -1121,11 +1139,12 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     const intelligenceOcrTicket = intelligenceOcrBridge.current.startSave(intelligenceOcrRequestRef.current, { inputPath, sourceGeneration, sourceFingerprint: expectedSourceFingerprint });
     const splitKey = scannerSettingsKey({ inputPath, expectedSourceFingerprint, settings: editSnapshot });
     const continuation = outputPageMode === "blocks" ? resumableSplitPlan(splitPlan.current, splitKey) : null;
-    const saveStillCurrent = () => previewSession.current === sourceSession && sourceSession.sourceGeneration === sourceGeneration && !activeJobRef.current;
+    const saveStillCurrent = watchDocument();
     if (facsimile && !facsimileSelection.selection) { setError(facsimileSelection.error); return; }
     if (outputPageSelection.error) { setError(outputPageSelection.error); return; }
     if (outputBlockSelection.error) { setError(outputBlockSelection.error); return; }
     if (facsimile?.applyTo === "all" && pageCount > 1 && !(await confirmAction(`Добавить факсимиле на все ${pageCount} страниц?`))) return;
+    if (!saveStillCurrent()) return;
     const base = scannerSourceStem(documentName);
     const outputDirectory = outputPageMode === "blocks" ? continuation?.directory || await chooseDirectory("Выберите папку для блоков PDF") : null;
     if (outputPageMode === "blocks" && !outputDirectory) return;
@@ -1150,21 +1169,23 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     if (outputPageMode === "blocks" && outputDirectory) {
       const totalPages = outputBlockSelection.blocks.reduce((sum, block) => sum + block.order.length, 0);
       const startedAt = Date.now(); let completedPages = continuation?.outcomes.filter((entry) => entry.status === "done").reduce((sum, entry) => sum + entry.pages.length, 0) || 0;
-      batchCancelled.current = false;
-      setError(""); setResultPath(""); setResultKind(""); setWarnings([]);
+      let ownedJob = "";
       try {
         let plan = continuation;
         if (!plan) {
           const plannedPaths = await invoke<string[]>("scanner_plan_outputs", { directory: outputDirectory, names: outputBlockSelection.blocks.map((block) => `${base} — ${block.fileName}.pdf`) });
           if (!saveStillCurrent()) return;
           if (!(await confirmAction(`Создать ${plannedPaths.length} новых PDF без замены существующих?\n${plannedPaths.slice(0, 20).map((path) => path.split(/[\\/]/).pop()).join("\n")}${plannedPaths.length > 20 ? "\n…" : ""}`))) return;
+          if (!saveStillCurrent()) return;
           plan = { key: splitKey, directory: outputDirectory, outcomes: plannedPaths.map((path, index) => ({ inputPath, outputPath: path, pages: outputBlockSelection.blocks[index].order, status: "planned" })) };
           splitPlan.current = plan;
         }
+        batchCancelled.current = false;
+        setError(""); setResultPath(""); setResultKind(""); setWarnings([]);
         setSplitOutcomes(plan.outcomes.map((entry) => ({ ...entry })));
         await runSplitPlan(plan, async (entry, index) => {
           const block = outputBlockSelection.blocks[index];
-          const jobId = crypto.randomUUID(); setActiveJob(jobId); activeJobRef.current = jobId; activeJobModeRef.current = "document";
+          const jobId = crypto.randomUUID(); ownedJob = jobId; setActiveJob(jobId); activeJobRef.current = jobId; activeJobModeRef.current = "document";
           setProgress({ stage: `Блок ${index + 1} из ${outputBlockSelection.blocks.length}: ${block.name}`, currentPage: completedPages, totalPages, percent: Math.round(completedPages / totalPages * 100) });
           const response = await invoke<{ outputPath: string; warnings?: string[]; outputBytes?: number }>("scanner_run", { jobId, operation: "process", config: { ...processingConfig(entry.outputPath, entry.pages), outputPolicy: "no-clobber" } });
           completedPages += block.order.length;
@@ -1179,7 +1200,11 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
         setError(String(reason)); setProgress(null);
         if (splitPlan.current?.key === splitKey && splitPlan.current.outcomes.some((entry) => entry.status === "done")) { setResultPath(outputDirectory); setResultKind("split"); setSavedResultSize(null); }
         if (workspaceAccess.editor) await templates.save(`Ошибка разделения ${new Date().toLocaleString("ru-RU")}`, { kind: "processing-journal", inputType: scannerSourceType(inputPath), pageCount: completedPages, preset, ocr: ocrEnabled, status: "failed", durationMs: Date.now() - startedAt }).catch(() => undefined);
-      } finally { setActiveJob(""); activeJobRef.current = ""; }
+      } finally {
+        if (ownedJob && activeJobRef.current === ownedJob) {
+          setActiveJob(""); activeJobRef.current = "";
+        }
+      }
       return;
     }
 

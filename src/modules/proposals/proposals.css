@@ -245,6 +245,11 @@
 .proposal-record-actions { display: flex; justify-content: flex-end; padding: 0 14px 8px; }
 .proposal-archive-action { padding: 4px 0 4px 10px; border: 0; background: transparent; color: var(--text-muted, #52675c); font-size: 11px; }
 .proposal-archive-action:hover { color: var(--danger, #9a2934); text-decoration: underline; }
+@media (max-height: 800px) {
+  .proposal-list-tools { margin-top: 4px; }
+  .proposal-record { gap: 4px; padding-block: 10px 4px; }
+  .proposal-record-open { margin-top: 2px; }
+}
 .proposal-context, .proposal-footer {
   display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 8px 12px;
 }

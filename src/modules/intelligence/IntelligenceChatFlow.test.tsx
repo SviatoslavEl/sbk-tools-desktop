@@ -130,7 +130,7 @@ afterEach(() => { unmount(); vi.unstubAllGlobals(); });
 describe("assistant chat handlers", () => {
   it("keeps registry commands and their attachments out of inference, including both draft entry points", async () => {
     await render({ profile: remote });
-    await click("＋ Файлы");
+    await click("Файлы");
     await input("Найди договор №12345");
     expect(text()).toContain("останутся на компьютере");
     const open = vi.fn();
@@ -150,7 +150,7 @@ describe("assistant chat handlers", () => {
 
   it("requires disclosure before a remote file send or retry and preserves the local original", async () => {
     await input("Какая сумма?");
-    await click("＋ Файлы");
+    await click("Файлы");
     await submit();
     expect(io.chat).toHaveBeenCalledOnce();
     expect(io.chat.mock.calls[0][1][0].content).toContain(file.extractedText);
@@ -174,7 +174,7 @@ describe("assistant chat handlers", () => {
   });
 
   it("keeps previously quoted material behind confirmation after the original file is deselected", async () => {
-    await click("＋ Файлы"); await submit();
+    await click("Файлы"); await submit();
     await click("Источники · 1");
     const sources = child(ChatSources);
     sources.onToggle(sources.selected[0], false);
@@ -230,7 +230,7 @@ describe("assistant chat handlers", () => {
     const large = { ...file, extractedText, fragments: [{ id: "p1", locator: "Страница 7", text: extractedText }] };
     io.read.mockResolvedValue(large);
     io.chat.mockResolvedValue({text: "30 дней [1, стр. 7] [1, стр. 77]", truncated: false});
-    await click("＋ Файлы");
+    await click("Файлы");
     await input("Какой срок поставки?");
     await submit();
     await new Promise(resolve => setTimeout(resolve, 5)); await flush();
@@ -248,16 +248,16 @@ describe("assistant chat handlers", () => {
   it("recovers from cancelled, oversized and unreadable selections, including a scan without text", async () => {
     await input("Проверь комплект");
     io.choose.mockResolvedValueOnce([]).mockResolvedValueOnce(Array.from({ length: 6 }, (_, index) => "/qa/" + index + ".pdf"));
-    await click("＋ Файлы"); await click("＋ Файлы");
+    await click("Файлы"); await click("Файлы");
     expect(io.read).not.toHaveBeenCalled();
     expect(text()).toContain("до пяти файлов");
     const longPath = "/qa/" + "Техническое задание/".repeat(20) + "Смета.pdf";
     io.choose.mockResolvedValue([longPath, longPath]);
     io.read.mockRejectedValueOnce(new Error("Нет доступа")).mockResolvedValueOnce({ ...file, extractedText: " " });
-    await click("＋ Файлы"); expect(text()).toContain("Нет доступа");
-    await click("＋ Файлы"); expect(text()).toContain("Распознайте документ");
+    await click("Файлы"); expect(text()).toContain("Нет доступа");
+    await click("Файлы"); expect(text()).toContain("Распознайте документ");
     expect(io.chat).not.toHaveBeenCalled();
-    await click("＋ Файлы"); await click("＋ Файлы");
+    await click("Файлы"); await click("Файлы");
     expect(message().value).toBe("Проверь комплект");
     expect(io.library.threads[0].draft?.files.map(i => i.path)).toEqual([longPath]);
     await submit();

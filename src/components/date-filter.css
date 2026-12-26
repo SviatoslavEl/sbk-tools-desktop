@@ -1,0 +1,27 @@
+label.date-filter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+label.date-filter > input { margin-top: 0; }
+.date-filter > input + span {
+  display: none;
+}
+/* Вне фокуса показываем те же даты, что и в таблице. Календарь остаётся видимым. */
+@supports selector(input::-webkit-datetime-edit) and selector(input:has(+ span)) {
+  .date-filter > input {
+    grid-area: 2 / 1;
+  }
+  .date-filter > input:not(:focus):has(+ span)::-webkit-datetime-edit {
+    opacity: 0;
+  }
+  .date-filter > input:not(:focus) + span {
+    display: block;
+    grid-area: 2 / 1;
+    place-self: center start;
+    margin-inline-start: 10px;
+    color: var(--text);
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
+  }
+}

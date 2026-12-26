@@ -50,6 +50,13 @@
   background: linear-gradient(170deg, #f3f6ff, #f8faff);
   overflow: auto;
 }
+.iw-chat-history .iw-chat-new,
+.iw-chat-composer-actions > button.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
 .iw-chat-history .iw-chat-new {
   width: 100%;
   color: white;

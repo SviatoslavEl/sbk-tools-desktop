@@ -13,10 +13,26 @@ describe("scanner save source context", () => {
     expect(capture).toBeLessThan(save.indexOf("await chooseSavePath("));
     expect(save).toContain("protocolVersion: 2, expectedSourceFingerprint, inputPath");
     expect(save).not.toContain("expectedSourceFingerprint: previewSession.current");
-    expect(save).toContain("sourceSession.sourceGeneration === sourceGeneration && !activeJobRef.current");
+    const guard = source.slice(source.indexOf("const watchDocument ="), source.indexOf("const chooseDocument ="));
+    expect(save).toContain("const saveStillCurrent = watchDocument();");
+    expect(guard).toContain("source?.sourceGeneration === generation");
+    expect(guard).toContain("!activeJobRef.current");
+    expect(guard).toContain("intelligenceOcrUi.current.settingsKey === intelligenceOcrSettingsKey");
     expect(save).toContain("if (!saveStillCurrent())");
     expect(save).toContain("if (!await sourceSession.verifySource() || !saveStillCurrent()) return;");
     expect(save).toContain('catch (reason) { if (saveStillCurrent()) { setReadyPreviewKey(""); setError(String(reason), "document"); } return; }');
+  });
+
+  it("keeps the previous result on cancellation and never clears another job", () => {
+    const split = source.slice(source.indexOf("if (outputPageMode === \"blocks\" && outputDirectory)"), source.indexOf("if (!outputPath) return;", source.indexOf("if (outputPageMode === \"blocks\" && outputDirectory)")));
+    const prompt = split.indexOf("await confirmAction(");
+    expect(prompt).toBeGreaterThan(0);
+    const guard = split.indexOf("if (!saveStillCurrent()) return;", prompt);
+    expect(guard).toBeGreaterThan(prompt);
+    for (const effect of ["setResultPath(", "setResultKind(", "setWarnings(", "splitPlan.current = plan", "await runSplitPlan("]) {
+      expect(split.indexOf(effect)).toBeGreaterThan(guard);
+    }
+    expect(split).toContain("if (ownedJob && activeJobRef.current === ownedJob)");
   });
 
   it("guards replacement both before and after the asynchronous input chooser", () => {

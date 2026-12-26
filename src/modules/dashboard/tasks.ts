@@ -3,7 +3,7 @@ import type { StoredRecord } from "../../lib/storage";
 import type { ContractData } from "../contracts/types";
 import { currentStaffDocuments, type StaffData } from "../staff/types";
 import type { ProcurementData } from "../procurement/types";
-import { calendarDaysUntil, submissionPending } from "../procurement/deadlines";
+import { calendarDaysUntil, procurementDeadline, submissionPending } from "../procurement/deadlines";
 
 export type DashboardTool = "procurement" | "calculator" | "scanner" | "payments" | "contracts" | "staff";
 export type TaskPeriod = "overdue" | "today" | "week";
@@ -15,14 +15,14 @@ export const taskPeriods: Array<[TaskPeriod, string]> = [["overdue", "Проср
 
 export function buildTaskQueue(procurements: StoredRecord<ProcurementData>[], contracts: StoredRecord<ContractData>[], staff: StoredRecord<StaffData>[], now = new Date(), receipts?:import("../payments/types").ContractResult[], paymentZone?:string): DashboardTask[] {
   const tasks: DashboardTask[] = [];
-  const add = (task: Omit<DashboardTask, "days" | "period">, zone?:string) => {
-    const days = calendarDaysUntil(task.date, now, zone);
+  const add = (task: Omit<DashboardTask, "days" | "period">, zone?: string, due?: ReturnType<typeof procurementDeadline>) => {
+    const days = due ? due.days : calendarDaysUntil(task.date, now, zone);
     if (days == null || days > 7) return;
-    tasks.push({ ...task, days, period: days < 0 ? "overdue" : days === 0 ? "today" : "week" });
+    tasks.push({ ...task, days, period: days < 0 || due?.overdue ? "overdue" : days === 0 ? "today" : "week" });
   };
   for (const record of procurements.filter((entry) => !entry.archived && submissionPending(entry.payload))) {
     const item = record.payload;
-    add({ id: `submission:${record.id}`, tool: "procurement", recordId: record.id, title: item.name, action: "Проверить подачу заявки", date: item.submissionDeadline, responsible: item.responsible }, item.timeZone);
+    add({ id: `submission:${record.id}`, tool: "procurement", recordId: record.id, title: item.name, action: "Проверить подачу заявки", date: item.submissionDeadline, responsible: item.responsible }, item.timeZone, procurementDeadline(item, now));
     for (const entry of item.checklist.filter((row) => !row.done)) add({ id: `checklist:${record.id}:${entry.id}`, tool: "procurement", recordId: record.id, title: item.name, action: entry.text || "Выполнить пункт чек-листа", date: entry.dueDate, responsible: entry.responsible || item.responsible }, item.timeZone);
     for (const entry of item.requirements.filter((row) => !["Подтверждено", "Неприменимо"].includes(row.status))) add({ id: `requirement:${record.id}:${entry.id}`, tool: "procurement", recordId: record.id, title: item.name, action: entry.text || "Подтвердить требование", date: entry.internalDeadline, responsible: entry.responsible || item.responsible }, item.timeZone);
   }
@@ -58,5 +58,5 @@ export function buildTaskQueue(procurements: StoredRecord<ProcurementData>[], co
   for (const record of staff.filter((entry) => !entry.archived && entry.payload.status !== "Сотрудничество завершено")) for (const document of currentStaffDocuments(record.payload.documents)) {
     if (!document.unlimited) add({ id: `staff:${record.id}:${document.id}`, tool: "staff", recordId: record.id, title: record.payload.fullName, action: `Обновить документ: ${document.name || document.type}`, date: document.expiresDate, responsible: "" });
   }
-  return tasks.sort((left, right) => left.days - right.days || left.title.localeCompare(right.title, "ru") || left.id.localeCompare(right.id));
+  return tasks.sort((left, right) => left.days - right.days || Number(right.period === "overdue") - Number(left.period === "overdue") || left.title.localeCompare(right.title, "ru") || left.id.localeCompare(right.id));
 }

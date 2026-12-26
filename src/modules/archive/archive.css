@@ -144,6 +144,11 @@
 .archive-section .archive-row:not(:has(.archive-row-checkbox)) {
   grid-template-columns: minmax(0, 1fr);
 }
+@media (max-height: 800px) {
+  .archive-section > summary,
+  .archive-section-actions { padding-block: 6px; }
+  .archive-section .archive-row { padding-block: 7px; }
+}
 .archive-row:has(input:checked) {
   background: #f5f7ff;
   box-shadow:

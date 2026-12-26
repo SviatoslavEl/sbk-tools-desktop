@@ -24,7 +24,7 @@ export function ChatHistory({
 }: ChatHistoryProps) {
   const visible = filterChats(library, view, search);
   return <aside className={`iw-chat-history${open ? " is-open" : ""}`} aria-label="История чатов">
-    <button type="button" className="secondary iw-chat-new" disabled={disabled} onClick={onNewChat}>＋ Новый чат</button>
+    <button type="button" className="secondary iw-chat-new" disabled={disabled} onClick={onNewChat}><ToolIcon name="plus" width={15} height={15} />Новый чат</button>
     <nav className="iw-chat-folders" aria-label="Папки и архив">
       <button type="button" disabled={disabled} aria-current={view === "recent" ? "page" : undefined} onClick={() => onView("recent")}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -37,7 +37,7 @@ export function ChatHistory({
           onClick={() => onView({ projectId: project.id })}><ToolIcon name="folder" /><span>{project.name}</span></button>
         <button type="button" disabled={disabled} aria-label={"Настройки проекта " + project.name} onClick={() => onProject(project)}>⋯</button>
       </div>)}
-      <button type="button" disabled={disabled} onClick={onNewProject}>＋ Новый проект</button>
+      <button type="button" disabled={disabled} onClick={onNewProject}><ToolIcon name="plus" width={15} height={15} />Новый проект</button>
       <button type="button" disabled={disabled} aria-current={view === "archive" ? "page" : undefined} onClick={() => onView("archive")}><ToolIcon name="archive" /> Архив чатов</button>
     </nav>
     <input className="iw-chat-search" type="search" aria-label="Найти чат в открытой папке" placeholder="Поиск в папке" value={search} onChange={(event) => onSearch(event.target.value)} />

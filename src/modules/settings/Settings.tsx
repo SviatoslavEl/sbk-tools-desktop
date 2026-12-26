@@ -1,4 +1,5 @@
 import { confirmAction } from "../../lib/confirmAction";
+import { formatRussianCount } from "../../lib/russianCount";
 import { fileSize } from "../../lib/fileSize";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useRef, useState } from "react";
@@ -721,7 +722,7 @@ export function Settings({
       <section className="surface backup-surface" hidden={section !== "backups"}>
         <div className="surface-title">
           <h2><ToolIcon name="archive" className="settings-badge archive" />Резервное копирование</h2>
-          <span>{backups.length} копий</span>
+          <span>{formatRussianCount(backups.length, ["копия", "копии", "копий"])}</span>
         </div>
         <div className="surface-body settings-actions">
           <p>

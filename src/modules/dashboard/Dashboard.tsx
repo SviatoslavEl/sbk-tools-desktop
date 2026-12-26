@@ -1,3 +1,4 @@
+import { useMinuteClock } from "../../hooks/useMinuteClock";
 import { DashboardIcon } from "./DashboardIcon";
 import { calculatePayments } from "../payments/engine";
 import { todayIso } from "../payments/calendar";
@@ -83,16 +84,7 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
       () => setDraftError("Не удалось проверить локальный черновик расчёта."),
     );
   }, [sources.draft]);
-  const [today, setToday] = useState(() => new Date());
-  useEffect(() => {
-    const refreshDate = () => setToday(new Date());
-    const timer = window.setInterval(refreshDate, 60_000);
-    window.addEventListener("focus", refreshDate);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refreshDate);
-    };
-  }, []);
+  const today = useMinuteClock();
   const day = todayIso(contracts.ledger?.timeZone, today);
   const receipts = useMemo(
     () =>

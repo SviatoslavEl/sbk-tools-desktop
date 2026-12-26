@@ -1,8 +1,9 @@
 import type { SVGProps } from "react";
 
-export type ToolIconName = "help" | "close" | "connection" | "payments" | "dashboard" | "procurement" | "calculator" | "scanner" | "contracts" | "counterparties" | "staff" | "archive" | "settings" | "about" | "chevron-left" | "chevron-right" | "folder" | "lock" | "check" | "arrow-right" | "proposals" | "devices" | "status" | "search" | "intelligence";
+export type ToolIconName = "plus" | "help" | "close" | "connection" | "payments" | "dashboard" | "procurement" | "calculator" | "scanner" | "contracts" | "counterparties" | "staff" | "archive" | "settings" | "about" | "chevron-left" | "chevron-right" | "folder" | "lock" | "check" | "arrow-right" | "proposals" | "devices" | "status" | "search" | "intelligence";
 
 const paths: Record<ToolIconName, React.ReactNode> = {
+  plus: <path d="M5 12h14M12 5v14" />,
   close: <path d="m6 6 12 12M6 18 18 6" />,
   help: <><circle cx="12" cy="12" r="9.5" /><path d="M9 9a3 3 0 1 1 4.2 2.7c-.9.4-1.2.9-1.2 2M12 17v.1" /></>,
   connection: <><path d="M2.5 8a15 15 0 0 1 19 0M6 11.6a9.5 9.5 0 0 1 12 0m-8.8 3.5a4.5 4.5 0 0 1 5.6 0" /><circle cx="12" cy="18.5" r=".8" fill="currentColor" /></>,

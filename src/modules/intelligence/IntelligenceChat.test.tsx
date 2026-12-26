@@ -17,6 +17,21 @@ describe("new chat composer", () => {
     expect(send).toBeDefined();
     expect(send).toContain('aria-describedby="iw-chat-model-required"');
     expect(markup).toContain('id="iw-chat-model-required"');
-    expect(markup).not.toContain("＋ Файлы");
+    expect(markup).not.toContain(">Файлы</button>");
+    expect(markup).not.toContain("＋");
+    for (const command of ["Новый чат", "Новый проект"]) {
+      expect(markup).toContain("</svg>" + command + "</button>");
+    }
+  });
+
+  it("uses decorative vector icons for adding files and creating chats and projects", () => {
+    const markup = renderToStaticMarkup(<IntelligenceChat workspaceRoot="/test" profile={profile} apiKey="" tools={[]}
+      attachmentsAllowed modelReady onConfigureModel={vi.fn()} onOpenTool={vi.fn()} onPrepareDraft={vi.fn()} />);
+    for (const command of ["Новый чат", "Новый проект", "Файлы"]) {
+      const button = markup.split("<button").find(part => part.includes(command + "</button>"));
+      expect(button).toContain('<svg ');
+      expect(button).toContain('aria-hidden="true" focusable="false"');
+      expect(button).not.toContain("＋");
+    }
   });
 });

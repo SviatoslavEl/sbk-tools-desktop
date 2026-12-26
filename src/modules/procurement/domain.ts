@@ -3,7 +3,7 @@ import { assessment } from "./assessment";
 import type { CashFlowEvent, ContractRisk, GoNoGoCriterion, ProcurementData, ProcurementDocumentVersion, ProcurementRequirement, ResourceAllocation } from "./types";
 import type { ContractData } from "../contracts/types";
 import type { StaffData } from "../staff/types";
-import { calendarDaysUntil, submissionPending } from "./deadlines";
+import { calendarDaysUntil, procurementDeadline } from "./deadlines";
 import { decimalRatio, halfUp, moneyMinor, productMinor, quotedMoney, splitVatMinor } from "../calculator/money";
 import { reviewCalculationSnapshot } from "../calculator/snapshot";
 import { MAX_AMOUNT } from "../calculator/amount";
@@ -331,8 +331,7 @@ export function procurementWarnings(item: ProcurementData, now = new Date()) {
     const check = reviewCalculationSnapshot(entry.snapshot);
     if (!check.available) warnings.push(`Снимок расчёта «${entry.title}». ${check.issue}`);
   }
-  const due = calendarDaysUntil(item.submissionDeadline, now, item.timeZone);
-  if (due != null && due < 0 && submissionPending(item)) warnings.push("Срок подачи истёк, но закупка не отмечена как поданная или завершённая.");
+  if (procurementDeadline(item, now).overdue) warnings.push("Срок подачи истёк, но закупка не отмечена как поданная или завершённая.");
   return warnings;
 }
 

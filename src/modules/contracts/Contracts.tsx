@@ -1,4 +1,5 @@
 import { confirmAction } from "../../lib/confirmAction";
+import { refreshRestoredRegistry, useRegistryHistory } from "./useRegistryHistory";
 import { useDrawerError } from "../../hooks/useDrawerError";
 import { selectableCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
@@ -40,10 +41,7 @@ import {
   readDocxTable,
   readTextFile,
   readXlsx,
-  recordHistory,
-  restoreHistoryVersion,
   writeContractOutput,
-  type HistoryEntry,
   type StoredRecord,
 } from "../../lib/storage";
 import {
@@ -1152,7 +1150,10 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
         <ContractEditor
           onPayments={onPayments}
           ledger={sourceStore.ledger}
-          onRestored={async restored => { setEditing(restored); await store.reload(); }}
+          onRestored={async restored => {
+            setEditingRecord(restored);
+            await refreshRestoredRegistry("contract-experience", store.reload);
+          }}
           key={intelligenceSeed?.id || (editing === "new" ? "new" : editing.id)}
           companies={companyDirectory.companies}
           record={editing === "new" ? undefined : editing}
@@ -1905,15 +1906,26 @@ export function ContractEditor({
   );
   const [savedSnapshot, setSavedSnapshot] = useState(() => initialValue && !record && !importMode ? "" : JSON.stringify(item));
   const [error, setError, errorPanel] = useDrawerError();
-  const [saving, setSaving] = useState(false);
+  const [submitting, setSaving] = useState(false);
   const saveInFlight = useRef(false);
+  const { history, progress, needsRefresh, restore } = useRegistryHistory<ContractData>({
+    module: "contract-experience", id: record?.id, editor: editorAccess.editor, busy: saveInFlight,
+    question: "Вернуть договор к этой версии? Текущее состояние останется в истории." +
+      (JSON.stringify(item) !== savedSnapshot ? " Несохранённые изменения будут потеряны." : ""),
+    apply: restored => {
+      const current = currentContracts([restored], ledger)[0];
+      const value = normalizeContractData(current.payload);
+      setItem(value);
+      setSavedSnapshot(JSON.stringify(value));
+      return current;
+    },
+    onRestored, setError,
+  });
+  const saving = submitting || Boolean(progress);
   const [workspacePath, setWorkspacePath] = useState("");
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
   useEffect(() => {
-    if (record)
-      void recordHistory("contract-experience", record.id).then(setHistory).catch((reason) => setError(`Не удалось загрузить историю: ${String(reason)}`, false));
     void getWorkspaceInfo().then((workspace) => setWorkspacePath(workspace.root)).catch(() => undefined);
-  }, [record]);
+  }, [record?.id]);
   useEffect(
     () => () => {
       void discardStagedAttachments("contract-experience", recordId);
@@ -1940,7 +1952,7 @@ export function ContractEditor({
   });
   const requestClose = () => { if (!saveInFlight.current) confirmClose(); };
   const submit = async () => {
-    if (saveInFlight.current) return;
+    if (saveInFlight.current || needsRefresh) return;
     if (!editorAccess.editor) { setError("Режим редактора завершён. Введённые поля сохранены в открытом окне, но запись в общую базу запрещена."); return; }
     if (
       !item.performingLegalEntity.trim() ||
@@ -2008,18 +2020,22 @@ export function ContractEditor({
           type="button"
           aria-label="Закрыть карточку договора"
           title="Закрыть"
+          disabled={saving}
           onClick={requestClose}
         >
           ×
         </button>
       </header>
       <div className="drawer-body">
-        {error && <div className="notice error" role="alert" ref={errorPanel} tabIndex={-1}>{error}</div>}
+        {error && <div className="notice error" role="alert" ref={errorPanel} tabIndex={-1}>
+          {error}
+          {needsRefresh && <button className="secondary small" type="button" disabled={saving} onClick={() => restore()}>Обновить список и историю</button>}
+        </div>}
         {companySelectionErrors.length > 0 && <div className="notice warning" role="status">{companySelectionErrors.join(" ")}</div>}
         {!editorAccess.editor && <p className="notice warning" role="status">Редактирование недоступно. Введённые данные сохранены в открытой форме; не закрывайте её, если хотите продолжить после возврата доступа.</p>}
-        <p className="registry-save-status" role="status">{saving ? "Сохраняем договор… Не закрывайте программу." : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений"}{workspacePath && <><br />Рабочая папка: {workspacePath}</>}</p>
+        <p className="registry-save-status" role="status">{progress || (saving ? "Сохраняем договор… Не закрывайте программу." : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений")}{workspacePath && <><br />Рабочая папка: {workspacePath}</>}</p>
         <nav className="registry-section-nav" aria-label="Разделы договора">{[["main", "Основное"], ["execution", "Исполнение"], ["payment", "Этапы и оплаты"], ["documents", "Документы"], ["contacts", "Контакты"]].map(([id, label]) => <button className="secondary small" key={id} type="button" onClick={(event) => event.currentTarget.closest(".drawer-body")?.querySelector(`#contract-section-${id}`)?.scrollIntoView({ block: "start", behavior: "smooth" })}>{label}</button>)}</nav>
-        <fieldset className="registry-editor-fields" disabled={saving || !editorAccess.editor}>
+        <fieldset className="registry-editor-fields" disabled={saving || needsRefresh || !editorAccess.editor}>
         {checks.length > 0 && (
           <div className="notice warning">
             <strong>Проверка согласованности</strong>
@@ -2216,7 +2232,7 @@ export function ContractEditor({
             <div><span>Последнее поступление</span><strong>{date(item.paymentActualDate)||"—"}</strong></div>
           </div>
           <p>{item.paymentStatus} · Акты · {item.actsStatus}</p>
-          <button type="button" className="secondary" disabled={saving||JSON.stringify(item)!==savedSnapshot} onClick={()=>onPayments(record.id)}>Открыть этапы и оплаты</button>
+          <button type="button" className="secondary" disabled={saving || needsRefresh || JSON.stringify(item) !== savedSnapshot} onClick={() => { if (!saveInFlight.current && !needsRefresh) onPayments(record.id); }}>Открыть этапы и оплаты</button>
           {JSON.stringify(item)!==savedSnapshot&&<p className="help-text">Сначала сохраните изменения договора.</p>}
         </section> : !record && !importMode && onPayments ? <p className="help-text">Сохраните договор. В его строке появится ссылка «Этапы и оплаты» для графика и первого поступления.</p> : item.payments ? <p>Поступления и акты учитываются в разделе «Контроль оплат».</p> : <>
         <div className="form-grid">
@@ -2374,28 +2390,8 @@ export function ContractEditor({
                   <button
                     className="link-button"
                     type="button"
-                    onClick={async () => {
-                      if (
-                        !(await confirmAction(
-                          "Вернуть договор к этой версии? Текущее состояние останется в истории.",
-                        ))
-                      )
-                        return;
-                      const restored =
-                        await restoreHistoryVersion<ContractData>(
-                          "contract-experience",
-                          record.id,
-                          entry.id,
-                        );
-                      const current = currentContracts([restored],ledger)[0];
-                      const value = normalizeContractData(current.payload);
-                      setItem(value);
-                      setSavedSnapshot(JSON.stringify(value));
-                      await onRestored?.(current);
-                      setHistory(
-                        await recordHistory("contract-experience", record.id),
-                      );
-                    }}
+                    disabled={saving || needsRefresh || !editorAccess.editor}
+                    onClick={() => restore(entry.id)}
                   >
                     Вернуть эту версию
                   </button>
@@ -2410,12 +2406,13 @@ export function ContractEditor({
         <button
           className="secondary"
           type="button"
+          disabled={saving}
           onClick={requestClose}
         >
           Отмена
         </button>
-        <button className="primary" type="button" disabled={!editorAccess.editor || saving || companySelectionErrors.length > 0} onClick={() => void submit()}>
-          {saving ? "Сохраняем…" : "Сохранить договор"}
+        <button className="primary" type="button" disabled={!editorAccess.editor || saving || needsRefresh || companySelectionErrors.length > 0} onClick={() => void submit()}>
+          {submitting ? "Сохраняем…" : "Сохранить договор"}
         </button>
       </footer>
     </aside>

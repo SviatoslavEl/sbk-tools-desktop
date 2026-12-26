@@ -104,6 +104,16 @@ describe("about build information", () => {
 });
 
 describe("backup activity", () => {
+  it.each([[0, "0 копий"], [1, "1 копия"], [2, "2 копии"], [11, "11 копий"], [21, "21 копия"]] as const)(
+    "agrees the backup heading with the number of copies (%s)", async (count, label) => {
+      hooks.list.mockResolvedValue(Array.from({ length: count }, (_, i) => ({ ...copy, path: `qa/${i}.sbkbackup` })));
+      render(); await flush();
+      button("Резервные копии").props.onClick?.(); await flush();
+      const heading = nodes(section("Резервное копирование")).find(node => node.props.className === "surface-title")!;
+      expect(text(heading)).toBe("Резервное копирование" + label);
+    },
+  );
+
   const activity = () => nodes().find(node => node.type === BackupActivity);
   const dialog = () => nodes().find(node => node.type === ConfirmDialog)?.props as
     { onConfirm: () => Promise<void>; pendingStatus?: ReactElement<BackupTask> } | undefined;

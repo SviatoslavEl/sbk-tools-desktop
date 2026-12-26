@@ -81,7 +81,7 @@
 .registry-module:not(.procurement-list) > .registry-toolbar > label {
   flex:1 1 120px; min-width:0; gap:4px;
 }
-.registry-module > .registry-toolbar > label > span,
+.registry-module > .registry-toolbar > label > span:not([aria-hidden]),
 .registry-module > .registry-toolbar > .scope-switcher > legend {font-size:11.5px; color:var(--reg-muted); font-weight:550;}
 .registry-module:not(.procurement-list) > .registry-toolbar > label.search-box {flex:2 1 176px;}
 .registry-module > .registry-toolbar .search-box {position:relative;}
@@ -258,7 +258,7 @@
 .registry-module .registry-counterparties-table .sticky-cell .status {display:flex; width:fit-content; margin:3px 0 0 31px; max-width:calc(100% - 31px); font-size:10px; min-height:18px; padding:2px 5px;}
 .registry-module .registry-counterparties-table .sticky-cell .status.neutral {color:var(--reg-muted); background:#f0f3fb;}
 .registry-module.counterparties-tool > .registry-toolbar .scope-switcher button {min-height:33px; height:33px; font-size:12px;}
-.registry-module.counterparties-tool > .registry-toolbar > .checkbox-row {min-height:33px; gap:6px;}
+.registry-module.counterparties-tool > .registry-toolbar > .checkbox-row {flex:0 0 auto; min-height:33px; gap:6px;}
 .registry-module.counterparties-tool > .registry-toolbar > .checkbox-row input {width:16px; height:16px; accent-color:var(--reg-accent);}
 .registry-module.counterparties-tool > .registry-toolbar .scope-switcher button.active {background:#edecff;color:#4940ce; border-color:#dad9fa;}
 .registry-module.counterparties-tool > .table-surface .company-pagination {font-size:11px;}

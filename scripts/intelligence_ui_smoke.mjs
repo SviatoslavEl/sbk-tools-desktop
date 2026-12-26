@@ -196,7 +196,7 @@ async function run(editor) {
     });
     await page.setViewportSize(viewport);
     await history.waitFor();
-    await check(button("＋ Новый чат", chat), "открыть чистую беседу, не потеряв черновик", async () => {
+    await check(button("Новый чат", chat), "открыть чистую беседу, не потеряв черновик", async () => {
       await heading("Новый чат");
       assert.equal(await input.inputValue(), "");
       assert.ok(await send.isDisabled());
@@ -219,7 +219,7 @@ async function run(editor) {
 
     const create = button("Создать проект", dialog);
     const projectName = dialog.getByLabel("Название проекта");
-    await check(button("＋ Новый проект", chat), "открыть форму проекта с пустым названием", async () => {
+    await check(button("Новый проект", chat), "открыть форму проекта с пустым названием", async () => {
       await projectName.waitFor();
       assert.equal(await projectName.inputValue(), "");
       assert.ok(await create.isDisabled());
@@ -240,7 +240,7 @@ async function run(editor) {
     });
 
     const sources = button("Источники · 1", chat);
-    await check(button("＋ Файлы", chat), "прикрепить синтетическую смету без передачи модели", async () => {
+    await check(button("Файлы", chat), "прикрепить синтетическую смету без передачи модели", async () => {
       await sources.waitFor();
       assert.equal(await chat.locator(".iw-chat-attachments li").count(), 1);
       assert.match(await chat.locator(".iw-chat-attachments").innerText(), /Смета\.pdf/);

@@ -65,3 +65,14 @@ describe("actionable dashboard queue", () => {
     expect(queue[0].responsible).toBe("Сидоров");
   });
 });
+
+it("puts a timed submission in overdue without marking today's checklist or an untimed submission late", () => {
+  const item = { ...emptyProcurement(), submissionDeadline: "2026-12-25", timeZone: "МСК" };
+  const tender = { ...item, submissionTime: "12:00", checklist: [{ ...emptyChecklist(), id: "c", dueDate: item.submissionDeadline }] };
+  const bids = [record("date", item), record("clock", tender)];
+  expect(buildTaskQueue(bids, [], [], new Date("2026-12-25T08:59:59Z")).every(x => x.period === "today")).toBe(true);
+  const rows = buildTaskQueue(bids, [], [], new Date("2026-12-25T10:00:00Z"));
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toMatchObject({ id: "submission:clock", period: "overdue", days: 0 });
+  expect(rows.slice(1).every(x => x.period === "today")).toBe(true);
+});

@@ -20,12 +20,12 @@ import { RegistryScrollHint } from "./RegistryOverviewCells";
 import type { ContractData } from "./types";
 
 const companyColumns = [
-  { key: "name", label: "Компания", width: 174 },
-  { key: "details", label: "Реквизиты", width: 123 },
-  { key: "decisionMakers", label: "Лица, принимающие решения", width: 163 },
-  { key: "authorizedSigners", label: "Право подписи", width: 132 },
-  { key: "contacts", label: "Контакты", width: 148 },
-  { key: "relations", label: "Связи", width: 112 },
+  { key: "name", label: "Компания", width: 148 },
+  { key: "details", label: "Реквизиты", width: 120 },
+  { key: "decisionMakers", label: "Лица, принимающие решения", width: 155 },
+  { key: "authorizedSigners", label: "Право подписи", width: 116 },
+  { key: "contacts", label: "Контакты", width: 140 },
+  { key: "relations", label: "Связи", width: 96 },
 ];
 
 type PendingAction = { kind: "archive" | "restore" | "delete"; ids: string[] } | null;

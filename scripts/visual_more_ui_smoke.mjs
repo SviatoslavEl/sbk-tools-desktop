@@ -124,6 +124,7 @@ async function prepare(page,screen,phase) {
   if (tables[screen]) {
     const rows = page.locator(tables[screen]+" > tbody > tr:not(.department-group-row)");
     await rows.nth(4).waitFor();
+    assert.equal(await rows.count(),{staff:11,contracts:12,companies:12,procurement:10}[screen]);
     return;
   }
   if (screen==="backup") {
@@ -199,12 +200,117 @@ async function measure(page,screen) {
       result.timerVisible=!!timer && inside(timer);
       result.rows=[...document.querySelectorAll(".backup-list > div")].filter(inside).length;
     } else if (screen==="archive" || screen==="proposals") {
-      const rows=[...document.querySelectorAll(screen==="archive"?".archive-row":".proposal-record")];
+      // Include per-card archive actions even when the main button fits but its footer does not.
+      const rows=[...document.querySelectorAll(screen==="archive"?".archive-row":".proposal-record-card")];
       result.rows=rows.filter(inside).length;
       result.totalRows=rows.length;
     }
     return result;
   },{screen,tableSelector:tables[screen]});
+}
+
+// Exercise controls only after both JPEGs are captured, so keyboard focus, sort order
+// and the window size are identical at capture time in both builds.
+async function checkCompanies(page,width) {
+  const table = page.locator(tables.companies);
+  const byName = table.locator("th[aria-sort]").first();
+  const names = () => table.locator("tbody .sticky-cell strong").allTextContents();
+  const initial = await names();
+  for (const [w,h] of width===1280 ? [[1280,720],[1000,610],[800,400]] : [[1920,1080]]) {
+    await page.setViewportSize({width:w,height:h});
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    const first = byName.locator("button");
+    await first.click();
+    assert.equal(await byName.getAttribute("aria-sort"),"descending");
+    assert.deepEqual(await names(),initial.slice().reverse());
+    await first.press("Enter");
+    assert.equal(await byName.getAttribute("aria-sort"),"ascending");
+    assert.deepEqual(await names(),initial);
+    const state = await table.evaluate(async table => {
+      const scroller = table.parentElement;
+      const pos = () => {
+        const headers = table.tHead.rows[0].cells;
+        const actions = headers[headers.length-1].getBoundingClientRect();
+        const arrow = headers[headers.length-2].querySelector(".sortable-header span:last-child").getBoundingClientRect();
+        return {name:headers[1].getBoundingClientRect().left,actions:actions.left,arrow:arrow.right};
+      };
+      scroller.scrollLeft=0;
+      const start = pos();
+      scroller.scrollLeft=scroller.scrollWidth;
+      await new Promise(r=>requestAnimationFrame(r));
+      const end = pos();
+      const moved = scroller.scrollLeft;
+      scroller.scrollLeft=0;
+      return {start,end,moved,pinned:table.dataset.pinIdentifier==="true",actions:table.dataset.pinActions==="true",
+        overflow:document.querySelector(".tool-content").scrollWidth-document.querySelector(".tool-content").clientWidth};
+    });
+    console.log("QA_COMPANY_COLUMNS",w,h,JSON.stringify(state));
+    assert.equal(state.overflow,0);
+    assert.ok(state.end.arrow<=state.end.actions,"Last sort arrow under the action column");
+    assert.equal(state.actions,true);
+    assert.ok(Math.abs(state.start.actions-state.end.actions)<1);
+    if (state.pinned) assert.ok(Math.abs(state.start.name-state.end.name)<1);
+    if (w>=1280) {
+      assert.equal(state.moved,0);
+      assert.ok(state.pinned);
+    } else assert.ok(state.moved>0);
+  }
+}
+
+async function checkDetails(page,screen,width,metrics) {
+  if (screen==="backup") {
+    assert.ok(metrics.activityVisible && metrics.timerVisible,"Backup progress is obscured");
+    assert.equal(metrics.rows,2);
+    assert.equal(await page.locator(".backup-surface .surface-title > span").innerText(),"2 копии");
+  } else if (screen==="companies") {
+    await checkCompanies(page,width);
+  } else if (screen==="staff") {
+    const field = page.getByLabel("Назначения на дату");
+    const state = await field.evaluate(input => {
+      const rect = input.getBoundingClientRect();
+      const text = input.nextElementSibling;
+      const r = text.getBoundingClientRect();
+      return {value:input.value,date:text.textContent,height:rect.height,
+        fits:r.width>0 && r.left>=rect.left && r.right<=rect.right-24 && r.top>=rect.top && r.bottom<=rect.bottom,
+        native:typeof input.showPicker==="function" && getComputedStyle(text).pointerEvents==="none"};
+    });
+    console.log("QA_STAFF_DATE",width,JSON.stringify(state));
+    assert.deepEqual(state,{value:"2026-12-25",date:"25.12.2026",height:33,fits:true,native:true});
+    await field.focus();
+    assert.ok(await field.evaluate(el=>el.matches(":focus") && el.nextElementSibling.getClientRects().length===0));
+    await field.press("ArrowDown");
+    assert.notEqual(await field.inputValue(),state.value);
+    await field.press("ArrowUp");
+    assert.equal(await field.inputValue(),state.value);
+    await field.blur();
+    await page.locator(".staff-list .date-filter [aria-hidden=true]").waitFor();
+  } else if (screen==="procurement") {
+    // At 13:00 Moscow time, rows 0 and 6 expired yesterday. Row 1 expired
+    // at noon. Row 7 has the same deadline, but has already been submitted.
+    const rows = page.locator(tables.procurement+" tbody tr");
+    const expired = rows.locator(".bid-col-deadline .status.danger");
+    assert.equal(await page.locator(".bid-stats > span").filter({hasText:"Просрочено"}).locator("strong").innerText(),"3");
+    assert.equal(await expired.count(),3);
+    for (const i of [0,6]) assert.equal(await rows.nth(i).locator(".bid-col-deadline .status.danger").innerText(),"24.12.2026 12:00 МСК");
+    const due = rows.nth(1);
+    assert.equal(await due.locator(".registry-identifier-text").innerText(),"Проектирование сети");
+    assert.equal(await due.locator(".sticky-cell small").innerText(),"25.12.2026");
+    assert.equal(await due.locator(".bid-row-status").innerText(),"Подготовка");
+    assert.equal(await due.locator(".bid-col-deadline .status.danger").innerText(),"25.12.2026 12:00 МСК");
+    assert.equal(await due.locator(".bid-col-deadline small").innerText(),"срок истёк");
+    assert.equal(await rows.nth(7).locator(".bid-row-status").innerText(),"Подана");
+    assert.equal(await rows.nth(7).locator(".bid-col-deadline .status.danger").count(),0);
+    console.log("QA_OVERDUE",width,await expired.allTextContents());
+  } else if (screen==="proposals") {
+    assert.equal(metrics.rows,width===1280?6:8);
+  } else if (screen==="archive") {
+    assert.equal(metrics.rows,4);
+  } else if (screen==="intelligence") {
+    for (const name of ["Новый чат","Новый проект"]) {
+      const icon = page.getByRole("button",{name,exact:true}).locator("svg[aria-hidden=true]");
+      assert.ok(await icon.isVisible());
+    }
+  }
 }
 
 // Keep all QA_PREVIEW lines within the GitHub log budget, independent of page density.
@@ -260,9 +366,9 @@ async function capture(seed,seedId,screen,phase,origin,width,height) {
     results.push(result);
     console.log("QA_METRIC",JSON.stringify(result));
     result.previewQuality=await preview(page,name,width);
-    assert.ok(await page.evaluate(data=>Object.entries(data).every(([key,v])=>localStorage.getItem(key)===v),seed),"Source fixture changed");
     assert.equal(metrics.pageOverflow,0);
-    if (phase==="current" && screen==="backup") assert.ok(metrics.activityVisible && metrics.timerVisible,"Backup progress is obscured");
+    if (phase==="current") await checkDetails(page,screen,width,metrics);
+    assert.ok(await page.evaluate(data=>Object.entries(data).every(([key,v])=>localStorage.getItem(key)===v),seed),"Source fixture changed");
     assert.deepEqual(errors,[]);
   } catch(error) {
     failures.push({name,error:error.message.slice(0,600),errors:errors.slice(0,3)});

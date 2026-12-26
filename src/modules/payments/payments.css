@@ -191,28 +191,6 @@
   height: 32px;
   padding-inline: 6px;
 }
-.pay-period-date > span {
-  display: none;
-}
-/* Вне фокуса показываем те же даты, что и в таблице. Календарь остаётся видимым. */
-@supports selector(input::-webkit-datetime-edit) and selector(input:has(+ span)) {
-  .pay-period-date > input {
-    grid-area: 2 / 1;
-  }
-  .pay-period-date > input:not(:focus):has(+ span)::-webkit-datetime-edit {
-    opacity: 0;
-  }
-  .pay-period-date > input:not(:focus) + span {
-    display: block;
-    grid-area: 2 / 1;
-    place-self: center start;
-    margin-inline-start: 10px;
-    color: var(--text);
-    white-space: nowrap;
-    pointer-events: none;
-    user-select: none;
-  }
-}
 .pay-quick button.primary {
   margin-left: auto;
 }
