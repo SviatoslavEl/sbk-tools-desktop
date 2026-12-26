@@ -8,6 +8,7 @@ on:
       - ".github/workflows/installer-regression.yml"
       - "scripts/test_windows_installer_regressions.ps1"
       - "scripts/tests/InstallerRegressionLocks.cs"
+      - "scripts/tests/installer_dialogs.py"
       - "scripts/tests/installer_progress_probe.py"
       - "scripts/tests/upgrade_wizard.ps1"
       - "scripts/tests/upgrade_clean_wizard.py"
@@ -21,6 +22,7 @@ on:
       - ".github/workflows/installer-regression.yml"
       - "scripts/test_windows_installer_regressions.ps1"
       - "scripts/tests/InstallerRegressionLocks.cs"
+      - "scripts/tests/installer_dialogs.py"
       - "scripts/tests/installer_progress_probe.py"
       - "scripts/tests/upgrade_wizard.ps1"
       - "scripts/tests/upgrade_clean_wizard.py"
@@ -60,6 +62,9 @@ jobs:
       - name: Exercise actual NSIS install, visible upgrade wizard, locks and data preservation
         shell: pwsh
         run: ./scripts/test_windows_installer_regressions.ps1
+      - name: Verify NSIS lock dialogs, cancellation and retry on the same small fixture
+        timeout-minutes: 4
+        run: python -I -u scripts/tests/installer_dialogs.py
       - name: Upload only regression diagnostics, never fixture installers
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
