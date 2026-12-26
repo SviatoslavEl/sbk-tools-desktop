@@ -2,6 +2,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 // @ts-expect-error Node built-ins are provided by the test runner.
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BackupActivity, type BackupTask } from "./BackupActivity";
 import { About, Settings } from "./Settings";
 import { applicationBuild } from "../../lib/buildInfo";
 import { ConfirmDialog } from "../../components/Dialog";
@@ -99,6 +100,87 @@ describe("about build information", () => {
     const field = nodes().find((node) => node.type === "textarea")!;
     expect(field.props.readOnly).toBe(true); expect(field.props.value).toBe(applicationBuild.supportText);
     expect(nodes().some((node) => node.type === "details" && node.props.open)).toBe(true);
+  });
+});
+
+describe("backup activity", () => {
+  const activity = () => nodes().find(node => node.type === BackupActivity);
+  const dialog = () => nodes().find(node => node.type === ConfirmDialog)?.props as
+    { onConfirm: () => Promise<void>; pendingStatus?: ReactElement<BackupTask> } | undefined;
+
+  it("uses elapsed time after delayed ticks, silences second-by-second announcements and stops on unmount", () => {
+    vi.useFakeTimers();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(2000);
+    const draw = () => {
+      hooks.cursor = 0;
+      tree = BackupActivity({ operation: "create", startedAt: 2000 });
+      for (const effect of hooks.effects.splice(0)) effect();
+      return nodes().find(node => node.props.role === "timer")!;
+    };
+    try {
+      expect(text(draw())).toBe("00:00");
+      expect(nodes().filter(node => node.props.role === "status")).toHaveLength(1);
+      expect(nodes().find(node => node.props.role === "status")?.props.children).toBe("Создаём резервную копию…");
+      expect(nodes().some(node => node.props.className === "backup-activity-spinner")).toBe(true);
+      clock.mockReturnValue(67_800);
+      vi.advanceTimersByTime(1000);
+      expect(text(draw())).toBe("01:05");
+      expect(draw().props).toMatchObject({ "aria-live": "off" });
+      clock.mockReturnValue(3_663_000);
+      vi.advanceTimersByTime(1000);
+      expect(text(draw())).toBe("01:01:01");
+      for (const slot of hooks.slots) slot.cleanup?.();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["create", "verify"] as const)("shows a single %s activity only until resolution or rejection", async (operation) => {
+    hooks.list.mockResolvedValue([copy]);
+    render(); await flush();
+    for (const success of [false, true]) {
+      const job = deferred<unknown>();
+      (operation === "create" ? hooks.backup : hooks.verify).mockReturnValueOnce(job.promise);
+      button(operation === "create" ? "Создать резервную копию" : "Проверить").props.onClick?.();
+      await flush();
+      expect(nodes().filter(node => node.type === BackupActivity)).toHaveLength(1);
+      expect(activity()?.props).toMatchObject({ operation, startedAt: expect.any(Number) });
+      expect(text()).not.toMatch(/Создаём резервную копию|Проверяем целостность/);
+      if (success) job.resolve(operation === "create" ? copy : { files: 1, unpackedBytes: 123 });
+      else job.reject(new Error("Нет сети"));
+      await flush();
+      expect(activity()).toBeUndefined();
+      expect(text()).toContain(success ? (operation === "create" ? "Резервная копия создана" : "Копия проверена") : "Нет сети");
+    }
+  });
+
+  it("waits for the picker and confirmation, then reports restoration inside the modal until failure or success", async () => {
+    const picker = deferred<string>();
+    hooks.chooseOpenPath.mockReturnValueOnce(picker.promise);
+    window.setTimeout = vi.fn() as unknown as typeof window.setTimeout;
+    render(); await flush();
+    button("Восстановить из файла…").props.onClick?.(); await flush();
+    expect(activity()).toBeUndefined();
+    picker.resolve(copy.path); await flush();
+    expect(dialog()?.pendingStatus).toBeUndefined();
+    for (const success of [false, true]) {
+      const job = deferred<void>();
+      hooks.restore.mockReturnValueOnce(job.promise);
+      const result = dialog()!.onConfirm();
+      await flush();
+      expect(activity()).toBeUndefined();
+      expect(dialog()?.pendingStatus?.type).toBe(BackupActivity);
+      expect(dialog()?.pendingStatus?.props).toMatchObject({ operation: "restore", startedAt: expect.any(Number) });
+      expect(text()).not.toContain("Восстанавливаем данные…");
+      if (success) { job.resolve(); await result; }
+      else { job.reject(new Error("Нет сети")); await expect(result).rejects.toThrow("Нет сети"); }
+      await flush();
+      expect(dialog()?.pendingStatus).toBeUndefined();
+      expect(text()).toContain(success ? "Данные восстановлены" : "Восстановление не выполнено");
+    }
+    expect(dialog()).toBeUndefined();
   });
 });
 

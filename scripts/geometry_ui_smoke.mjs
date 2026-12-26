@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert";
 import { createRequire } from "node:module";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { testBackupActivity } from "./geometry_backup.mjs";
 import { setupRegistry, testRegistry } from "./geometry_registry.mjs";
 import { collectInteractions, emitQa } from "./interaction_probe.mjs";
 
@@ -304,6 +305,7 @@ try {
   writeFileSync(join(dir,"geometry.json"),JSON.stringify(runs,null,2));
   emitQa("QA_VERIFIED",verified);
   assert.deepEqual(runs.filter(r => !r.passed).map(r => r.name), []);
+  for (const [w,h] of [[800,400],[1920,1080]]) await testBackupActivity(browser,w,h);
 } finally {
   await browser.close();
 }

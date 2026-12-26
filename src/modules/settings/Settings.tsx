@@ -38,6 +38,7 @@ import {
 } from "../../lib/sharedWorkspace";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import { workspacePasswordError, workspacePasswordHint } from "./passwordPolicy";
+import { BackupActivity, type BackupTask } from "./BackupActivity";
 import { OwnerPanel } from "./OwnerPanel";
 import { editorStatus, unavailableWorkspaceInfo } from "../../lib/editorStatus";
 import { applicationBuild } from "../../lib/buildInfo";
@@ -84,6 +85,7 @@ export function Settings({
   const section = controlledSection ?? localSection;
   const setSection = onSectionChange ?? setLocalSection;
   const devicesVisible = section === "devices";
+  const [backupTask, setBackupTask] = useState<BackupTask | null>(null);
   const [backupLoading, setBackupLoading] = useState(true);
   const [backupError, setBackupError] = useState("");
   const [verificationMessage, setVerificationMessage] = useState("");
@@ -328,7 +330,8 @@ export function Settings({
     );
   };
   const backup = async () => {
-    setMessage("Создаём резервную копию…");
+    setMessage("");
+    setBackupTask({ operation: "create", startedAt: performance.now() });
     try {
       const result: BackupInfo = encryptBackup
         ? await createEncryptedBackup(backupPassword)
@@ -340,10 +343,14 @@ export function Settings({
       reloadBackups();
     } catch (reason) {
       setMessage(`Ошибка: ${String(reason)}`);
+    } finally {
+      setBackupTask(null);
     }
   };
   const verify = async (path: string) => {
-    setVerificationMessage("Проверяем целостность файлов и баз в резервной копии…");
+    setMessage("");
+    setVerificationMessage("");
+    setBackupTask({ operation: "verify", startedAt: performance.now() });
     setVerification(null);
     try {
       const result = path.toLowerCase().endsWith(".enc")
@@ -356,6 +363,8 @@ export function Settings({
       setVerification({ path, at: new Date().toLocaleString("ru-RU") });
     } catch (reason) {
       setVerificationMessage(`Ошибка проверки: ${String(reason)}`);
+    } finally {
+      setBackupTask(null);
     }
   };
   const selectBackup = async (action: "verify" | "restore") => {
@@ -366,7 +375,8 @@ export function Settings({
   };
   const restore = async () => {
     const path = restorePath;
-    setMessage("Восстанавливаем данные…");
+    setMessage("");
+    setBackupTask({ operation: "restore", startedAt: performance.now() });
     try {
       if (path.toLowerCase().endsWith(".enc"))
         await restoreEncryptedBackup(path, backupPassword);
@@ -378,6 +388,8 @@ export function Settings({
     } catch (reason) {
       setMessage(`Восстановление не выполнено: ${String(reason)}`);
       throw reason;
+    } finally {
+      setBackupTask(null);
     }
   };
   const selectWorkspace = async () => {
@@ -426,6 +438,7 @@ export function Settings({
           <DeviceHub key={workspace.root} />
         </section>
       )}
+      {backupTask && backupTask.operation !== "restore" && <BackupActivity {...backupTask} />}
       {message && <div className={`notice ${/Ошибка|не выполнено|не завершено|Не удалось/.test(message) ? "error" : "neutral"}`} role="status">{message}</div>}
       {store.error && <div className="notice error" role="alert"><span>Настройки не прочитаны: {store.error}. Их изменение остановлено, чтобы не заменить сохранённые значения.</span><button type="button" onClick={() => void store.reload()}>Повторить загрузку настроек</button></div>}
       <div className="settings-grid" hidden={devicesVisible}>
@@ -714,7 +727,7 @@ export function Settings({
           <div className={`notice ${verificationMessage.startsWith("Ошибка") ? "error" : "neutral"}`} role="status">
             <strong>{backupLoading ? "Проверяем список копий…" : backupError ? "Состояние резервных копий не подтверждено" : latestBackup ? `Последняя копия: ${new Date(latestBackup.modifiedAt).toLocaleString("ru-RU")}` : "Резервных копий пока нет в рабочей папке"}</strong>
             {verification && <span>Проверена в этом сеансе: {verification.path.split(/[\\/]/).pop()} · {verification.at}</span>}
-            <span>{verificationMessage || "Целостность существующих копий в этом сеансе не проверялась."}</span>
+            {backupTask?.operation !== "verify" && <span>{verificationMessage || "Целостность существующих копий в этом сеансе не проверялась."}</span>}
           </div>
           {backupError && <div className="notice error" role="alert"><span>{backupError}</span><button type="button" onClick={() => void reloadBackups()}>Повторить загрузку</button></div>}
           <fieldset disabled={maintenanceBusy} aria-busy={maintenanceBusy} className="settings-actions">
@@ -872,6 +885,7 @@ export function Settings({
           title="Заменить данные?"
           message={`После проверки файла «${restorePath.split(/[\\/]/).pop()}» программа заменит данные и вложения разделов из архива. Перед заменой в папке backups будет создана страховочная копия всех текущих данных ${backupPolicy?.policy.protection ? "с паролем этого сеанса" : "без шифрования"}. Проверьте, кому доступна эта папка.`}
           confirmLabel="Восстановить данные"
+          pendingStatus={backupTask?.operation === "restore" ? <BackupActivity {...backupTask} /> : undefined}
           onClose={() => setRestorePath("")}
           onConfirm={restore}
         />

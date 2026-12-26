@@ -240,3 +240,49 @@
   color: var(--primary);
   font-size: 12px;
 }
+
+.backup-activity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.settings-module > .backup-activity {
+  position: sticky;
+  top: 4px;
+  z-index: 1;
+}
+.backup-activity [role="status"] {
+  flex: 1 1 12em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backup-activity [role="timer"] {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  color: var(--primary);
+}
+.backup-activity-spinner {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--primary);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: backup-activity-turn 900ms linear infinite;
+}
+@keyframes backup-activity-turn {
+  to { transform: rotate(1turn); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .backup-activity-spinner { animation: none; }
+}

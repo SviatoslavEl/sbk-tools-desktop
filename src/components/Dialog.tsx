@@ -44,12 +44,14 @@ export function ConfirmDialog({
   title,
   message,
   confirmLabel = "Подтвердить",
+  pendingStatus,
   onConfirm,
   onClose,
 }: {
   title: string;
   message: string;
   confirmLabel?: string;
+  pendingStatus?: ReactNode;
   onConfirm: () => void | Promise<void>;
   onClose: () => void;
 }) {
@@ -73,7 +75,11 @@ export function ConfirmDialog({
     }
   };
   return <Dialog title={title} onClose={requestClose} closeDisabled={pending} width="480px">
-    <div className="dialog-body" aria-busy={pending}><p>{message}</p>{error && <div className="notice error" role="alert">{error}</div>}{pending && <p role="status">Выполняем действие. Дождитесь подтверждения…</p>}</div>
+    <div className="dialog-body" aria-busy={pending && !pendingStatus}>
+      <p>{message}</p>
+      {error && <div className="notice error" role="alert">{error}</div>}
+      {pending && (pendingStatus ?? <p role="status">Выполняем действие. Дождитесь подтверждения…</p>)}
+    </div>
     <footer className="dialog-actions">
       <button className="secondary" type="button" disabled={pending} onClick={requestClose}>Отмена</button>
       <button className="danger-button" type="button" disabled={pending} onClick={() => void confirm()}>{pending ? "Выполняем…" : error ? "Повторить" : confirmLabel}</button>
