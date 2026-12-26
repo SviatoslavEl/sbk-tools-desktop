@@ -299,7 +299,7 @@ describe("archive access, selection and persisted preview data", () => {
   it("refuses to delete a contract referenced by payments, allowing restore instead", async () => {
     const storage = await previewArchive();
     const module = "contract-experience";
-    const ledger = { revision: 3, operations: [{ allocations: [{ contractId: "a", amount: 13000 }] }], audit: [] };
+    const ledger = { revision: 3, operations: [{ id: "op-archive", allocations: [{ contractId: "a", amount: 13000 }] }], audit: [] };
     await storage.saveRecord(module, "Договор", {}, "a");
     await storage.saveDraft(module, ledger, "payments-ledger-v1");
     await storage.archiveRecord(module, "a");

@@ -33,8 +33,9 @@ $info = Find-Control 'Информация о сборке'
 $text = $info.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
 if (-not $text.Contains($Revision)) { throw "Wrong installed application revision: $text" }
 Write-Host "PASS $Phase installed UI revision $Revision"
+$routes = @('Главная','ИИ-помощник','Закупки','Калькулятор','Коммерческие предложения','Сканер документов','Контрагенты','Реестр договоров','Контроль оплат','Центр состояния','Архив','Настройки','О программе','Кадры')
 if ($Phase -ne 'initialize') {
-  foreach ($screen in @('Главная','ИИ-помощник','Закупки','Калькулятор','Коммерческие предложения','Сканер документов','Контрагенты','Реестр договоров','Контроль оплат','Центр состояния','Архив','Настройки','О программе','Кадры')) {
+  foreach ($screen in $routes) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     Use-Control $screen
     $null = Find-Control "Открыть справку: $screen"
@@ -70,4 +71,28 @@ if ($Phase -ne 'initialize') {
   }
   Use-Control 'Закрыть карточку сотрудника'
   Write-Host "PASS $Phase staff field value after reopening"
+}
+
+# Exercise both UI modes before and after the upgrade, with a disposable unlocked folder.
+if ($Phase -in @('original','update')) {
+  Use-Control 'Настройки'
+  Use-Control 'Перейти в режим просмотра'
+  $null = Find-Control 'Войти в режим редактирования'
+  foreach ($screen in $routes) {
+    Use-Control $screen
+    $null = Find-Control "Открыть справку: $screen"
+    Write-Host "PASS $Phase viewer route to $screen"
+  }
+  Use-Control 'Открыть сотрудника Учебная карточка обновления'
+  $null = Find-Control 'Закрыть карточку сотрудника'
+  $save = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Сохранить карточку')
+  $command = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $save)
+  if ($command -and $command.Current.IsEnabled) { throw 'Save available to viewer' }
+  Use-Control 'Закрыть карточку сотрудника'
+  Use-Control 'Настройки'
+  Use-Control 'Войти в режим редактирования'
+  $null = Find-Control 'Перейти в режим просмотра'
+  Use-Control 'Кадры'
+  $null = Find-Control 'Редактировать сотрудника Учебная карточка обновления'
+  Write-Host "PASS $Phase viewer card, no active save, editor reacquired"
 }

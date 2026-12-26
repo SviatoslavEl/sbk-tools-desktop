@@ -144,15 +144,68 @@ async function invokeMutation<T>(
   } finally { endMutation?.(); }
 }
 
-function readFallback<T>(module: ModuleId, requireValid = false): StoredRecord<T>[] {
+function checkRecordIds(records: {id: string}[], existing: {id: string}[] = []) {
+  const ids = new Set(existing.map(record => record.id));
+  for (const record of records) {
+    if (typeof record?.id !== "string" || !record.id.trim() || ids.has(record.id)) {
+      throw new Error("Пустой или повторный идентификатор записи. Проверьте список перед импортом.");
+    }
+    ids.add(record.id);
+  }
+}
+
+function readFallback<T>(module: ModuleId): StoredRecord<T>[] {
   try {
     const rows = JSON.parse(localStorage.getItem(fallbackKey(module)) ?? "[]");
     if (!Array.isArray(rows)) throw new Error("Повреждён список записей");
+    checkRecordIds(rows);
     return rows;
   } catch {
-    // A failed read must never look like an empty archive.
-    if (requireValid) throw new Error("Не удалось прочитать записи в хранилище предпросмотра.");
-    return [];
+    // All reads, including the read part of a write, must fail closed.
+    throw new Error("Не удалось прочитать записи в хранилище предпросмотра. Проверьте доступ и целостность данных.");
+  }
+}
+
+function nextStamp(now: string, previous?: string) {
+  const last = previous ? Date.parse(previous) : NaN;
+  return last >= Date.parse(now) ? new Date(last + 1).toISOString() : now;
+}
+
+const directoryDraft = "company-directory-v1";
+const paymentDraft = "payments-ledger-v1";
+
+function protectedDraft(key: ModuleId, draftKey: string) {
+  return key === "contract-experience" && (draftKey === directoryDraft || draftKey === paymentDraft);
+}
+
+function checkDraft(value: unknown, kind: string) {
+  if (kind === directoryDraft) {
+    const data = value as {companies?: {name?: string}[]};
+    if (!Array.isArray(data?.companies) ||
+        data.companies.some(c => typeof c?.name !== "string" || !c.name.trim())) {
+      throw new Error("Повреждён справочник. Проверьте список компаний.");
+    }
+  } else if (kind === paymentDraft) {
+    const data = value as import("../modules/payments/types").Ledger;
+    if (!Number.isSafeInteger(data?.revision) || data.revision < 0 ||
+        !Array.isArray(data.operations) || !Array.isArray(data.audit) ||
+        data.operations.some(op => !Array.isArray(op?.allocations) ||
+          op.allocations.some(item => typeof item?.contractId !== "string" || !item.contractId.trim()))) {
+      throw new Error("Повреждён журнал оплат. Проверьте операции и их привязку к договорам.");
+    }
+    checkRecordIds(data.operations);
+  }
+}
+
+function draftValue<T>(raw: string | null, kind?: string): T | null {
+  if (raw === null) return null;
+  try {
+    const draft = JSON.parse(raw);
+    if (kind) checkDraft(draft?.value, kind);
+    return draft?.value ?? null;
+  } catch {
+    if (kind) throw new Error("Не удалось прочитать справочник или журнал оплат. Проверьте данные перед записью.");
+    return null;
   }
 }
 
@@ -288,7 +341,7 @@ export async function listRecords<T>(
       module,
       includeArchived,
     });
-  return readFallback<T>(module, includeArchived).filter(
+  return readFallback<T>(module).filter(
     (record) => includeArchived || !record.archived,
   );
 }
@@ -342,7 +395,7 @@ export async function saveRecord<T>(
     });
   const records = readFallback<T>(module);
   if (expectedUpdatedAt && !records.some(r => r.id === id && !r.archived && r.updatedAt === expectedUpdatedAt)) throw new Error("Запись изменилась. Сравните с последней версией.");
-  const now = new Date().toISOString();
+  const now = nextStamp(new Date().toISOString(), records.find(item => item.id === id)?.updatedAt);
   const record: StoredRecord<T> = {
     id: id || crypto.randomUUID(),
     title,
@@ -365,6 +418,7 @@ export async function importRecordsAtomic<T>(
   if (isTauri())
     return invokeMutation<number>("import_records_atomic", { module, records });
   const existing = readFallback<T>(module);
+  checkRecordIds(records, existing);
   const now = new Date().toISOString();
   writeFallback(module, [
     ...records.map((record) => ({
@@ -381,12 +435,13 @@ export async function importRecordsAtomic<T>(
 export async function updateRecordsAtomic<T>(module: ModuleId, records: RecordMutation<T>[]): Promise<number> {
   if (isTauri()) return invokeMutation<number>("update_records_atomic", { module, records });
   const existing = readFallback<T>(module);
+  checkRecordIds(records);
   const updates = new Map(records.map((record) => [record.id, record]));
   const now = new Date().toISOString();
   if (records.some((record) => !existing.some((item) => item.id === record.id && !item.archived))) throw new Error("Запись для обновления не найдена");
   writeFallback(module, existing.map((record) => {
     const update = updates.get(record.id);
-    return update ? { ...record, title: update.title, payload: update.payload, updatedAt: now } : record;
+    return update ? { ...record, title: update.title, payload: update.payload, updatedAt: nextStamp(now, record.updatedAt) } : record;
   }));
   return records.length;
 }
@@ -410,11 +465,11 @@ export async function importContractsWithCompanyDirectoryAtomic<T, D>(
   const draftKey = "sbk-tools:draft:contract-experience:company-directory-v1";
   const previousRecords = localStorage.getItem(recordsKey);
   const previousDirectory = localStorage.getItem(draftKey);
+  draftValue(previousDirectory, directoryDraft);
+  checkDraft(directory, directoryDraft);
   try {
     const existing = readFallback<T>("contract-experience");
-    const existingIds = new Set(existing.map((record) => record.id));
-    if (records.some((record) => existingIds.has(record.id)))
-      throw new Error("Договор с таким идентификатором уже существует");
+    checkRecordIds(records, existing);
     const now = new Date().toISOString();
     writeFallback("contract-experience", [
       ...records.map((record) => ({
@@ -453,8 +508,11 @@ export async function updateContractsAndCompanyDirectoryAtomic<T, D>(
   const draftKey = "sbk-tools:draft:contract-experience:company-directory-v1";
   const previousRecords = localStorage.getItem(recordsKey);
   const previousDirectory = localStorage.getItem(draftKey);
+  draftValue(previousDirectory, directoryDraft);
+  checkDraft(directory, directoryDraft);
   try {
     const existing = readFallback<T>("contract-experience");
+    checkRecordIds(records);
     const byId = new Map(records.map((record) => [record.id, record]));
     if (
       records.some(
@@ -473,7 +531,7 @@ export async function updateContractsAndCompanyDirectoryAtomic<T, D>(
               ...record,
               title: update.title,
               payload: update.payload,
-              updatedAt: now,
+              updatedAt: nextStamp(now, record.updatedAt),
             }
           : record;
       }),
@@ -508,6 +566,8 @@ export async function saveContractWithCompanyDirectoryAtomic<T, D>(
   const draftKey = "sbk-tools:draft:contract-experience:company-directory-v1";
   const previousRecords = localStorage.getItem(recordsKey);
   const previousDirectory = localStorage.getItem(draftKey);
+  draftValue(previousDirectory, directoryDraft);
+  checkDraft(directory, directoryDraft);
   try {
     const records = readFallback<T>("contract-experience");
     const now = new Date().toISOString();
@@ -520,7 +580,7 @@ export async function saveContractWithCompanyDirectoryAtomic<T, D>(
       payload,
       archived: false,
       createdAt: existing?.createdAt || now,
-      updatedAt: now,
+      updatedAt: nextStamp(now, existing?.updatedAt),
     };
     writeFallback("contract-experience", [
       saved,
@@ -559,7 +619,7 @@ function checkedArchiveSelection(
   expectedUpdatedAt?: string[],
 ) {
   if (ids.length > 50_000) throw new Error("Слишком много записей для одной операции");
-  const records = readFallback(module, true);
+  const records = readFallback(module);
   const versions = new Map(ids.map((id, index) => [id, expectedUpdatedAt?.[index]]));
   const selected = records.filter((row) => versions.has(row.id));
   if (
@@ -578,7 +638,7 @@ export async function archiveRecords(module: ModuleId, ids: string[], archived =
   const now = new Date().toISOString();
   for (const row of selected) {
     row.archived = archived;
-    row.updatedAt = now;
+    row.updatedAt = nextStamp(now, row.updatedAt);
   }
   writeFallback(module, records);
   return selected.length;
@@ -603,7 +663,7 @@ export async function deleteRecords(module: ModuleId, ids: string[], expectedUpd
   if (module === "contract-experience") {
     const raw = localStorage.getItem("sbk-tools:draft:contract-experience:payments-ledger-v1");
     if (raw !== null) {
-      const ledger: import("../modules/payments/types").Ledger = JSON.parse(raw).value;
+      const ledger = draftValue<import("../modules/payments/types").Ledger>(raw, paymentDraft)!;
       if (ledger.operations.some((op) => op.allocations.some(({ contractId }) => versions.has(contractId)))) {
         throw new Error("Договор связан с журналом оплат. Его можно восстановить или оставить в архиве.");
       }
@@ -775,6 +835,10 @@ export async function saveDraft<T>(
     });
     return;
   }
+  if (protectedDraft(key, draftKey)) {
+    draftValue(localStorage.getItem(`sbk-tools:draft:${key}:${draftKey}`), draftKey);
+    checkDraft(value, draftKey);
+  }
   localStorage.setItem(
     `sbk-tools:draft:${key}:${draftKey}`,
     JSON.stringify({ value, savedAt: new Date().toISOString() }),
@@ -788,13 +852,11 @@ export async function readDraft<T>(
 ): Promise<T | null> {
   if (isTauri())
     return invoke<T | null>("read_draft", { module: key, key: draftKey });
+  const required = protectedDraft(key, draftKey);
   try {
-    return (
-      JSON.parse(
-        localStorage.getItem(`sbk-tools:draft:${key}:${draftKey}`) || "null",
-      )?.value ?? null
-    );
-  } catch {
+    return draftValue<T>(localStorage.getItem(`sbk-tools:draft:${key}:${draftKey}`), required ? draftKey : undefined);
+  } catch (error) {
+    if (required) throw error;
     return null;
   }
 }
@@ -831,7 +893,7 @@ export async function savePaymentChanges(request:ReceiptRequest){
   if(isTauri())return invokeMutation<number>("save_payment_changes",{request});
   const module="contract-experience", key=fallbackKey(module), ledgerKey="sbk-tools:draft:contract-experience:payments-ledger-v1";
   const before=localStorage.getItem(key), old=localStorage.getItem(ledgerKey);
-  const ledger:import("../modules/payments/types").Ledger=old?JSON.parse(old).value:{revision:0,operations:[],audit:[]};
+  const ledger=draftValue<import("../modules/payments/types").Ledger>(old,paymentDraft)??{revision:0,operations:[],audit:[]} as import("../modules/payments/types").Ledger;
   const source=readFallback<import("../modules/contracts/types").ContractData>(module);
   const byId=new Map(source.filter(s=>!s.archived).map(s=>[s.id,s]));
   const now=new Date().toISOString();
@@ -839,13 +901,15 @@ export async function savePaymentChanges(request:ReceiptRequest){
   for(const change of request.records){
     const row=byId.get(change.id);
     if(!row||row.updatedAt!==change.expectedUpdatedAt)throw new Error("Карточка изменилась. Обновите список.");
-    row.payload={...row.payload,...change.fields};row.updatedAt=now;
+    row.payload={...row.payload,...change.fields};row.updatedAt=nextStamp(now, row.updatedAt);
   }
+  checkRecordIds(request.operations);
   const ops=new Map(ledger.operations.map(o=>[o.id,o]));
   for(const op of request.operations)ops.set(op.id,op);
   ledger.operations=[...ops.values()];ledger.revision++;
   ledger.timeZone??=request.timeZone;
   ledger.audit.push({at:now,author:"Предпросмотр",source:request.source,action:request.action,batchId:request.batchId,ids:request.operations.map(o=>o.id)});
+  checkDraft(ledger, paymentDraft);
   try{
     localStorage.setItem(ledgerKey,JSON.stringify({value:ledger,savedAt:now}));
     writeFallback(module,source);

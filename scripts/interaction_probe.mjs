@@ -20,14 +20,16 @@ export async function collectInteractions(page) {
       const area=e.closest('[role=dialog],dialog,.sidebar,.topbar,.drawer,.pay-tabs,.pc-tabs,.pay-filters,table,form,.tool-content,.workspace');
       const section=area?.matches(".tool-content,.workspace") ? document.querySelector(".topbar h1") : area?.querySelector("h2,h3,legend");
       const areaTitle=area?.getAttribute("aria-label")||(section?.getClientRects().length ? section.textContent : null)||area?.classList[0]||area?.tagName||"Окно";
-      const label=e.getAttribute("aria-label")||e.getAttribute("title")||e.labels?.[0]?.innerText||e.getAttribute("placeholder")||e.innerText||e.name||e.id||e.classList[0]||"Без подписи";
+      const caption=e.labels?.[0]?.cloneNode(true);
+      caption?.querySelectorAll('input,button,select,option,textarea').forEach(child=>child.remove());
+      const label=e.getAttribute("aria-label")||e.getAttribute("title")||caption?.textContent?.trim()||e.getAttribute("placeholder")||e.innerText||e.name||e.id||e.classList[0]||"Без подписи";
       const compact=s=>String(s).replace(/\s+/g," ").trim().slice(0,120);
       const mode=document.querySelector(".workspace-access-chip strong")?.textContent||"Запуск";
       const tool=document.querySelector(".page-symbol")?.dataset.tool||"global";
       return [tool, mode, compact(areaTitle), e.tagName==="INPUT"?e.type:e.tagName.toLowerCase(), compact(label)];
     }
     window.qaTarget=describe;
-    window.qaControls=()=>Array.from(document.querySelectorAll(selector)).filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=="hidden").map(e=>[...describe(e),e.matches(":disabled")||!!e.closest("[inert]")?"недоступен":"доступен",innerWidth,innerHeight]);
+    window.qaControls=()=>Array.from(document.querySelectorAll(selector)).filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=="hidden").map(e=>[...describe(e),e.closest("details:not([open])")&&!e.closest("summary")?"после раскрытия":e.matches(":disabled")||!!e.closest("[inert]")?"недоступен":"доступен",innerWidth,innerHeight]);
     for(const action of ["click","change","input","toggle"]) document.addEventListener(action, event=>{
       const e=event.target?.closest?.(selector);
       if(e && event.isTrusted && !e.matches(":disabled") && !e.closest("[inert]")) console.debug("UI_TEST:"+JSON.stringify([...describe(e),action,innerWidth,innerHeight]));

@@ -52,8 +52,12 @@ function Test-Window([string]$Stage) {
     }
 }
 $clock = [Diagnostics.Stopwatch]::StartNew()
-$setup = Start-Process $package -ArgumentList @('/S',"/D=$install") -PassThru
-if (!$setup.WaitForExit(600000) -or $setup.ExitCode -ne 0) { throw "Installer failure: $($setup.ExitCode)" }
+if ($Baseline) {
+    $setup = Start-Process $package -ArgumentList @('/S',"/D=$install") -PassThru
+    if (!$setup.WaitForExit(600000) -or $setup.ExitCode -ne 0) { throw "Installer failure: $($setup.ExitCode)" }
+} else {
+    & "$PSScriptRoot/upgrade_wizard.ps1" -Package $package -Install $install
+}
 Write-Host "Setup finished in $($clock.ElapsedMilliseconds) ms"
 if ($Baseline) {
     Test-Window 'initialize'
