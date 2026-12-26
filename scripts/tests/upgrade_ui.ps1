@@ -32,10 +32,15 @@ function Assert-Detail([string]$Expected) {
   while ($timer.ElapsedMilliseconds -lt 10000) {
     $visibleText = $window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
       ForEach-Object { $_.Current.Name -replace '[\s\u00a0\u202f]+',' ' }
-    if ($visibleText -match $Expected) { return }
+    # WebView2 can expose labels, separators and amounts as sibling text nodes.
+    $line = (($visibleText -join ' ') -replace '\s+', ' ').Trim()
+    if ($line -match $Expected) {
+      Write-Host "Verified details: $($Matches[0])"
+      return
+    }
     Start-Sleep -Milliseconds 240
   }
-  throw "Missing detail: $Expected. Last texts: $($visibleText | Select-Object -Last 60)"
+  throw "Missing detail: $Expected. Card: $($line.Substring([Math]::Max(0, $line.Length-1900)))"
 }
 
 function Test-PaymentCard([string]$Mode) {
@@ -43,7 +48,7 @@ function Test-PaymentCard([string]$Mode) {
   Use-Control 'Этапы и оплаты по договору 00042'
   $null = Find-Control 'Условия и история'
   Assert-Detail 'Осталось по цене 85 000([,.]00)?'
-  Assert-Detail '^25 000([,.]00)?'
+  Assert-Detail '40 000,00 ₽ 15 000,00 ₽ 25 000,00 ₽'
   Write-Host "PASS $Phase $Mode contract 00042 stage 25000 and total 85000 outstanding"
   $checks = @(
     @('Условия и история','Утверждено.*00042'),
