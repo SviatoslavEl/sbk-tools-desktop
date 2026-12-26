@@ -343,7 +343,7 @@
   background: #eeefff;
 }
 
-@container (min-width: 1030px) and (max-width: 1180px) {
+@container (min-width: 980px) and (max-width: 1180px) {
   .pay-root > .pay-heading {
     gap: 6px;
   }
@@ -353,10 +353,29 @@
   .pay-root > .pay-heading .pay-tabs button {
     padding-inline: 6px;
   }
+  .pay-root > .pay-heading .pay-export select {
+    width: 152px;
+  }
 }
 
+/* Let the register use the available height after the actual filters and
+   notices. In a short window the tool pane itself can still scroll. */
+.tool-content > [data-workspace-access]:has(> .pay-root .pay-contract-register),
+.pay-root:has(> .pay-box .pay-contract-register) {
+  height: 100%;
+}
+.pay-root:has(> .pay-box .pay-contract-register) {
+  display: flex;
+  flex-direction: column;
+}
+.pay-root:has(> .pay-box .pay-contract-register) > :not(.pay-box) {
+  flex-shrink: 0;
+}
 /* The contract table and its heading share one surface and one scroll area. */
 .pay-area > .pay-box:has(> .pay-scroll > .pay-contract-register) {
+  display: flex;
+  flex-direction: column;
+  min-height: 200px;
   padding: 0;
   overflow: hidden;
 }
@@ -368,6 +387,8 @@
   font-size: 12px;
 }
 .pay-box > .pay-scroll:has(> .pay-contract-register) {
+  max-height: none;
+  min-height: 0;
   margin: 0;
   border: none;
   border-top: 1px solid var(--line);

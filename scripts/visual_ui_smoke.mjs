@@ -13,7 +13,7 @@ const records = [first, ...Array.from({length: 24}, (_,i) => ({
     paidAmount: 0, amount: 350000 + 72000 * i, payments: undefined, currency: "RUB",
     paymentStatus: "Не оплачено", paymentActualDate: "", paymentPlannedDate: "2027-01-21" },
 }))];
-const browser = await chromium.launch({executablePath:process.env.CHROME_BIN});
+const browser = await chromium.launch({executablePath:process.env.CHROME_BIN, args:["--lang=ru-RU"]});
 const results=[];
 const errors=[];
 try {
@@ -38,12 +38,33 @@ try {
         await page.mouse.move(1,1);
         await page.evaluate(async()=>{ await document.fonts.ready; await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
         await page.waitForTimeout(240);
-        const metrics=await page.evaluate(()=>{
-          const table=document.querySelector(".pay-root table");
-          const rows=Array.from(table?.querySelectorAll("tbody > tr")||[]).map(r=>r.getBoundingClientRect());
+        const metrics=await page.evaluate(screen=>{
+          // A modal obscures the stages behind it. Count its results, not those rows.
+          const table = document.querySelector(screen === "search" ? ".global-search-results" : ".pay-root table");
+          if (!table) throw new Error("Missing visible table or search results");
+          const rows = table.querySelectorAll(screen === "search" ? ".search-result-row" : ":scope > tbody > tr");
+          const headers = table.querySelectorAll(":scope > thead > tr > th");
+          let top = Math.max(0, ...Array.from(headers, th => th.getBoundingClientRect().bottom));
+          let bottom = innerHeight;
+          // Clip to every actual scrollport, excluding borders and the horizontal scrollbar.
+          for (let box = table; box; box = box.parentElement) {
+            if (getComputedStyle(box).overflowY === "visible") continue;
+            const y = box.getBoundingClientRect().top + box.clientTop;
+            top = Math.max(top, y);
+            bottom = Math.min(bottom, y + box.clientHeight);
+          }
+          const fullRows = Array.from(rows).filter(row => {
+            const rect = row.getBoundingClientRect();
+            return rect.height > 0 && rect.top >= top && rect.bottom <= bottom;
+          });
+          const heading = document.querySelector(".pay-root > .pay-heading");
+          const tabs = heading?.querySelector(".pay-tabs")?.getBoundingClientRect();
+          const excel = heading?.querySelector(".pay-export")?.getBoundingClientRect();
+          const exportAligned = tabs && excel ? tabs.top < excel.bottom && excel.top < tabs.bottom : null;
           const pageOverflow=document.documentElement.scrollWidth-window.innerWidth;
-          return {rows:rows.filter(r=>r.height>0&&r.top>=0&&r.bottom<=innerHeight).length, pageOverflow};
-        });
+          return {rows:fullRows.length, pageOverflow, exportAligned, locale:navigator.language,
+            dateLocale:Intl.DateTimeFormat().resolvedOptions().locale, documentLanguage:document.documentElement.lang};
+        },screen);
         const name=phase+"-"+screen+"-"+width;
         const data=await page.screenshot({path:join(dir,name+".jpg"),type:"jpeg",quality:90,animations:"disabled"});
         const result={name,screen,phase,width,height,loadMs,...metrics};
@@ -55,6 +76,12 @@ try {
         for(let i=0;i<encoded.length;i+=6000)console.log("QA_PREVIEW "+name+" "+i+" "+encoded.slice(i,i+6000));
         assert.ok(data.length>10000);
         assert.equal(metrics.pageOverflow,0);
+        if (screen === "registry" && phase === "current") {
+          assert.equal(metrics.exportAligned, true, "Excel has wrapped below the registry tabs");
+          assert.ok(metrics.rows >= (width === 1280 ? 4 : 8), "Too few fully visible contracts");
+        }
+        if (screen === "search") assert.equal(metrics.rows, 1, "Expected one fully visible search result");
+        if (screen === "card") assert.equal(metrics.rows, 2, "Both stages must be visible");
       };
       await button("Договоры и этапы").click();
       await page.locator(".pay-root tbody tr").first().waitFor();
