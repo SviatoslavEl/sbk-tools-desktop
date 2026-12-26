@@ -3,11 +3,14 @@ name: Windows installer regressions
 on:
   workflow_dispatch:
   push:
-    branches: ["codex/v2.8.7-installer-update", "codex/windows-3.1.1-installer-repair"]
+    branches: ["codex/v2.8.7-installer-update", "codex/windows-3.1.1-installer-repair", "codex/installer-and-workspace-qa"]
     paths:
       - ".github/workflows/installer-regression.yml"
       - "scripts/test_windows_installer_regressions.ps1"
       - "scripts/tests/InstallerRegressionLocks.cs"
+      - "scripts/tests/installer_progress_probe.py"
+      - "scripts/tests/test_installed_startup_contract.py"
+      - "scripts/check_windows_installed_contract.py"
       - "scripts/create_installer_smoke_payload.py"
       - "scripts/windows-installed.nsi"
       - "windows-installer-helper/**"
@@ -16,6 +19,9 @@ on:
       - ".github/workflows/installer-regression.yml"
       - "scripts/test_windows_installer_regressions.ps1"
       - "scripts/tests/InstallerRegressionLocks.cs"
+      - "scripts/tests/installer_progress_probe.py"
+      - "scripts/tests/test_installed_startup_contract.py"
+      - "scripts/check_windows_installed_contract.py"
       - "scripts/create_installer_smoke_payload.py"
       - "scripts/windows-installed.nsi"
       - "windows-installer-helper/**"
@@ -36,6 +42,8 @@ jobs:
       - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: windows-installer-helper
+      - name: Check installer and startup contracts
+        run: python -m unittest discover -s scripts/tests -p "test_installed_startup_contract.py"
       - name: Test and compile the real installed extractor
         shell: pwsh
         run: |

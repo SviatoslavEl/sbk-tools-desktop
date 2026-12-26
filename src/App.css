@@ -945,6 +945,7 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { cursor: not-allo
 .network-diagnostics-panel input { min-width: 0; width: 100%; }
 .network-diagnostics-panel .button-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .network-diagnostics-logging { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 14px; }
+[data-network-inert="true"]:not(:disabled) { opacity: .5; }
 .network-offline-notice { display: flex; flex-direction: row; align-items: center; align-self: start; flex-shrink: 0; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .network-offline-notice > div { display: grid; gap: 4px; flex: 1 1 260px; }
 .network-offline-notice button { flex-shrink: 0; }

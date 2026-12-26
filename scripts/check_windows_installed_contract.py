@@ -41,14 +41,22 @@ def check_frontend_startup_readiness(frontend: str) -> None:
 
     if "startupDelayElapsed" in frontend or "setStartupDelayElapsed" in frontend:
         raise SystemExit("Startup must not restore the artificial splash delay")
-    # Network pause adds a second cancellation condition after the awaited read;
-    # neither cancellation nor actual backend readiness may be bypassed.
-    if not re.search(
-        r"if\(status\.ready\)\{constvalue=awaitgetWorkspaceInfo\(\);"
-        r"if\(stopped(?:\|\|networkAccessIsPaused\(\))?\)return;setWorkspace\(value\);",
-        compact,
-    ):
-        raise SystemExit("Installed workspace must come from the ready backend response")
+    # The monitor has a separate current() guard. Only the guard local to the
+    # startup request can prevent applying a stale workspace after a mode change.
+    startup = compact.partition("constrefreshWorkspace=")[2].partition(
+        'window.addEventListener("sbk-workspace-refresh"'
+    )[0]
+    guard = (
+        "constrequest=++accessRevision.current;"
+        "constcurrent=()=>!stopped&&!networkAccessIsPaused()&&request===accessRevision.current;"
+    )
+    response = (
+        "if(!current())return;setStartup(status);"
+        "if(status.ready){constvalue=awaitgetWorkspaceInfo();"
+        "if(!current())return;setWorkspace(value);"
+    )
+    if guard not in startup or response not in startup:
+        raise SystemExit("Installed workspace must come from the current ready backend response")
     if "refreshWorkspace();window.addEventListener(" not in compact:
         raise SystemExit("Workspace readiness must be requested immediately on mount")
 
@@ -60,6 +68,33 @@ def check_frontend_startup_readiness(frontend: str) -> None:
     )
     if re.search(r"\bsetTimeout\(", without_readiness_retries):
         raise SystemExit("Startup timeouts must only retry workspace readiness, not delay the UI")
+
+
+def check_installer_progress(helper: str, template: str) -> None:
+    """Protect the interactive progress lifecycle, including error and retry paths."""
+    if '#![cfg_attr(windows, windows_subsystem = "windows")]' not in helper.splitlines():
+        raise SystemExit("Installed extractor must use the GUI subsystem")
+    for action, style, value in (("Start", "Add", "1"), ("Stop", "Remove", "0")):
+        body = template.partition(f"Function {action}InstallProgress")[2].partition("FunctionEnd")[0]
+        if not body.strip().startswith("IfSilent "):
+            raise SystemExit(f"{action}InstallProgress must skip UI work on silent installs")
+        control = "$mui.InstFilesPage.ProgressBar"
+        if (
+            f"${{NSD_{style}Style}} {control} ${{PBS_MARQUEE}}" not in body
+            or f"SendMessage {control} ${{PBM_SETMARQUEE}} {value} " not in body
+        ):
+            raise SystemExit(f"{action}InstallProgress must toggle the native marquee")
+
+    for phase in ("preflight", "install"):
+        retry = template.partition(f"\n{phase}_retry:")[2].partition(f"\n{phase}_failed:")[0]
+        failed = template.partition(f"\n{phase}_failed:")[2].partition(f"\n{phase}_ready:")[0]
+        if not re.search(r"Call StartInstallProgress.*?ExecWait.*?IfErrors " + phase + "_failed", retry, re.S):
+            raise SystemExit(f"Missing progress while waiting for {phase}")
+        if not re.search(r"Call StopInstallProgress.*?Call ExplainInstallFailure", failed, re.S):
+            raise SystemExit(f"Stop progress before showing {phase} errors")
+    registration = template.partition("\ninstall_ready:")[2].partition("SectionEnd")[0]
+    if not re.search(r"Call StopInstallProgress.*?WriteUninstaller", registration, re.S):
+        raise SystemExit("Stop progress before registering the application")
 
 
 def check_windows_native_test_order(workflow: str) -> None:
@@ -205,6 +240,8 @@ def main() -> None:
         raise SystemExit("Installed asInvoker manifest must be embedded during compilation")
 
     nsis_template = (ROOT / "scripts/windows-installed.nsi").read_text(encoding="utf-8")
+    helper = (ROOT / "windows-installer-helper/src/main.rs").read_text(encoding="utf-8")
+    check_installer_progress(helper, nsis_template)
     for required in (
         '!define PRODUCT_NAME "СБК Инструменты"',
         '!define PRODUCT_ID "ru.sbk.tools.fast"',
@@ -294,6 +331,8 @@ def main() -> None:
 
     installer_regressions = (ROOT / "scripts/test_windows_installer_regressions.ps1").read_text(encoding="utf-8")
     for required in (
+        "gui-subsystems-and-live-installer-progress",
+        "tests/installer_progress_probe.py",
         "plain-product-name-and-legacy-shortcut-migration",
         "Installer metadata still exposes the fast-start suffix",
         "Update left the obsolete shortcut",
@@ -308,7 +347,7 @@ def main() -> None:
         "Assert-ShortcutTarget $newDesktop $destination",
     ):
         if required not in installer_regressions:
-            raise SystemExit(f"Installed display-name regression is missing: {required}")
+            raise SystemExit(f"Installed Windows regression is missing: {required}")
 
     print("Windows packaging contract: portable preserved, installed flavor isolated, startup staged")
 

@@ -52,6 +52,13 @@ describe("shared-folder editor status", () => {
     expect(editorStatus(null).text).toBe("Проверяем, кто редактирует базу…");
   });
 
+  it("does not offer a fresh editor session while the previous release is pending", () => {
+    const status = editorStatus(workspace({ editorCleanupPending: true }));
+    expect(status.canAcquire).toBe(false);
+    expect(status.unknown).toBe(true);
+    expect(status.text).toContain("Освобождение");
+  });
+
   it.each([undefined, null, "false", 0])("fails closed for invalid or missing editorBusy: %s", (editorBusy) => {
     // Older clients and failed IPC decoding can omit the independent lock state.
     const snapshot = { ...workspace(), editorBusy } as unknown as WorkspaceInfo;

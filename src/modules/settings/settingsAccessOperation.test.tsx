@@ -80,6 +80,26 @@ function settingsAction(snapshot: WorkspaceInfo, label: string) {
 describe("settings release retry async operation", () => {
   beforeEach(() => { vi.clearAllMocks(); state.updates.length = 0; });
 
+  it("refuses a switch when the freshly read folder is different", async () => {
+    vi.mocked(getWorkspaceInfo).mockResolvedValue(workspace({ root: "/different" }));
+    const { click } = settingsAction(workspace(), "Войти в режим редактирования");
+    click();
+    await vi.waitFor(() => expect(state.updates[state.updates.length - 1]).toBe(false));
+    expect(switchWorkspaceMode).not.toHaveBeenCalled();
+    expect(state.updates.some((value) => String(value).includes("Рабочая папка изменилась"))).toBe(true);
+  });
+
+  it("does not silently hide a failed status confirmation after entering editor mode", async () => {
+    vi.mocked(getWorkspaceInfo).mockResolvedValue(workspace());
+    vi.mocked(switchWorkspaceMode).mockResolvedValue(undefined);
+    const { click, onWorkspaceChange } = settingsAction(workspace(), "Войти в режим редактирования");
+    click();
+    await vi.waitFor(() => expect(state.updates[state.updates.length - 1]).toBe(false));
+    expect(switchWorkspaceMode).toHaveBeenCalledExactlyOnceWith(true, "");
+    expect(onWorkspaceChange).toHaveBeenLastCalledWith(expect.objectContaining({ editor: false }));
+    expect(state.updates.some((value) => String(value).includes("Вход в режим редактора не подтверждён"))).toBe(true);
+  });
+
   it("accepts cleanup completed by status refresh without a second release or password check", async () => {
     const pending = workspace({ editorCleanupPending: true, accessControlled: true });
     const cleaned = workspace({ accessControlled: true, accessMessage: "Свой сеанс освобождён" });

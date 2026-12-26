@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import struct
 from pathlib import Path
 import unittest
 
@@ -13,6 +14,55 @@ spec = importlib.util.spec_from_file_location(
 assert spec and spec.loader
 contract = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(contract)
+
+
+class InstallerProgressTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.template = (ROOT / "scripts/windows-installed.nsi").read_text(encoding="utf-8")
+        cls.helper = (ROOT / "windows-installer-helper/src/main.rs").read_text(encoding="utf-8")
+        probe_spec = importlib.util.spec_from_file_location(
+            "progress_probe", ROOT / "scripts/tests/installer_progress_probe.py"
+        )
+        assert probe_spec and probe_spec.loader
+        cls.probe = importlib.util.module_from_spec(probe_spec)
+        probe_spec.loader.exec_module(cls.probe)
+
+    def test_real_template_preserves_visible_progress_and_silent_guards(self):
+        contract.check_installer_progress(self.helper, self.template)
+        probe = self.probe.instrument(self.template)
+        self.assertIn("!insertmacro MUI_PAGE_INSTFILES", probe)
+        self.assertEqual(probe.count("Call ProbeProgressStyle"), 4)
+        self.assertEqual(probe.count("ExecWait "), self.template.count("ExecWait "))
+        self.assertNotIn("ProbeProgressStyle", self.template)
+
+    def test_rejects_console_or_incomplete_animation(self):
+        with self.assertRaisesRegex(SystemExit, "GUI subsystem"):
+            contract.check_installer_progress(self.helper.replace("windows_subsystem", "old"), self.template)
+        for fragment in (
+            "IfSilent done", "${PBM_SETMARQUEE} 1", "${PBM_SETMARQUEE} 0", "${NSD_RemoveStyle}",
+            "Call StartInstallProgress", "Call StopInstallProgress", "Call ExplainInstallFailure",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, self.template)
+                with self.assertRaises(SystemExit):
+                    contract.check_installer_progress(self.helper, self.template.replace(fragment, "", 1))
+
+    def test_gui_check_catches_console_for_both_pe_formats(self):
+        image = bytearray(256)
+        image[:2] = b"MZ"
+        struct.pack_into("<I", image, 0x3C, 128)
+        image[128:132] = b"PE\x00\x00"
+        for magic in (0x10B, 0x20B):
+            with self.subTest(magic=magic):
+                struct.pack_into("<H", image, 152, magic)
+                struct.pack_into("<H", image, 220, 2)
+                self.probe.require_gui(bytes(image), "mock.exe")
+                struct.pack_into("<H", image, 220, 3)
+                with self.assertRaisesRegex(ValueError, "got 3"):
+                    self.probe.require_gui(bytes(image), "mock.exe")
+        with self.assertRaisesRegex(ValueError, "PE header"):
+            self.probe.require_gui(bytes(image[:160]), "truncated.exe")
 
 
 class InstalledStartupContractTests(unittest.TestCase):
@@ -57,22 +107,20 @@ class InstalledStartupContractTests(unittest.TestCase):
                 self.frontend.replace("if (status.ready)", "if (true)", 1)
             )
 
-    def test_accepts_additional_network_pause_cancellation_only(self) -> None:
-        original = "if (stopped || networkAccessIsPaused()) return;"
-        self.assertIn(original, self.frontend)
-        contract.check_frontend_startup_readiness(self.frontend)
-        contract.check_frontend_startup_readiness(
-            self.frontend.replace(original, "if (stopped) return;")
-        )
-        for replacement in (
-            "if (networkAccessIsPaused()) return;",
-            "if (stopped && networkAccessIsPaused()) return;",
-            "if (false) return;",
+    def test_rejects_stale_or_interrupted_startup_response(self) -> None:
+        for original, replacement in (
+            ("const request = ++accessRevision.current;", "const request = accessRevision.current;"),
+            ("!stopped && !networkAccessIsPaused()", "!networkAccessIsPaused()"),
+            ("!stopped && !networkAccessIsPaused()", "!stopped"),
+            ("request === accessRevision.current", "true"),
+            ("if (!current()) return;\n          setStartup(status);", "setStartup(status);"),
+            ("if (!current()) return;\n            setWorkspace(value);", "setWorkspace(value);"),
         ):
-            with self.subTest(replacement=replacement):
+            with self.subTest(original=original, replacement=replacement):
+                self.assertIn(original, self.frontend)
                 with self.assertRaisesRegex(SystemExit, "ready backend response"):
                     contract.check_frontend_startup_readiness(
-                        self.frontend.replace(original, replacement)
+                        self.frontend.replace(original, replacement, 1)
                     )
 
     def test_rejects_delayed_initial_readiness_request(self) -> None:

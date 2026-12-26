@@ -7,6 +7,9 @@ CRCCheck on
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "nsDialogs.nsh"
+!include "WinMessages.nsh"
+!define /ifndef PBS_MARQUEE 0x08
 
 !define PRODUCT_NAME "СБК Инструменты"
 ; Display names changed in 2.8.8; executable, installation identity and paths stay stable.
@@ -154,6 +157,26 @@ silent_operation_failure:
   Quit
 FunctionEnd
 
+; NSIS counts instructions, not files extracted by the helper. Let the native
+; control animate on the UI thread during blocking work, without a fake ETA.
+Function StartInstallProgress
+  IfSilent done
+  StrCmp $mui.InstFilesPage.ProgressBar "" done
+  StrCmp $mui.InstFilesPage.ProgressBar 0 done
+  ${NSD_AddStyle} $mui.InstFilesPage.ProgressBar ${PBS_MARQUEE}
+  SendMessage $mui.InstFilesPage.ProgressBar ${PBM_SETMARQUEE} 1 35
+done:
+FunctionEnd
+
+Function StopInstallProgress
+  IfSilent done
+  StrCmp $mui.InstFilesPage.ProgressBar "" done
+  StrCmp $mui.InstFilesPage.ProgressBar 0 done
+  SendMessage $mui.InstFilesPage.ProgressBar ${PBM_SETMARQUEE} 0 0
+  ${NSD_RemoveStyle} $mui.InstFilesPage.ProgressBar ${PBS_MARQUEE}
+done:
+FunctionEnd
+
 Section "!${PRODUCT_NAME}" MainSection
   SectionIn RO
   Call ValidateInstallDirectory
@@ -163,23 +186,37 @@ Section "!${PRODUCT_NAME}" MainSection
 
 preflight_retry:
   Delete "$TEMP\SBK-Tools-Fast-Install-Error.log.message.txt"
+  Call StartInstallProgress
+  DetailPrint "1 из 4. Проверяем папку установки и доступ к файлам"
+  ; Keep the command line in Details, not in the visible stage caption.
+  SetDetailsPrint listonly
   ClearErrors
   ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" --check "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log"' $0
   IfErrors preflight_failed
   StrCmp $0 "0" preflight_ready
 preflight_failed:
+  Call StopInstallProgress
+  SetDetailsPrint lastused
   Call ExplainInstallFailure
   Goto preflight_retry
 preflight_ready:
+  SetDetailsPrint lastused
   !ifdef BUNDLE_MESHCENTRAL_ASSISTANT
     DetailPrint "MeshCentral Assistant — разовая помощь по запросу пользователя, без автозапуска"
   !endif
   !ifdef BUNDLE_ENOTDESK
     DetailPrint "EnotDesk — отдельное окно подтверждения, ручной запуск, без автозапуска"
   !endif
+  DetailPrint "2 из 4. Подготавливаем пакет установки"
+  SetDetailsPrint listonly
   File /oname=payload.tar.zst "payload.tar.zst"
+  SetDetailsPrint lastused
+  Call StopInstallProgress
 install_retry:
   Delete "$TEMP\SBK-Tools-Fast-Install-Error.log.message.txt"
+  Call StartInstallProgress
+  DetailPrint "3 из 4. Распаковываем и устанавливаем компоненты"
+  SetDetailsPrint listonly
   ClearErrors
   !ifdef BUNDLE_ENOTDESK
     ExecWait '"$PLUGINSDIR\sbk-installed-extractor.exe" "$PLUGINSDIR\payload.tar.zst" "$INSTDIR" "$TEMP\SBK-Tools-Fast-Install-Error.log" --with-assistant --with-enotdesk' $0
@@ -194,6 +231,8 @@ install_retry:
   ${EndIf}
   Goto install_ready
 install_failed:
+  Call StopInstallProgress
+  SetDetailsPrint lastused
   IfSilent silent_install_failure
   Call ExplainInstallFailure
   Goto install_retry
@@ -201,7 +240,10 @@ silent_install_failure:
   SetErrorLevel 1
   Quit
 install_ready:
-
+  Call StopInstallProgress
+  SetDetailsPrint lastused
+  DetailPrint "4 из 4. Регистрируем программу и создаём ярлыки"
+  SetDetailsPrint listonly
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   SetOutPath "$INSTDIR\licenses"
@@ -247,6 +289,7 @@ legacy_desktop_ready:
   ; Remove only the old product's exact menu shortcut names after the new shortcut exists.
   Delete "$APPDATA\Microsoft\Windows\Start Menu\Programs\СБК Инструменты\${LEGACY_PRODUCT_NAME}.lnk"
   Delete "$APPDATA\Microsoft\Windows\Start Menu\Programs\СБК Инструменты\Удалить ${LEGACY_PRODUCT_NAME}.lnk"
+  SetDetailsPrint lastused
 SectionEnd
 
 Section /o "Ярлык на рабочем столе" DesktopShortcutSection

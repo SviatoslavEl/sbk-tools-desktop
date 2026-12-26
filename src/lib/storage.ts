@@ -116,6 +116,9 @@ export function isWorkspaceAccessError(reason: unknown): boolean {
   const message = String(reason);
   return (
     message.includes("Блокировка общей папки потеряна") ||
+    message.includes("отозвал текущий режим редактора") ||
+    message.includes("Не удалось проверить управление сессией редактора") ||
+    message.includes("Редактирование отключено, но освобождение сессии не подтверждено") ||
     message.includes("Общая база открыта только для просмотра") ||
     message.includes("нужны права записи на папку")
   );
@@ -206,7 +209,8 @@ export async function switchWorkspaceMode(editor: boolean, password: string): Pr
   const endMutation = beginUiListMutation();
   try {
     await invoke<void>("switch_workspace_mode", { editor, password });
-    window.dispatchEvent(new Event(workspaceAccessInvalidatedEvent));
+    // The full refresh already updates both the access monitor and lists.
+    // The invalidation event is for refused writes, which block editing now.
     window.dispatchEvent(new Event("sbk-workspace-refresh"));
   } finally { endMutation(); }
 }

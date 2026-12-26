@@ -1163,20 +1163,38 @@ fn switch_workspace_mode(
     editor: bool,
     password: String,
 ) -> Result<(), String> {
+    let password = Zeroizing::new(password);
     let _maintenance = state
         .maintenance
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
     let workspace = state.active_workspace()?;
-    if editor {
-        workspace.acquire_editor_with_password(&password)?;
-        // A viewer can open an older complete workspace without creating the
-        // new module. Initialize it only after the normal editor guard succeeds.
-        workspace.require_editor()?;
-        initialize_module(&workspace.root, "commercial-proposals")
-    } else {
-        workspace.release_editor_with_password(&password)
+    switch_workspace_mode_inner(&workspace, editor, &password)
+}
+
+fn switch_workspace_mode_inner(
+    workspace: &Workspace,
+    editor: bool,
+    password: &str,
+) -> Result<(), String> {
+    if !editor {
+        return workspace.release_editor_with_password(password);
     }
+    let already_editor = workspace.is_editor();
+    workspace.acquire_editor_with_password(password)?;
+    // Older shares may lack the proposals database. Prepare it only under
+    // the editor guard. If opening it fails, do not strand a new lease.
+    let result = workspace
+        .require_editor()
+        .and_then(|()| initialize_module(&workspace.root, "commercial-proposals"));
+    if let Err(error) = &result
+        && !already_editor
+        && workspace.is_editor()
+        && let Err(cleanup) = workspace.release_editor_on_exit()
+    {
+        return Err(format!("{error}. {cleanup}"));
+    }
+    result
 }
 
 #[tauri::command]

@@ -280,6 +280,38 @@ describe("App task document routing", () => {
     expect(nodes().filter((node) => node.type === Proposals)).toHaveLength(0);
   });
 
+  it.each(["focus", "sbk-workspace-refresh"])("ignores a delayed %s response after the editor has signed out", async (event) => {
+    await navigate("Настройки");
+    const settings = () => child<Parameters<typeof Settings>[0]>(Settings).props;
+    let reply!: (value: WorkspaceInfo) => void;
+    runtime.workspace.mockImplementationOnce(() => new Promise<WorkspaceInfo>((resolve) => { reply = resolve; }));
+    window.dispatchEvent(new Event(event));
+    settings().onWorkspaceChange({ ...workspace(), editor: false, editorBusy: false });
+    await flush();
+    reply(workspace());
+    await flush();
+    expect(settings().workspace.editor).toBe(false);
+    expect(() => workbench().props.onTransfer(handoff())).toThrow(/режим редактора/);
+  });
+
+  it("blocks writes immediately on a refused mutation and preserves the mounted tool on a failed status probe", async () => {
+    await navigate("Настройки");
+    const settings = () => child<Parameters<typeof Settings>[0]>(Settings).props;
+    let fail!: (cause: Error) => void;
+    runtime.workspace.mockImplementationOnce(() => new Promise<WorkspaceInfo>((_, reject) => { fail = reject; }));
+    window.dispatchEvent(new Event("test-invalidated"));
+    await flush();
+    expect(settings().workspace.editor).toBe(false);
+    fail(new Error("synthetic read failure"));
+    await flush();
+    expect(settings().workspace.editor).toBe(false);
+    expect(settings().workspace.root).toBe(workspace().root);
+    expect(settings().workspace.editorStateMessage).toContain("только просмотр");
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(settings().workspace.editor).toBe(true);
+  });
+
   it("keeps legacy calculator and origin-less proposal routes in the ordinary registry", async () => {
     const request = handoff(); delete request.taskOrigin; workbench().props.onTransfer(request); await flush();
     expect(proposal().props.presentation).toBe("registry"); expect(proposal().props.active).toBe(true);

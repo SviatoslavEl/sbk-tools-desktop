@@ -124,9 +124,16 @@ export function Settings({
   }, [workspace.root, workspaceAccess.editor]);
   const [workspacePassword, setWorkspacePassword] = useState("");
   const [newWorkspacePassword, setNewWorkspacePassword] = useState("");
+  useEffect(() => {
+    // Hidden sections stay mounted. Never carry either credential across
+    // folders, access changes or a trip to another settings section.
+    setWorkspacePassword("");
+    setNewWorkspacePassword("");
+  }, [workspace.root, workspace.editor, workspace.accessControlled, workspace.editorOwner?.startedAt, editor.canAcquire, section]);
   const currentWorkspacePasswordError = workspacePassword
     ? workspacePasswordError(workspacePassword)
     : "";
+  const validCurrentPassword = Boolean(workspacePassword) && !currentWorkspacePasswordError;
   const newWorkspacePasswordError = newWorkspacePassword
     ? workspacePasswordError(newWorkspacePassword)
     : "";
@@ -235,6 +242,7 @@ export function Settings({
   const changeWorkspaceMode = (toEditor: boolean) => runAccessOperation(async () => {
     const requestedOwnRetry = !toEditor && Boolean(workspace.editorCleanupPending);
     const current = await refreshWorkspace();
+    if (current.root !== workspace.root) throw new Error("Рабочая папка изменилась. Проверьте путь и повторите вход.");
     // The status request itself retries pending cleanup. Do not turn its
     // successful result into a spurious "editor changed" failure.
     if (requestedOwnRetry && !current.editor && !current.editorCleanupPending) {
@@ -252,10 +260,15 @@ export function Settings({
       setAccessMessage(`Недопустимый пароль: ${validationError} ${workspacePasswordHint}`);
       return;
     }
-    setAccessMessage(toEditor ? "Проверяем пароль и получаем режим редактирования…" : "Освобождаем режим редактирования…");
-    await switchWorkspaceMode(toEditor, workspacePassword);
-    const next = await refreshWorkspace();
+    setAccessMessage(toEditor ? "Входим в режим редактора…" : "Завершаем сеанс редактора…");
     setWorkspacePassword("");
+    setNewWorkspacePassword("");
+    await switchWorkspaceMode(toEditor, current.accessControlled ? workspacePassword : "");
+    const next = await refreshWorkspace();
+    if (toEditor && (!next.editor || editorStatus(next).unknown)) {
+      setAccessMessage("Вход в режим редактора не подтверждён. Проверьте доступ к рабочей папке.");
+      return;
+    }
     // The live status above already reflects the current editor. A separate
     // copy of it would go stale as soon as another user switches modes.
     const released = requestedOwnRetry && !next.editor && !next.editorCleanupPending && !editorStatus(next).unknown;
@@ -263,6 +276,7 @@ export function Settings({
   });
   const saveWorkspacePassword = () => runAccessOperation(async () => {
     const current = await refreshWorkspace();
+    if (current.root !== workspace.root) throw new Error("Рабочая папка изменилась. Проверьте путь перед сменой пароля.");
     if (!current.editor || editorStatus(current).unknown) throw new Error("Для смены пароля требуется подтверждённый режим редактора.");
     const validationError = workspacePasswordError(newWorkspacePassword);
     if (validationError) {
@@ -459,12 +473,18 @@ export function Settings({
           {!workspace.writable && <p className="help-text">Вход в режим редактирования недоступен: нет прав записи в рабочую папку. Проверьте доступ к ней.</p>}
           <fieldset className="settings-form workspace-password-controls" aria-busy={accessBusy} aria-describedby={!workspace.editor && !workspace.editorCleanupPending && (editor.occupied || editor.unknown) ? "workspace-editor-access-help" : undefined} disabled={accessBusy || !workspace.writable || (!workspace.editorCleanupPending && (editor.unknown || (!workspace.editor && !editor.canAcquire)))}>
             {workspace?.accessControlled ? <>
-              <label>Пароль рабочей папки<input type="password" autoComplete="current-password" aria-invalid={Boolean(currentWorkspacePasswordError)} aria-describedby="workspace-password-hint" value={workspacePassword} onChange={(event) => setWorkspacePassword(event.target.value)} />{currentWorkspacePasswordError && <small className="field-error">{currentWorkspacePasswordError}</small>}</label>
+              <label>Пароль рабочей папки<input type="password" autoComplete="current-password" aria-invalid={Boolean(currentWorkspacePasswordError)} aria-describedby="workspace-password-hint" value={workspacePassword}
+                onChange={(event) => setWorkspacePassword(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" || event.repeat || event.nativeEvent.isComposing || !validCurrentPassword || !editor.canAcquire || accessBusy) return;
+                  event.preventDefault();
+                  void changeWorkspaceMode(true);
+                }} />{currentWorkspacePasswordError && <small className="field-error">{currentWorkspacePasswordError}</small>}</label>
               <p className="help-text" id="workspace-password-hint">{workspacePasswordHint}</p>
               <div className="button-row">
-                <button className="primary" type="button" disabled={!workspacePassword || (!workspace.editorCleanupPending && !workspace.editor && Boolean(workspace.editorOwner))} onClick={() => void changeWorkspaceMode(!workspace.editor && !workspace.editorCleanupPending)}>{workspace.editorCleanupPending ? "Повторить освобождение своего сеанса" : workspace.editor ? "Перейти в режим просмотра" : "Войти в режим редактирования"}</button>
+                <button className="primary" type="button" disabled={!validCurrentPassword || (!workspace.editorCleanupPending && !workspace.editor && !editor.canAcquire)} onClick={() => void changeWorkspaceMode(!workspace.editor && !workspace.editorCleanupPending)}>{workspace.editorCleanupPending ? "Повторить освобождение своего сеанса" : workspace.editor ? "Перейти в режим просмотра" : "Войти в режим редактирования"}</button>
               </div>
-              {workspace?.editor && <><label>Новый пароль<input type="password" autoComplete="new-password" aria-invalid={Boolean(newWorkspacePasswordError)} value={newWorkspacePassword} onChange={(event) => setNewWorkspacePassword(event.target.value)} />{newWorkspacePasswordError && <small className="field-error">{newWorkspacePasswordError}</small>}</label><button className="secondary" type="button" disabled={!workspacePassword || !newWorkspacePassword || Boolean(newWorkspacePasswordError)} onClick={() => void saveWorkspacePassword()}>Сменить пароль</button></>}
+              {workspace?.editor && <><label>Новый пароль<input type="password" autoComplete="new-password" aria-invalid={Boolean(newWorkspacePasswordError)} value={newWorkspacePassword} onChange={(event) => setNewWorkspacePassword(event.target.value)} />{newWorkspacePasswordError && <small className="field-error">{newWorkspacePasswordError}</small>}</label><button className="secondary" type="button" disabled={!validCurrentPassword || !newWorkspacePassword || Boolean(newWorkspacePasswordError)} onClick={() => void saveWorkspacePassword()}>Сменить пароль</button></>}
             </> : workspace.editorCleanupPending ? <><p className="help-text">Повторная попытка касается только сеанса этого экземпляра. Чужие права и пароли не меняются.</p><button className="secondary" type="button" onClick={() => void changeWorkspaceMode(false)}>Повторить освобождение своего сеанса</button></> : workspace?.editor ? <>
               <label>Новый пароль рабочей папки<input type="password" autoComplete="new-password" aria-invalid={Boolean(newWorkspacePasswordError)} aria-describedby="new-workspace-password-hint" value={newWorkspacePassword} onChange={(event) => setNewWorkspacePassword(event.target.value)} placeholder="От 6 до 128 символов" />{newWorkspacePasswordError && <small className="field-error">{newWorkspacePasswordError}</small>}</label>
               <p className="help-text" id="new-workspace-password-hint">{workspacePasswordHint}</p>

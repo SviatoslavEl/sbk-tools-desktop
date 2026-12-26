@@ -65,6 +65,7 @@ function Invoke-FixtureInstaller(
     [bool]$ExpectSuccess = $true,
     [string]$WorkingDirectory = $Stage,
     [switch]$Uninstall,
+    [switch]$ShowProgress,
     [Microsoft.Win32.SafeHandles.SafeFileHandle]$TransientLock
 ) {
     Assert-SandboxPath $Executable
@@ -77,17 +78,32 @@ function Invoke-FixtureInstaller(
     # OUTSIDE the destination before _?= disables its normal detached relaunch.
     # Waiting the original /S-only uninstaller could otherwise report an early
     # success while its temporary child is still deleting the installation.
-    $arguments = if ($Uninstall) { '/S _?=' + $Destination } else { '/S /D=' + $Destination }
+    $arguments = if ($Uninstall) { '/S _?=' + $Destination }
+                 elseif ($ShowProgress) { '/D=' + $Destination }
+                 else { '/S /D=' + $Destination }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath $Executable -ArgumentList $arguments -WorkingDirectory $WorkingDirectory -PassThru
     if ($null -ne $TransientLock) {
-        # A timer started before NSIS could release the handle before the
-        # extractor even starts, especially on a cold CI runner. Its first
-        # diagnostic is emitted by --check, immediately before preflight.
-        while (-not [IO.File]::Exists($Diagnostic) -and $watch.ElapsedMilliseconds -lt 20000) {
+        # Keep the handle until --check actually runs, even on a cold runner.
+        $preflightStarted = $false
+        while ($watch.ElapsedMilliseconds -lt 20000) {
+            # NSIS itself creates the log before the helper starts. Its mere
+            # existence is not evidence that the file lock was exercised.
+            if ([IO.File]::Exists($Diagnostic)) {
+                try {
+                    # The probe must not block the extractor's append-only log.
+                    $stream = [IO.File]::Open($Diagnostic, 'Open', 'Read', 'ReadWrite')
+                    try {
+                        $reader = [IO.StreamReader]::new($stream)
+                        try { $preflightStarted = $reader.ReadToEnd().Contains('Preflight (stable directory):') }
+                        finally { $reader.Dispose() }
+                    } finally { $stream.Dispose() }
+                } catch [IO.IOException] { $preflightStarted = $false }
+                if ($preflightStarted) { break }
+            }
             if ($process.WaitForExit(20)) { break }
         }
-        $heldDuringCheck = [IO.File]::Exists($Diagnostic) -and -not $process.WaitForExit(400)
+        $heldDuringCheck = $preflightStarted -and -not $process.WaitForExit(400)
         $TransientLock.Dispose()
     }
     if (-not $process.WaitForExit(60000)) {
@@ -110,7 +126,7 @@ function Invoke-FixtureInstaller(
     if ($ExpectSuccess) {
         Assert-True ($process.ExitCode -eq 0) "$Name failed with exit $($process.ExitCode): $message"
     } else {
-        Assert-True ($process.ExitCode -ne 0) "$Name unexpectedly succeeded while an owned program file was locked"
+        Assert-True ($process.ExitCode -ne 0) "$Name unexpectedly succeeded despite the fixture conflict"
         Assert-True (-not [string]::IsNullOrWhiteSpace($message)) "$Name failed without an installer diagnostic"
     }
 }
@@ -333,6 +349,25 @@ public static class InstallerRegressionShortcuts {
 }
 '@
 
+    Test-Case 'gui-subsystems-and-live-installer-progress' {
+        # The disposable probe skips wizard prompts, never the InstFiles page.
+        # All other cases continue to use the unchanged production template.
+        python (Join-Path $PSScriptRoot 'tests/installer_progress_probe.py') $Stage
+        Assert-True ($LASTEXITCODE -eq 0) 'Installer or bundled helper is not a GUI executable, or probe generation failed'
+        Push-Location $Stage
+        try {
+            & (Join-Path $nsisRoot 'makensis.exe') /INPUTCHARSET UTF8 "/DPRODUCT_VERSION=$version" "/DVERSION_QUAD=$version.0" 'progress-probe.nsi'
+            Assert-True ($LASTEXITCODE -eq 0) 'MUI progress fixture compilation failed'
+        } finally { Pop-Location }
+        $destination = Join-Path $Sandbox 'gui-progress'
+        Invoke-FixtureInstaller 'gui-progress' (Join-Path $Stage 'progress-probe.exe') $destination -ShowProgress
+        $samples = (Get-Content -LiteralPath (Join-Path $InstallerTemp 'progress-styles.txt')) -join ','
+        Write-Host "PBS_MARQUEE at the four visible stages: $samples"
+        Assert-True ($samples -eq '8,8,8,0') 'MUI must animate during preflight, archive preparation and extraction, then return to normal'
+        Assert-True (Test-Path -LiteralPath (Join-Path $destination '.sbk-tools-fast-installation')) 'GUI progress fixture did not install'
+        Assert-NoTransactionDebris $destination
+    }
+
     Test-Case 'plain-product-name-and-legacy-shortcut-migration' {
         $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($Installer)
         Assert-True ($versionInfo.ProductName -eq 'СБК Инструменты') 'Installer metadata still exposes the fast-start suffix'
@@ -504,6 +539,7 @@ public static class InstallerRegressionShortcuts {
 
     Test-Case 'uninstall-and-reinstall-preserve-product-data' {
         $destination = New-InstalledFixture 'uninstall'
+        $preserved = Get-UserDataSnapshot $destination
         $before = Get-TreeSnapshot (Join-Path $destination 'ProductData')
         $externalUninstaller = Join-Path (Split-Path -Parent $destination) 'external-uninstall.exe'
         Copy-Item -LiteralPath (Join-Path $destination 'uninstall.exe') -Destination $externalUninstaller
@@ -511,6 +547,15 @@ public static class InstallerRegressionShortcuts {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $destination 'SBK-Tools-Fast.exe'))) 'Uninstaller did not remove the synthetic application'
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $destination '.sbk-tools-fast-installation'))) 'Uninstaller did not remove the installation marker'
         Assert-True ((Get-TreeSnapshot (Join-Path $destination 'ProductData')) -eq $before) 'Uninstall changed ProductData'
+        Assert-True ((Get-UserDataSnapshot $destination) -eq $preserved) 'Uninstall changed unknown user files'
+        # An unmarked directory containing unrelated files must remain off limits.
+        # Only a ProductData-only directory qualifies for unattended reinstall.
+        $afterUninstall = Get-TreeSnapshot $destination
+        Invoke-FixtureInstaller 'refuse-unowned-reinstall' $Installer $destination $false
+        Assert-True ((Get-TreeSnapshot $destination) -eq $afterUninstall) 'Rejected reinstall modified the unowned folder'
+        foreach ($name in @('user-owned.txt', 'user-documents')) {
+            Move-Item -LiteralPath (Join-Path $destination $name) -Destination (Split-Path -Parent $destination)
+        }
         Invoke-FixtureInstaller 'reinstall-after-uninstall' $Installer $destination
         Assert-True ((Get-TreeSnapshot (Join-Path $destination 'ProductData')) -eq $before) 'Reinstall changed ProductData'
         Assert-NoTransactionDebris $destination

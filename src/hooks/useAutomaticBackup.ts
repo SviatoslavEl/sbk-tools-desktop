@@ -19,8 +19,9 @@ export function useAutomaticBackup(workspace: WorkspaceInfo | null, onWorkspace:
       try {
         const current = await getWorkspaceInfo();
         if (stopped || networkAccessIsPaused() || current.root !== root) return;
-        onWorkspace(current);
-        if (!current.editor) return;
+        // A backup may revoke stale UI rights but its background read must
+        // never grant them again after the user released the editor.
+        if (!current.editor) { onWorkspace(current); return; }
         snapshot = await readSharedBackupPolicy(root);
         if (stopped || networkAccessIsPaused()) return;
         const { policy } = snapshot;

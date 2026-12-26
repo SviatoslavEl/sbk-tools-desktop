@@ -1,3 +1,7 @@
+// NSIS waits for this process and reads the exit code and diagnostic files.
+// The GUI subsystem avoids allocating a console for every check and unpack.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};

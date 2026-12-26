@@ -46,7 +46,7 @@ impl EditorState {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct WorkspaceAccessControl {
     version: u8,
@@ -928,7 +928,30 @@ fn verify_presence_token(root: &Path, token: &str) -> Result<(), String> {
 }
 
 fn acquire_editor_lease(root: &Path, writable: bool) -> EditorLease {
-    acquire_editor_lease_with(root, writable, publish_editor_presence)
+    acquire_editor_lease_for_access(root, writable, None)
+}
+
+fn acquire_editor_lease_for_access(
+    root: &Path,
+    writable: bool,
+    verified: Option<&WorkspaceAccessControl>,
+) -> EditorLease {
+    let mut lease = acquire_editor_lease_with(root, writable, publish_editor_presence);
+    if lease.active {
+        // A previous editor may enable or change the password while this
+        // client is waiting. Compare the verified policy under both locks
+        // and our presence claim before allowing any database writes.
+        let error = match read_access_control(root) {
+            Ok(current) if current.as_ref() == verified => None,
+            Ok(_) => Some("Настройки доступа изменились. Повторите вход в режим редактора.".into()),
+            Err(error) => Some(error),
+        };
+        if error.is_some() {
+            lease.acquisition_error = error;
+            let _ = lease.release_checked();
+        }
+    }
+    lease
 }
 
 fn acquire_editor_lease_with(
@@ -994,11 +1017,19 @@ fn acquire_editor_lease_with_io(
 
 fn read_access_control(root: &Path) -> Result<Option<WorkspaceAccessControl>, String> {
     let path = root.join(ACCESS_CONTROL_FILE);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = fs::read(&path)
-        .map_err(|error| format!("Не удалось прочитать настройки доступа: {error}"))?;
+    let bytes = match read_regular_claim(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // SMB errors can look like NotFound. Confirm absence only when
+            // opening/acquiring access, never by scanning on status polls.
+            confirm_claim_absent_after_error(&path, &error).map_err(|_| {
+                "Не удалось проверить настройки доступа. Проверьте подключение к общей папке."
+                    .to_string()
+            })?;
+            return Ok(None);
+        }
+        Err(error) => return Err(format!("Не удалось прочитать настройки доступа: {error}")),
+    };
     let control: WorkspaceAccessControl = serde_json::from_slice(&bytes).map_err(|_| {
         "Файл управления доступом повреждён. Восстановите его из резервной копии.".to_string()
     })?;
@@ -1008,14 +1039,14 @@ fn read_access_control(root: &Path) -> Result<Option<WorkspaceAccessControl>, St
     Ok(Some(control))
 }
 
-fn verify_access_password(root: &Path, password: &str) -> Result<(), String> {
+fn verify_access_password(root: &Path, password: &str) -> Result<WorkspaceAccessControl, String> {
     let control = read_access_control(root)?
         .ok_or_else(|| "Пароль рабочей папки ещё не установлен".to_string())?;
     let salt = STANDARD_NO_PAD
-        .decode(control.salt)
+        .decode(&control.salt)
         .map_err(|_| "Файл управления доступом повреждён".to_string())?;
     let expected = STANDARD_NO_PAD
-        .decode(control.password_hash)
+        .decode(&control.password_hash)
         .map_err(|_| "Файл управления доступом повреждён".to_string())?;
     let mut actual = vec![0u8; expected.len()];
     Argon2::default()
@@ -1030,7 +1061,7 @@ fn verify_access_password(root: &Path, password: &str) -> Result<(), String> {
     {
         return Err("Неверный пароль рабочей папки".to_string());
     }
-    Ok(())
+    Ok(control)
 }
 
 fn write_access_control(root: &Path, password: &str) -> Result<(), String> {
@@ -1208,8 +1239,16 @@ impl Workspace {
 
     pub(crate) fn access_controlled(&self) -> bool {
         // A different instance can enable protection after this viewer starts.
-        self.access_controlled.load(Ordering::SeqCst)
-            || self.root.join(ACCESS_CONTROL_FILE).exists()
+        if self.access_controlled.load(Ordering::SeqCst) {
+            return true;
+        }
+        match fs::symlink_metadata(self.root.join(ACCESS_CONTROL_FILE)) {
+            Ok(_) => {
+                self.access_controlled.store(true, Ordering::SeqCst);
+                true
+            }
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        }
     }
 
     #[cfg(test)]
@@ -1256,9 +1295,10 @@ impl Workspace {
         if !self.writable {
             return Err("Файловая система не разрешает запись".to_string());
         }
-        if self.access_controlled() {
-            verify_access_password(&self.root, password)?;
-        }
+        let verified = self
+            .access_controlled()
+            .then(|| verify_access_password(&self.root, password))
+            .transpose()?;
         let mut lease = self
             .editor_lease
             .lock()
@@ -1270,7 +1310,7 @@ impl Workspace {
         if lease.cleanup_pending() {
             self.release_lease(&mut lease, "Повторное освобождение перед входом")?;
         }
-        let next = acquire_editor_lease(&self.root, true);
+        let next = acquire_editor_lease_for_access(&self.root, true, verified.as_ref());
         if !next.active {
             let message = next.acquisition_message(&self.root);
             // Keep the latest diagnostic, even if rollback succeeded.
@@ -2664,6 +2704,48 @@ mod tests {
         assert!(status.success());
         assert!(read_editor_state(&root).busy);
         assert!(!acquire_editor_lease(&root, true).active);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn editor_acquisition_rechecks_protection_under_the_lock() {
+        let root = std::env::temp_dir().join(format!("sbk-lease-policy-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        write_access_control(&root, "first-fixture").unwrap();
+        let old_policy = verify_access_password(&root, "first-fixture").unwrap();
+        write_access_control(&root, "second-fixture").unwrap();
+        for stale in [None, Some(&old_policy)] {
+            let lease = acquire_editor_lease_for_access(&root, true, stale);
+            assert!(!lease.active);
+            assert!(!lease.cleanup_pending());
+            assert!(!root.join(EDITOR_PRESENCE_FILE).exists());
+        }
+        let current = verify_access_password(&root, "second-fixture").unwrap();
+        let lease = acquire_editor_lease_for_access(&root, true, Some(&current));
+        assert!(lease.active);
+        drop(lease);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unavailable_or_invalid_access_file_never_confirms_an_unprotected_share() {
+        let root = std::env::temp_dir().join(format!("sbk-access-unreadable-{}", Uuid::new_v4()));
+        assert!(read_access_control(&root).is_err());
+        fs::create_dir_all(&root).unwrap();
+        assert!(read_access_control(&root).unwrap().is_none());
+        let path = root.join(ACCESS_CONTROL_FILE);
+        fs::create_dir(&path).unwrap();
+        assert!(read_access_control(&root).is_err());
+        assert!(!acquire_editor_lease(&root, true).active);
+        assert!(path.is_dir());
+        #[cfg(unix)]
+        {
+            fs::remove_dir(&path).unwrap();
+            std::os::unix::fs::symlink(root.join("missing"), &path).unwrap();
+            assert!(read_access_control(&root).is_err());
+            assert!(!acquire_editor_lease(&root, true).active);
+        }
+        assert!(!root.join(EDITOR_PRESENCE_FILE).exists());
         fs::remove_dir_all(root).unwrap();
     }
 

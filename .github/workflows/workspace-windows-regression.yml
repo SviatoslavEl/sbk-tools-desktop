@@ -3,10 +3,11 @@ name: Windows workspace locking regression
 on:
   workflow_dispatch:
   push:
-    branches: ["codex/v2.8.7-workspace-ui"]
+    branches: ["codex/v2.8.7-workspace-ui", "codex/installer-and-workspace-qa"]
     paths:
       - ".github/workflows/workspace-windows-regression.yml"
       - "src-tauri/src/workspace.rs"
+      - "src-tauri/src/workspace_read_regression_tests.rs"
       - "src-tauri/src/administration.rs"
       - "src-tauri/src/lib.rs"
       - "src-tauri/Cargo.toml"
@@ -64,7 +65,7 @@ jobs:
       - name: Test real Windows sharing denial, retry, exclusivity and explicit recovery
         run: |
           $log = Join-Path $env:GITHUB_WORKSPACE 'test-results/workspace-windows.log'
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --all-features workspace::tests:: -- --test-threads=1 2>&1 | Tee-Object -FilePath $log
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --all-features workspace -- --test-threads=1 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { throw 'Windows workspace regression suite failed' }
           $expected = 'test workspace::tests::windows_open_claim_without_delete_sharing_keeps_lease_for_successful_retry ... ok'
           if (-not (Select-String -LiteralPath $log -SimpleMatch $expected -Quiet)) {

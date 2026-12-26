@@ -129,6 +129,14 @@ const helpText: Record<ToolId | "devices", string> = {
 
 function App() {
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  // A slow reply from the share must not re-enable editing after a newer
+  // access check, a failed write or a confirmed mode change.
+  const accessRevision = useRef(0);
+  const acceptSettingsAccess = (next: WorkspaceInfo) => {
+    if (networkAccessIsPaused()) return;
+    accessRevision.current++;
+    setWorkspace(next);
+  };
   const network = useNetworkAccess();
   const networkPaused = network.phase !== "connected";
   const [showNetworkDiagnostics, setShowNetworkDiagnostics] = useState(false);
@@ -140,7 +148,9 @@ function App() {
     return () => { window.removeEventListener(openNetworkDiagnosticsEvent, open); removeShortcut(); };
   }, []);
   useEffect(() => {
-    if (networkPaused) setWorkspace((value) => value ? { ...value, editor: false, writable: false, accessMessage: networkPausedMessage } : value);
+    if (!networkPaused) return;
+    accessRevision.current++;
+    setWorkspace((value) => value ? { ...value, editor: false, writable: false, accessMessage: networkPausedMessage } : value);
   }, [networkPaused]);
   const [startup, setStartup] = useState<StartupStatus>({
     stage: "Запускаем СБК Инструменты",
@@ -166,23 +176,33 @@ function App() {
       if (accessMonitorActive.current && isScheduledWorkspaceRefresh(event)) return;
       window.clearTimeout(timer);
       if (networkAccessIsPaused()) return;
+      const request = ++accessRevision.current;
+      const current = () => !stopped && !networkAccessIsPaused() && request === accessRevision.current;
+      if (event?.type === workspaceAccessInvalidatedEvent) {
+        setWorkspace((value) => value ? unavailableWorkspaceInfo(value) : value);
+      }
+      const failed = (reason: unknown) => {
+        if (!current()) return;
+        setWorkspace((value) => value ? unavailableWorkspaceInfo(value) : value);
+        setWorkspaceError(String(reason));
+        if (installedFastStart && !accessMonitorActive.current)
+          timer = window.setTimeout(refreshWorkspace, 500);
+      };
       if (!installedFastStart) {
         void getWorkspaceInfo()
           .then((value) => {
-            if (!stopped && !networkAccessIsPaused()) { setWorkspace(value); setWorkspaceError(""); }
+            if (current()) { setWorkspace(value); setWorkspaceError(""); }
           })
-          .catch((reason) => {
-            if (!stopped) setWorkspaceError(String(reason));
-          });
+          .catch(failed);
         return;
       }
       void getStartupStatus()
         .then(async (status) => {
-          if (stopped || networkAccessIsPaused()) return;
+          if (!current()) return;
           setStartup(status);
           if (status.ready) {
             const value = await getWorkspaceInfo();
-            if (stopped || networkAccessIsPaused()) return;
+            if (!current()) return;
             setWorkspace(value);
             setWorkspaceError("");
             return;
@@ -191,11 +211,7 @@ function App() {
           if (!status.failed)
             timer = window.setTimeout(refreshWorkspace, 140);
         })
-        .catch((reason) => {
-          if (stopped) return;
-          setWorkspaceError(String(reason));
-          timer = window.setTimeout(refreshWorkspace, 500);
-        });
+        .catch(failed);
     };
     refreshWorkspace();
     window.addEventListener("sbk-workspace-refresh", refreshWorkspace);
@@ -220,14 +236,16 @@ function App() {
     const refreshAccess = async () => {
       if (running || networkAccessIsPaused()) return;
       running = true;
+      const request = ++accessRevision.current;
+      const current = () => !stopped && !networkAccessIsPaused() && request === accessRevision.current;
       try {
         const next = await getWorkspaceInfo();
-        if (!stopped && !networkAccessIsPaused()) {
+        if (current()) {
           setWorkspace(next);
           setWorkspaceError("");
         }
       } catch {
-        if (!stopped) setWorkspace((current) => current ? unavailableWorkspaceInfo(current) : current);
+        if (current()) setWorkspace((value) => value ? unavailableWorkspaceInfo(value) : value);
       } finally {
         running = false;
       }
@@ -829,7 +847,7 @@ function App() {
               {activeTool === "status" && <StatusCenter onOpen={selectTool} key={`status-${workspace.root}`} workspace={workspace} onSettings={() => selectTool("settings")} />}
               {activeTool === "settings" && (
                 <Settings section={section ?? "workspace"} onSectionChange={selectSettingsSection}
-                  collapsed={collapsed} onCollapsed={updateCollapsed} workspace={workspace} onWorkspaceChange={setWorkspace} onOpenIntelligence={() => selectTool("intelligence")} />
+                  collapsed={collapsed} onCollapsed={updateCollapsed} workspace={workspace} onWorkspaceChange={acceptSettingsAccess} onOpenIntelligence={() => selectTool("intelligence")} />
               )}
               {activeTool === "about" && <About />}
             </ReadOnlyWorkspaceBoundary>

@@ -200,6 +200,44 @@ fn cached_observations_never_cache_editor_ownership() {
 }
 
 #[test]
+fn failed_editor_login_releases_only_the_new_claim_and_allows_retry() {
+    let root = root("failed-login");
+    // A file in place of the old share's optional directory forces a real
+    // preparation error without writing to an existing database.
+    let blocked = root.join("commercial-proposals");
+    fs::write(&blocked, b"preserve").unwrap();
+    let first = Workspace::for_test(root.clone(), true);
+    let second = Workspace::for_test(root.clone(), true);
+    assert!(first.is_editor());
+    assert!(!second.is_editor());
+    let claim = root.join(".workspace-editor.json");
+    let original = fs::read(&claim).unwrap();
+    assert!(switch_workspace_mode_inner(&second, true, "").is_err());
+    assert!(switch_workspace_mode_inner(&first, true, "").is_err());
+    assert_eq!(fs::read(&claim).unwrap(), original);
+    assert!(first.is_editor());
+    switch_workspace_mode_inner(&first, false, "").unwrap();
+
+    let failure = switch_workspace_mode_inner(&second, true, "").unwrap_err();
+    assert!(failure.contains("раздел КП"));
+    assert_eq!(fs::read(&blocked).unwrap(), b"preserve");
+    assert!(!second.is_editor());
+    assert!(!second.editor_cleanup_pending());
+    assert!(!claim.exists());
+
+    fs::remove_file(blocked).unwrap();
+    switch_workspace_mode_inner(&first, true, "").unwrap();
+    assert!(first.is_editor());
+    assert!(root.join("commercial-proposals/data.sqlite3").is_file());
+    switch_workspace_mode_inner(&first, false, "").unwrap();
+    switch_workspace_mode_inner(&second, true, "").unwrap();
+    assert!(second.is_editor());
+    drop(second);
+    drop(first);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn paused_snapshot_command_is_not_local_and_never_opens_a_connection() {
     assert!(!network_diagnostics::local_command(
         "read_contract_workspace"

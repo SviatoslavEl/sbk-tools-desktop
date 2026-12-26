@@ -5,7 +5,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
-import { networkPausedMessage, useNetworkAccess } from "./networkDiagnostics";
+import { useNetworkAccess } from "./networkDiagnostics";
 
 interface WorkspaceAccessValue {
   editor: boolean;
@@ -65,6 +65,19 @@ type WorkspaceControl = Pick<
   HTMLInputElement,
   "disabled" | "dataset" | "getAttribute" | "setAttribute" | "removeAttribute"
 >;
+
+// Overlay the network pause without taking ownership of React's disabled
+// prop. That prop can change during the pause, or stay false on both sides
+// of it, in which case React will not write it again on reconnect.
+export function applyNetworkPause(control: WorkspaceControl, paused: boolean): void {
+  if (paused && control.getAttribute("inert") === null) {
+    control.dataset.networkInert = "true";
+    control.setAttribute("inert", "");
+  } else if (!paused && control.dataset.networkInert === "true") {
+    control.removeAttribute("inert");
+    delete control.dataset.networkInert;
+  }
+}
 
 export function applyWorkspaceControlAccess(
   control: WorkspaceControl,
@@ -146,17 +159,18 @@ export function ReadOnlyWorkspaceBoundary({
             /^Закрыть(?:\s|$)/.test(control.getAttribute("aria-label") || "")
           );
           const localControl = Boolean(control.closest("[data-network-offline-allowed]")) || closeControl;
-          const blocked = paused ? !localControl : workspaceControlIsBlocked(
+          applyNetworkPause(control, paused && !localControl);
+          const blocked = workspaceControlIsBlocked(
             access.editor,
             allowMutations,
             explicitMutation,
             disableFormControls && formControl,
             viewerAllowed,
           );
-          const disabledOwner = !paused && control.closest('[data-workspace-managed-disabled="true"]')
+          const disabledOwner = control.closest('[data-workspace-managed-disabled="true"]')
             ? "component"
             : "boundary";
-          applyWorkspaceControlAccess(control, blocked, paused ? networkPausedMessage : access.message, disabledOwner);
+          applyWorkspaceControlAccess(control, blocked, access.message, disabledOwner);
         });
     update();
     const observer = new MutationObserver(update);

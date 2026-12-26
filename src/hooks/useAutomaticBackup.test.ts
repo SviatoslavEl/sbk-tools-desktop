@@ -31,6 +31,18 @@ beforeEach(() => {
 afterEach(() => { mocks.cleanup?.(); vi.unstubAllGlobals(); });
 
 describe("automatic backup effect", () => {
+  it("reports lost access but never promotes the UI from a background backup check", async () => {
+    const update = vi.fn();
+    stored.policy.backupHours = 0;
+    useAutomaticBackup(workspace, update);
+    await flush();
+    expect(update).not.toHaveBeenCalled();
+    const revoked = { ...workspace, editor: false };
+    mocks.current.mockResolvedValue(revoked);
+    mocks.tick?.(); await flush();
+    expect(update).toHaveBeenCalledExactlyOnceWith(revoked);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
   it("performs no checks or writes for a viewer", async () => {
     useAutomaticBackup({ ...workspace, editor: false }, vi.fn()); await flush();
     expect(mocks.current).not.toHaveBeenCalled(); expect(mocks.create).not.toHaveBeenCalled(); expect(mocks.save).not.toHaveBeenCalled();

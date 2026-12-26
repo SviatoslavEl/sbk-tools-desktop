@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { WorkspaceAccessProvider, ReadOnlyWorkspaceBoundary, workspaceControlIsBlocked, applyWorkspaceControlAccess } from "./workspaceAccess";
+import { WorkspaceAccessProvider, ReadOnlyWorkspaceBoundary, workspaceControlIsBlocked, applyWorkspaceControlAccess, applyNetworkPause } from "./workspaceAccess";
 import { Calculator } from "../modules/calculator/Calculator";
 
 function controlStub({ title, disabled = false }: { title?: string; disabled?: boolean } = {}) {
@@ -27,6 +27,31 @@ describe("workspace access UI", () => {
     expect(workspaceControlIsBlocked(false, false, false, false, false)).toBe(false);
     expect(workspaceControlIsBlocked(false, false, true, false, true)).toBe(false);
     expect(workspaceControlIsBlocked(true, false, true, true, false)).toBe(false);
+  });
+});
+
+describe("network pause over workspace controls", () => {
+  it.each([[false, false], [false, true], [true, false], [true, true]])("preserves live disabled state %s → %s after reconnect", (before, after) => {
+    const control = controlStub({ disabled: before });
+    applyNetworkPause(control, true);
+    expect(control.getAttribute("inert")).toBe("");
+    control.disabled = after;
+    applyNetworkPause(control, true);
+    applyNetworkPause(control, false);
+    expect(control.getAttribute("inert")).toBeNull();
+    expect(control.disabled).toBe(after);
+    expect(control.dataset).toEqual({});
+  });
+
+  it("does not undo a pre-existing inert state or the viewer restriction", () => {
+    const control = controlStub();
+    control.setAttribute("inert", "");
+    applyNetworkPause(control, true);
+    applyWorkspaceControlAccess(control, true, "Просмотр");
+    applyNetworkPause(control, false);
+    expect(control.getAttribute("inert")).toBe("");
+    expect(control.disabled).toBe(true);
+    expect(control.getAttribute("title")).toBe("Просмотр");
   });
 });
 
