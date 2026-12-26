@@ -379,6 +379,9 @@ function Test-LayoutRoute([string]$Label, $Expected) {
         Start-Sleep -Milliseconds 120
         $record.box = Wait-LayoutContent $screens[$Label] $frame
         Test-LayoutAccess $Label $record
+        if ($Phase -eq 'update' -and $Label -eq 'Главная') {
+            & (Join-Path $PSScriptRoot 'upgrade_dashboard_layout.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode $accessMode -ProfileName $layoutProfile
+        }
         if ($Label -eq 'Калькулятор') { Test-CalculatorSwitch $frame }
         $after = [SbkUpgradeWindow]::Read($hwnd,$Child)
         if ($after.Minimized -or $after.Maximized -ne $Expected.Maximized -or
