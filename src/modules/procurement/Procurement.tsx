@@ -1,3 +1,4 @@
+import { activateCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import { BidFold, RequirementFold } from "./BidFold";
 import { procurementCurrency, rubleNmc } from "./invitationPrice";
@@ -259,7 +260,7 @@ export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, o
                         <button
                           className="link-button"
                           type="button"
-                          onClick={() => setEditing(record)}
+                          onClick={activateCell(() => setEditing(record))}
                         >
                           <strong className="registry-identifier-text" title={item.name}>{item.name}</strong>
                           <small>{record.updatedAt.slice(0, 10)}</small>
