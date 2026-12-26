@@ -51,7 +51,7 @@ import { ScannerEditHistory, scannerSettingsKey, SCANNER_DRAFT_KEY, encodeScanne
 import { annotationColor, DEFAULT_ANNOTATION_COLORS, isColoredAnnotationKind, updateAnnotationColor } from "./annotationColors";
 import { ScannerSizeSummary, positiveFileBytes, totalScannerOutputBytes, type ScannerResultSize } from "./ScannerSizeSummary";
 import { FacsimileFitSummary } from "./FacsimileFitSummary";
-import { belongsToScannerResult, useScannerOperationUi, type ScannerProgress, type ScannerWorkspaceMode } from "./scannerOperationState";
+import { belongsToScannerResult, useScannerOperationUi, type ScannerPicker, type ScannerProgress, type ScannerWorkspaceMode } from "./scannerOperationState";
 import { IntelligenceOcrBridge, isIntelligenceOcrSha256, type IntelligenceOcrRequest, type IntelligenceOcrReturn } from "./intelligenceOcrBridge";
 import {
   facsimileHeight,
@@ -281,7 +281,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   const [templateNotice, setTemplateNotice] = useState("");
   const [savedFacsimiles, setSavedFacsimiles] = useState<FacsimileState[]>([]);
   const [editingFacsimileId, setEditingFacsimileId] = useState("");
-  const { progress, setProgress, error, setError, resultPath, setResultPath, resultKind, setResultKind, warnings, setWarnings } = useScannerOperationUi(workspaceMode);
+  const { progress, setProgress, error, failedPicker, setError, resultPath, setResultPath, resultKind, setResultKind, warnings, setWarnings } = useScannerOperationUi(workspaceMode);
   const [activeJob, setActiveJob] = useState("");
   const [resultActionError, setResultActionError] = useState<(ScannerResultActionError & { mode: ScannerWorkspaceMode }) | null>(null);
   const resultActionGeneration = useRef(0);
@@ -594,7 +594,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [compressionMode, dpi, quality]);
 
-  const pickFiles = async <T,>(choose: () => Promise<T>) => {
+  const pickFiles = async <T,>(picker: ScannerPicker, choose: () => Promise<T>) => {
     if (activeJobRef.current || mergeInspecting || intelligenceOcrBusy.current) return;
     const generation = previewSession.current?.sourceGeneration;
     const current = () => intelligenceOcrMounted.current && !networkAccessIsPaused()
@@ -603,16 +603,18 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     return filePickerGate.current.run(async () => {
       try {
         const selected = await choose();
-        return current() ? selected : undefined;
+        if (!current()) return;
+        if (failedPicker) setError("", workspaceMode);
+        return selected;
       } catch (reason) {
-        if (current()) setError(`Не удалось выбрать файл или папку. Проверьте доступ и повторите выбор. ${String(reason)}`, workspaceMode);
+        if (current()) setError(`Проверьте доступ и повторите выбор. ${String(reason)}`, workspaceMode, picker);
       }
     });
   };
   const chooseDocument = async () => {
     if (intelligenceOcrBusy.current) { setError("Дождитесь завершения загрузки документа для OCR, затем замените файл."); return; }
     if (activeJobRef.current || mergeInspecting) { setError("Дождитесь завершения текущей обработки, затем замените файл."); return; }
-    const path = await pickFiles(() => chooseOpenPath(`Выберите ${scannerSourceFormats}`, scannerSourceExtensions));
+    const path = await pickFiles("document", () => chooseOpenPath(`Выберите ${scannerSourceFormats}`, scannerSourceExtensions));
     if (!path) return;
     await openDocumentPath(path);
   };
@@ -728,7 +730,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     finally { intelligenceOcrBusy.current = false; if (intelligenceOcrMounted.current) { setIntelligenceOcrReturning(false); refreshIntelligenceOcr((value) => value + 1); } }
   };
   const chooseBatch = async () => {
-    const paths = await pickFiles(() => chooseOpenPaths("Выберите файлы для пакета", scannerSourceExtensions));
+    const paths = await pickFiles("batch", () => chooseOpenPaths("Выберите файлы для пакета", scannerSourceExtensions));
     if (paths?.length) { setWorkspaceMode("document"); setBatchPaths([...new Set(paths)]); setBatchPlan([]); setError("", "document"); setResultPath("", "document"); setResultKind("", "document"); setProgress(null, "document"); }
   };
   const previewMergePage = async (page: MergePageItem) => {
@@ -756,7 +758,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   };
   const chooseMerge = async () => {
     if (activeJobRef.current || mergeInspecting || mergeSaveGate.current.busy) return;
-    const paths = await pickFiles(() => chooseOpenPaths("Выберите файлы в порядке объединения", scannerSourceExtensions));
+    const paths = await pickFiles("merge", () => chooseOpenPaths("Выберите файлы в порядке объединения", scannerSourceExtensions));
     if (paths?.length) await addMergePaths(paths);
   };
   const addMergePaths = async (paths: string[]) => {
@@ -837,7 +839,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     if (!batchPaths.length || activeJobRef.current || batchPlanning || filePickerGate.current.busy) return;
     setBatchPlanning(true);
     try {
-      const directory = await pickFiles(() => chooseDirectory("Выберите папку для обработанных PDF")); if (!directory) return;
+      const directory = await pickFiles("directory", () => chooseDirectory("Выберите папку для обработанных PDF")); if (!directory) return;
       const paths = await invoke<string[]>("scanner_plan_outputs", { directory, names: plannedBatchNames(batchPaths) });
       setBatchDirectory(directory); setBatchPlan(batchPaths.map((inputPath, index) => ({ inputPath, outputPath: paths[index], status: "planned" })));
       setError("", "document");
@@ -1438,6 +1440,17 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     })
     .filter(({ placement }) => facsimileAppliesTo(placement, pageIndex));
   const selectedMergePage = mergePageOrder.find((entry) => entry.id === selectedMergePageId) || mergePageOrder[0];
+  const pickerRetry = failedPicker && {
+    document: { label: "Повторить выбор файла", run: chooseDocument },
+    batch: { label: "Повторить выбор файлов", run: chooseBatch },
+    directory: { label: "Повторить выбор папки", run: prepareBatch },
+    merge: { label: "Повторить выбор файлов", run: chooseMerge },
+  }[failedPicker];
+  const pickerError = pickerRetry && error && <div className="scanner-error" role="alert">
+    <strong>Не удалось открыть окно выбора</strong><span>{error}</span>
+    <div><button className="secondary" type="button" disabled={!!activeJob || mergeInspecting || batchPlanning || finalPreviewing}
+      onClick={() => void pickerRetry.run()}>{pickerRetry.label}</button></div>
+  </div>;
   dropHandler.current = (paths) => {
     if (anonymizationOpen) return;
     if (workspaceMode === "convert") { converterDrop.current(paths); return; }
@@ -1529,7 +1542,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
           </aside>
           <div className="merge-preview-pane"><div className="merge-preview-caption"><strong>{selectedMergePage ? selectedMergePage.path.split(/[\\/]/).pop() : "Лист не выбран"}</strong>{selectedMergePage && <span>Исходная страница {selectedMergePage.pageIndex + 1}</span>}</div><div className="merge-document-stage">{mergePreviewUrl && <img src={mergePreviewUrl} alt={selectedMergePage ? `Предпросмотр страницы ${selectedMergePage.pageIndex + 1} файла ${selectedMergePage.path.split(/[\\/]/).pop()}` : "Предпросмотр страницы"} style={{ aspectRatio: String(mergePreviewAspect) }} onLoad={(event) => setMergePreviewAspect(event.currentTarget.naturalWidth / Math.max(1, event.currentTarget.naturalHeight))} />}{mergePreviewing && <div className="preview-loader" role="status" aria-live="polite"><span className="loading-spinner" aria-hidden="true" /><strong>Загружаем лист</strong><small>Готовим предпросмотр выбранной страницы…</small></div>}</div></div>
         </div>}
-        {error && <div className="scanner-error"><strong>Не удалось обработать документ</strong><span>{error}</span>{selectedMergePage && <button className="secondary" type="button" onClick={() => void previewMergePage(selectedMergePage)}>Повторить предпросмотр</button>}</div>}
+        {pickerError || error && <div className="scanner-error"><strong>Не удалось обработать документ</strong><span>{error}</span>{selectedMergePage && <button className="secondary" type="button" onClick={() => void previewMergePage(selectedMergePage)}>Повторить предпросмотр</button>}</div>}
         {warnings.length > 0 && <div className="notice warning"><strong>Проверьте результат</strong>{warnings.map((warning) => <span key={warning}>{warning}</span>)}</div>}
         {progress && <div className="progress-panel"><div><strong>{progress.stage}</strong><span>{progress.totalPages ? `Страница ${progress.currentPage} из ${progress.totalPages}` : ""}</span></div><progress max="100" value={progress.percent} /><strong>{progress.percent}%</strong>{activeJob && activeJobModeRef.current === workspaceMode && <button className="secondary" type="button" onClick={() => void cancel()}>Отменить</button>}</div>}
         </div>
@@ -1585,7 +1598,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
       </div>}
       </div>
       <div className="scanner-result-footer">
-      {error && <div className="scanner-error"><strong>Не удалось обработать документ</strong><span>{error}</span><div><button className="secondary" type="button" disabled={!!activeJob || finalPreviewing || batchPlanning} onClick={() => { if (retryOperation === "save") void processDocument(); else if (retryOperation === "batch") { if (batchPlan.length) void processBatch(); else void prepareBatch(); } else if (retryOperation === "final-preview") void makeFinalPreview(); else void makePreview(); }}>{scannerRetryLabel(retryOperation)}</button>{ocrEnabled && <button className="secondary" type="button" onClick={() => setOcrEnabled(false)}>Без OCR</button>}<button className="secondary" type="button" disabled={!!activeJob || mergeInspecting} onClick={() => void chooseDocument()}>Другой файл</button></div></div>}
+      {pickerError || error && <div className="scanner-error"><strong>Не удалось обработать документ</strong><span>{error}</span><div><button className="secondary" type="button" disabled={!!activeJob || finalPreviewing || batchPlanning} onClick={() => { if (retryOperation === "save") void processDocument(); else if (retryOperation === "batch") { if (batchPlan.length) void processBatch(); else void prepareBatch(); } else if (retryOperation === "final-preview") void makeFinalPreview(); else void makePreview(); }}>{scannerRetryLabel(retryOperation)}</button>{ocrEnabled && <button className="secondary" type="button" onClick={() => setOcrEnabled(false)}>Без OCR</button>}<button className="secondary" type="button" disabled={!!activeJob || mergeInspecting} onClick={() => void chooseDocument()}>Другой файл</button></div></div>}
       {splitOutcomes.length > 0 && <details className="scanner-output-plan"><summary>Результаты блоков · готово {splitOutcomes.filter((entry) => entry.status === "done").length} из {splitOutcomes.length}</summary><ol>{splitOutcomes.map((entry) => <li key={entry.outputPath}><strong>{entry.outputPath}</strong><small>{({ planned: "Не запущен", working: "Обрабатывается…", done: "Готово", error: "Не сохранён" })[entry.status]}{entry.error ? `: ${entry.error}` : ""}</small></li>)}</ol></details>}
       {warnings.length > 0 && <details className="notice warning scanner-preview-warnings"><summary>Проверьте результат · {warnings.length}</summary>{warnings.map((warning) => <p key={warning}>{warning}</p>)}</details>}
       {inputPath && <details className="scanner-result-details"><summary>Сведения о файле{ocrText ? " и распознанный текст" : ""}</summary>

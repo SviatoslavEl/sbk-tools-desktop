@@ -127,7 +127,8 @@ it("shows a batch picker error without losing the source or blocking another sel
   expect(runtime.chooseMany).toHaveBeenCalledOnce();
   expect(text()).toContain("Нет доступа к папке");
   runtime.chooseMany.mockResolvedValueOnce(["/synthetic/1.pdf", "/synthetic/2.pdf", "/synthetic/1.pdf"]);
-  batch(); await flush();
+  button("Повторить выбор файлов").props.onClick!(); await flush();
+  expect(runtime.chooseMany).toHaveBeenCalledTimes(2);
   expect(text()).toContain("Выбрано файлов: 2");
   expect(text()).not.toContain("Нет доступа к папке");
   expect(runtime.loadedDocuments).toEqual(["/synthetic/a.pdf"]);
@@ -135,6 +136,35 @@ it("shows a batch picker error without losing the source or blocking another sel
   folder(); folder(); await flush();
   expect(runtime.directory).toHaveBeenCalledOnce();
   expect(text()).toContain("Выбрано файлов: 2");
+});
+
+it("retries folder selection without starting a batch or discarding the queue", async () => {
+  runtime.chooseMany.mockResolvedValueOnce(["/synthetic/1.pdf", "/synthetic/2.pdf"]);
+  button("Пакетная обработка").props.onClick!(); await flush();
+  runtime.directory.mockRejectedValueOnce(new Error("Отказ при выборе папки"));
+  button("Выбрать папку и проверить имена").props.onClick!(); await flush();
+  expect(text()).toContain("Отказ при выборе папки");
+  button("Повторить выбор папки").props.onClick!(); await flush();
+  expect(runtime.directory).toHaveBeenCalledTimes(2);
+  expect(runtime.chooseMany).toHaveBeenCalledOnce();
+  expect(text()).not.toContain("Отказ при выборе папки");
+  expect(text()).toContain("Выбрано файлов: 2");
+  expect(runtime.invoke).not.toHaveBeenCalledWith("scanner_run", expect.anything());
+});
+
+it("keeps a failed merge choice scoped to the merge tab and retries the same dialog", async () => {
+  button("Объединение файлов").props.onClick!(); await flush();
+  runtime.chooseMany.mockRejectedValueOnce(new Error("Нет доступа к объединению"));
+  button("Выбрать несколько файлов").props.onClick!(); await flush();
+  expect(text()).toContain("Нет доступа к объединению");
+  button("Обработка документа").props.onClick!(); await flush();
+  expect(text()).not.toContain("Нет доступа к объединению");
+  button("Объединение файлов").props.onClick!(); await flush();
+  button("Повторить выбор файлов").props.onClick!(); await flush();
+  expect(runtime.chooseMany).toHaveBeenCalledTimes(2);
+  expect(runtime.chooseMany.mock.calls[1]).toEqual(runtime.chooseMany.mock.calls[0]);
+  expect(text()).not.toContain("Нет доступа к объединению");
+  expect(runtime.loadedDocuments).toEqual(["/synthetic/a.pdf"]);
 });
 
 it("discards a late file selection when switching to merge and admits one merge picker", async () => {

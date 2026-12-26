@@ -52,7 +52,7 @@ async function installMocks(page, editor) {
       handles:cmd => cmd.startsWith("scanner_") || ["read_scanner_preview","read_binary_file","delete_runtime_file","open_scanner_output"].includes(cmd),
       async invoke(cmd,args) {
         const {operation, config} = args || {};
-        if (cmd === "scanner_source_revision") return "test-revision";
+        if (cmd === "scanner_source_revision") return "a".repeat(64);
         if (cmd === "delete_runtime_file" || cmd === "scanner_cancel") return;
         if (cmd === "read_scanner_preview") return bytes;
         if (cmd === "read_binary_file") return image;
@@ -64,11 +64,11 @@ async function installMocks(page, editor) {
         }
         if (cmd !== "scanner_run") throw Error("Unexpected native invocation: " + cmd);
         const pageCount = config.inputPath === "/qa/Акт.pdf" ? 3 : 1;
-        const frame = pageIndex => ({pageIndex,pageCount,sourceFingerprint:"test-source",
+        const frame = pageIndex => ({pageIndex,pageCount,sourceFingerprint:"b".repeat(64),
           originalBytes:50000,estimatedOutputBytes:40000,pageSizePoints:[595,842],
           outputPath:"/qa/processed-" + pageIndex + ".png",originalPath:"/qa/raw-" + pageIndex + ".png"});
         if (operation === "preview") return frame(config.pageIndex);
-        if (operation === "preparePreview") return {pageCount,sourceFingerprint:"test-source",previews:config.pageIndices.map(frame)};
+        if (operation === "preparePreview") return {pageCount,sourceFingerprint:"b".repeat(64),previews:config.pageIndices.map(frame)};
         calls.push({operation,config:structuredClone(config)});
         if (qa.failOnce === config.inputPath) { qa.failOnce = ""; throw Error("Отказ записи QA"); }
         if (operation === "convert") return {outputPaths:[config.outputDirectory + "/копия-" + config.inputPath.split("/").pop() + "." + config.outputFormat],warnings:[]};
@@ -313,7 +313,7 @@ async function documentSettings({tool,button,check,pick,click,select,page,calls,
         && !document.querySelector(".scanner-layout .preview-loader");
     },[n,mode]);
   };
-  await pick(button("Другой файл",tool.locator(".scanner-error")),"one",first,"Повторное открытие и загрузка трёхстраничной модели",async()=>{
+  await pick(button("Повторить выбор файла",tool.locator(".scanner-error")),"one",first,"Повторное открытие и загрузка трёхстраничной модели",async()=>{
     await ready(1); assert.equal(await tool.locator(".page-strip button").count(),3);
     assert.equal(await tool.locator(".scanner-error").count(),0);
   });
@@ -467,6 +467,6 @@ try {
   assert.deepEqual(failures,[]);
 } finally {
   emitQa("QA_VERIFIED",results);
-  emitQa("QA_SCANNER_ASSERTIONS",assertions);
+  emitQa("SCANNER_ASSERTIONS",assertions);
   await browser.close();
 }

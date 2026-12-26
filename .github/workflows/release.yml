@@ -395,8 +395,8 @@ jobs:
           Copy-Item 'C:\Program Files\Tesseract-OCR\*.dll' src-tauri/runtime-resources/resources/ocr/windows/bin/
           $eng = 'src-tauri/runtime-resources/resources/ocr/windows/tessdata/eng.traineddata'
           $rus = 'src-tauri/runtime-resources/resources/ocr/windows/tessdata/rus.traineddata'
-          Invoke-WebRequest 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata' -OutFile $eng
-          Invoke-WebRequest 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/rus.traineddata' -OutFile $rus
+          Invoke-WebRequest 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata' -OutFile $eng -MaximumRetryCount 5 -RetryIntervalSec 8
+          Invoke-WebRequest 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/rus.traineddata' -OutFile $rus -MaximumRetryCount 5 -RetryIntervalSec 8
           $engHash = (Get-FileHash -Algorithm SHA256 $eng).Hash.ToLowerInvariant()
           $rusHash = (Get-FileHash -Algorithm SHA256 $rus).Hash.ToLowerInvariant()
           if ($engHash -ne '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2') { throw "English OCR model checksum mismatch: $engHash" }
@@ -407,7 +407,7 @@ jobs:
           $version = '151.0.4129.107'
           $cab = Join-Path $env:RUNNER_TEMP "Microsoft.WebView2.FixedVersionRuntime.$version.x64.cab"
           $url = 'https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/ab25c23c-1b43-4759-826f-75267a2235d9/Microsoft.WebView2.FixedVersionRuntime.151.0.4129.107.x64.cab'
-          Invoke-WebRequest $url -OutFile $cab
+          Invoke-WebRequest $url -OutFile $cab -MaximumRetryCount 5 -RetryIntervalSec 8
           $actual = (Get-FileHash -Algorithm SHA256 $cab).Hash.ToLowerInvariant()
           if ($actual -ne 'f1e1c2c9b34c79ba4d88df77fb79a05441e1bd7481d6a985d76dd377cda45f33') { throw "WebView2 checksum mismatch: $actual" }
           New-Item -ItemType Directory -Force src-tauri/webview2-runtime | Out-Null

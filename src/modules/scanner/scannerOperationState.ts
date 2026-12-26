@@ -1,12 +1,14 @@
 import { useState } from "react";
 
 export type ScannerWorkspaceMode = "document" | "merge" | "convert";
+export type ScannerPicker = "document" | "batch" | "directory" | "merge";
 export interface ScannerProgress { stage: string; currentPage: number; totalPages: number; percent: number }
 export interface ScannerOperationUi {
   resultPath: string;
   resultKind: "single" | "batch" | "split" | "";
   progress: ScannerProgress | null;
   error: string;
+  failedPicker?: ScannerPicker;
   warnings: string[];
 }
 export type ScannerOperationStates = Record<ScannerWorkspaceMode, ScannerOperationUi>;
@@ -32,7 +34,7 @@ export function useScannerOperationUi(mode: ScannerWorkspaceMode) {
     setResultPath: (resultPath: string, owner: ScannerWorkspaceMode = mode) => update({ resultPath }, owner),
     setResultKind: (resultKind: ScannerOperationUi["resultKind"], owner: ScannerWorkspaceMode = mode) => update({ resultKind }, owner),
     setProgress: (progress: ScannerProgress | null, owner: ScannerWorkspaceMode = mode) => update({ progress }, owner),
-    setError: (error: string, owner: ScannerWorkspaceMode = mode) => update({ error }, owner),
+    setError: (error: string, owner: ScannerWorkspaceMode = mode, failedPicker?: ScannerPicker) => update({ error, failedPicker }, owner),
     setWarnings: (warnings: string[], owner: ScannerWorkspaceMode = mode) => update({ warnings }, owner),
   };
 }

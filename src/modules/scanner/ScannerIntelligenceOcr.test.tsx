@@ -93,6 +93,20 @@ beforeEach(() => {
 afterEach(() => { for (const slot of runtime.slots) slot.cleanup?.(); vi.unstubAllGlobals(); });
 
 describe("scanner image inputs", () => {
+  it("reopens the chooser on retry after the first document picker failed", async () => {
+    props = {};
+    runtime.chooseOpen.mockRejectedValueOnce(new Error("Нет доступа к папке")).mockResolvedValueOnce("/synthetic/Акт.pdf");
+    render(); await flush();
+    button("Выбрать файл").props.onClick!(); await flush();
+    expect(text()).toContain("Нет доступа к папке");
+    expect(runtime.preview).not.toHaveBeenCalled();
+    const retry = button("Повторить выбор файла");
+    retry.props.onClick!(); retry.props.onClick!(); await flush();
+    expect(runtime.chooseOpen).toHaveBeenCalledTimes(2);
+    expect(runtime.preview).toHaveBeenCalledExactlyOnceWith("/synthetic/Акт.pdf");
+    expect(text()).not.toContain("Нет доступа к папке");
+  });
+
   it("only requests an empty local standby for an active, connected desktop scanner", async () => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {} });
     props = { active: false }; render(); await flush();
