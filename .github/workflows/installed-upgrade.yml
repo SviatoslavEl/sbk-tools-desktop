@@ -48,6 +48,10 @@ jobs:
       - name: Verify the original installation, application UI and baseline data
         shell: pwsh
         run: ./scripts/tests/upgrade_probe.ps1 -Baseline
+      - name: Test consent in the unchanged baseline as a negative control
+        continue-on-error: true
+        shell: powershell
+        run: ./scripts/tests/upgrade_staff_confirm.ps1 -Phase original
       - name: Download the exact candidate from the successful packaging job
         if: env.CANDIDATE_RUN != ''
         env:
@@ -93,10 +97,22 @@ jobs:
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_staff_extra.ps1
+      - name: Confirm removal only after explicit consent in the installed update
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_staff_confirm.ps1 -Phase update
       - name: Check PDF processing through the installed scanner and its own file dialogs
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_ui.ps1 -Revision $env:CANDIDATE_COMMIT
+      - name: Check XLSX, CSV and attachment ZIP from a single selected contract
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_contract_export.ps1 -Revision $env:CANDIDATE_COMMIT
+      - name: Check staff export and import with a separate staff fixture
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_staff_exchange.ps1
       - name: Save synthetic proposal checks
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

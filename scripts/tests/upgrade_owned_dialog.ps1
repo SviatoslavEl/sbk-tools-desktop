@@ -26,7 +26,7 @@ function Invoke-UpgradeFileDialog {
             throw 'BLOCKED dialog: expected a single absolute local path'
         }
         $approved = $false
-        foreach ($folder in @('StaffExchange','ScannerNative')) {
+        foreach ($folder in @('StaffExchange','ScannerNative','ContractExport')) {
             $prefix = (Join-Path $base $folder) + '\'
             if ($Path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { $approved = $true }
         }
