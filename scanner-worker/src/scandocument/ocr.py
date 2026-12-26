@@ -4,6 +4,7 @@ import csv
 import io
 import os
 import subprocess
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,9 @@ from reportlab.pdfgen.canvas import Canvas
 
 from scandocument.errors import OcrUnavailableError
 from scandocument.resources import bundle_root, find_font, find_tessdata, find_tesseract
+
+
+_WINDOWS = os.name == "nt"
 
 
 @dataclass(slots=True)
@@ -45,22 +49,34 @@ def recognize_words(
     image.convert("RGB").save(image_path, "PPM")
     env = os.environ.copy()
     tessdata = find_tessdata()
+    # The Windows builds of Leptonica and Tesseract use narrow paths for
+    # images and language files. Keep those names relative, even if the
+    # private directory or the installation contains Cyrillic characters.
+    # A file handle avoids copying the uncompressed raster into another buffer.
+    use_handle = _WINDOWS and tessdata is not None
     if tessdata:
-        env["TESSDATA_PREFIX"] = str(tessdata)
+        env["TESSDATA_PREFIX"] = "." if use_handle else str(tessdata)
     command = [
-        str(executable), str(image_path), "stdout", "-l", languages, "--psm", "11" if sparse_text else "3",
+        str(executable.resolve()), "stdin" if use_handle else image_path.name, "stdout", "-l", languages, "--psm", "11" if sparse_text else "3",
         "-c", "tessedit_create_tsv=1",
     ]
     try:
-        result = subprocess.run(
-            command, env=env, cwd=workdir, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=180, check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        with (image_path.open("rb") if use_handle else nullcontext(subprocess.DEVNULL)) as source:
+            result = subprocess.run(
+                command, env=env, cwd=tessdata if use_handle else workdir,
+                stdin=source, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=180, check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
     finally:
         image_path.unlink(missing_ok=True)
     if result.returncode != 0:
-        raise OcrUnavailableError("Локальный OCR не смог распознать страницу.")
+        # Do not expose stderr. It can contain document text and private paths.
+        if b"Failed loading language" in result.stderr or b"Error opening data file" in result.stderr:
+            raise OcrUnavailableError("Не удалось загрузить языки OCR. Проверьте установку программы.")
+        if b"cannot read" in result.stderr.lower():
+            raise OcrUnavailableError("Модуль OCR не прочитал временное изображение. Повторите обработку.")
+        raise OcrUnavailableError(f"Не удалось распознать страницу. Код OCR {result.returncode}.")
     words: list[OcrWord] = []
     reader = csv.DictReader(io.StringIO(result.stdout.decode("utf-8", "replace")), delimiter="\t")
     for row in reader:
