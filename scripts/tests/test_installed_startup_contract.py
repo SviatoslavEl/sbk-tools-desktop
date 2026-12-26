@@ -36,6 +36,20 @@ class InstallerProgressTests(unittest.TestCase):
         self.assertEqual(probe.count("ExecWait "), self.template.count("ExecWait "))
         self.assertNotIn("ProbeProgressStyle", self.template)
 
+    def test_only_initialization_truncates_installer_diagnostics(self):
+        log = r'"$TEMP\SBK-Tools-Fast-Install-Error.log"'
+        lines = [line.strip() for line in self.template.splitlines()]
+        opens = [i for i, line in enumerate(lines) if line.startswith("FileOpen ") and log in line]
+        self.assertEqual(len(opens), 3)
+        start, directory, shortcut = opens
+        self.assertEqual(lines[start], f"FileOpen $4 {log} w")
+        self.assertTrue(lines[start + 1].startswith('FileWrite $4 "Installer initialized.'))
+        for i, handle in ((directory, "$4"), (shortcut, "$2")):
+            with self.subTest(handle=handle):
+                self.assertEqual(lines[i], f"FileOpen {handle} {log} a")
+                self.assertEqual(lines[i + 1], f"FileSeek {handle} 0 END")
+                self.assertTrue(lines[i + 2].startswith(f"FileWrite {handle} "))
+
     def test_rejects_console_or_incomplete_animation(self):
         with self.assertRaisesRegex(SystemExit, "GUI subsystem"):
             contract.check_installer_progress(self.helper.replace("windows_subsystem", "old"), self.template)

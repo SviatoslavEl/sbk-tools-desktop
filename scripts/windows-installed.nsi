@@ -119,7 +119,9 @@ probe_install_parent:
   Delete "$2"
   Return
 invalid_install_directory:
+  ; NSIS opens an existing file at offset zero even in mode "a".
   FileOpen $4 "$TEMP\SBK-Tools-Fast-Install-Error.log" a
+  FileSeek $4 0 END
   FileWrite $4 "Directory is not writable: $INSTDIR (parent: $1)$\r$\n"
   FileClose $4
   IfSilent silent_directory_failure
@@ -266,7 +268,8 @@ install_ready:
   CreateShortcut "$APPDATA\Microsoft\Windows\Start Menu\Programs\СБК Инструменты\${PRODUCT_NAME}.lnk" "$INSTDIR\${PRODUCT_EXE}"
   CreateShortcut "$APPDATA\Microsoft\Windows\Start Menu\Programs\СБК Инструменты\Удалить ${PRODUCT_NAME}.lnk" "$INSTDIR\uninstall.exe"
   IfFileExists "$APPDATA\Microsoft\Windows\Start Menu\Programs\СБК Инструменты\${PRODUCT_NAME}.lnk" shortcut_ready 0
-  FileOpen $2 "$TEMP\SBK-Tools-Fast-Install-Error.log" w
+  FileOpen $2 "$TEMP\SBK-Tools-Fast-Install-Error.log" a
+  FileSeek $2 0 END
   FileWrite $2 "Не удалось создать ярлык меню Пуск: $APPDATA\Microsoft\Windows\Start Menu\Programs\СБК Инструменты\${PRODUCT_NAME}.lnk$\r$\n"
   FileClose $2
   IfSilent silent_shortcut_failure

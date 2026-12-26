@@ -273,9 +273,13 @@ def regression():
     def unchanged():
         require(snapshot(target) == original and shortcut.read_bytes() == link, "Installation, data or link changed")
 
-    def no_extraction(log):
+    def no_extraction(log, *, rejected_path=False):
         detail = log.read_text(encoding="utf-8", errors="replace")
-        require("Installer initialized." in detail and "Extractor " not in detail, "Unexpected extraction")
+        require(detail.startswith("Installer initialized. Destination: "), "Missing NSIS initialization record")
+        if rejected_path:
+            require("\nDirectory is not writable: " in detail, "Missing directory diagnostic after NSIS header")
+        require(not any(marker in detail for marker in ("Extractor ", "Preflight (", "Staging: ")),
+                "Unexpected extraction")
         unchanged()
 
     with run("decline-update") as (wizard, log):
@@ -347,6 +351,9 @@ def regression():
                 "Licence did not scroll or the final line is missing")
         wizard.click(wizard.main, 1)
         edit = wizard.control(1019)
+        # Compare the complete original record, including the destination.
+        no_extraction(log)
+        initial = log.read_bytes()
         blocker = base / "unavailable"
         # Create a file where a parent directory was expected *after* NSIS has
         # accepted the path. This exercises the second validation on Next.
@@ -362,8 +369,9 @@ def regression():
         require(len(buttons) == 1 and api.number(buttons[0]) in (1, 2)
                 and "нет прав записи или путь недоступен" in text and "Выберите папку" in text,
                 "Unexpected directory warning or ambiguous dismissal button")
-        require("Directory is not writable:" in log.read_text(encoding="utf-8", errors="replace"),
-                "No directory validation diagnostic")
+        no_extraction(log, rejected_path=True)
+        before_retry = log.read_bytes()
+        require(before_retry.startswith(initial), "Directory error overwrote the initial diagnostic")
         wizard.dismiss(warning, api.number(buttons[0]))
         put_directory(wizard, wizard.control(1019), target)
         wizard.click(wizard.main, 1)
@@ -372,7 +380,9 @@ def regression():
         wizard.click(wizard.dialog(6, 7), 6)
         wizard.exit(1)
         require(blocker.read_bytes() == b"synthetic path conflict", "Path conflict file changed")
-        no_extraction(log)
+        require(log.read_bytes() == before_retry, "The log changed after the corrected path was cancelled")
+        no_extraction(log, rejected_path=True)
+        print("PASS initialization and directory diagnostics preserved, no extraction", flush=True)
 
 
 def put_directory(wizard, edit, path):
