@@ -16,7 +16,7 @@ CUSTOMER = "33333333-3333-4333-8333-333333333333"
 PERFORMER = "22222222-2222-4222-8222-222222222222"
 SAMPLES = ("Образец 01.rtf", "Образец 02.rtf")
 LIMIT = 100 * 1024 * 1024
-FILE_PHASES = {"prepare": 0, "empty": 0, "pending": 0, "added": 1, "saved": 2, "viewer": 2,
+FILE_PHASES = {"prepare": 0, "empty": 0, "pending": 0, "added": 1, "replaced": 2, "saved": 2, "viewer": 2,
                "removed": 3, "limit": 3, "restart": 3}
 
 
@@ -122,11 +122,12 @@ def verify_files(root, before, after, phase):
         path = stored.pop(doc["relativePath"])
         assert digest(path) == digest(source) == doc["sha256"].lower()
     assert not stored, "Unreferenced permanent copy"
-    if phase == "saved":
+    # Capture once in the editor, then compare after process exit and again on restart.
+    if phase == "replaced":
         with (root / "saved.json").open("x", encoding="utf-8") as file:
             json.dump(after[2:], file)
-    if phase == "viewer":
-        assert json.dumps(after[2:]) == (root / "saved.json").read_text(encoding="utf-8")
+    elif phase in {"saved", "viewer"}:
+        assert json.dumps(after[2:]) == (root / "saved.json").read_text(encoding="utf-8"), f"Unexpected change at {phase}"
     print(f"PASS companies files {phase}: {count} edits, metadata, SHA256, history copies, staging and SQLite")
 
 

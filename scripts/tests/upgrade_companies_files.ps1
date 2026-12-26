@@ -92,7 +92,7 @@ function Test-CompanyFiles([bool]$Restart) {
         Select-CompanyFile "$second.rtf" -Replace
         Assert-CompanyUpload $second
         Close-CompanyFiles
-        Test-CompanyData saved
+        Test-CompanyData replaced
         Write-Host 'PASS company replaced source under the same ID, original bytes available from history'
         return
     }

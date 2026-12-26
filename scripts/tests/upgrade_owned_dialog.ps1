@@ -57,7 +57,7 @@ using System.Text;
 public static class UpgradeDialogOwner {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,int relation);
     [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int pid);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr control);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr control);
@@ -162,9 +162,11 @@ public static class UpgradeDialogOwner {
             SendMessageTimeout(edit,0x000D,(IntPtr)value.Capacity,value,2,2000,out result)!=IntPtr.Zero && value.ToString()==path; // WM_GETTEXT
     }
     public static bool Confirm(IntPtr owner,IntPtr dialog,int child,string title,IntPtr button) {
+        if(button==IntPtr.Zero || Control(owner,dialog,child,title,false)!=button || !IsWindowEnabled(button))
+            throw new InvalidOperationException("BLOCKED dialog: native IDOK no longer available");
+        // A missing synchronous reply does not guarantee that the click was ignored.
         IntPtr result;
-        return button!=IntPtr.Zero && Control(owner,dialog,child,title,false)==button && IsWindowEnabled(button) &&
-            SendMessageTimeout(button,0x00F5,IntPtr.Zero,(string)null,2,5000,out result)!=IntPtr.Zero; // BM_CLICK on IDOK only
+        return SendMessageTimeout(button,0x00F5,IntPtr.Zero,(string)null,2,5000,out result)!=IntPtr.Zero; // BM_CLICK once
     }
 }
 '@
@@ -292,6 +294,7 @@ public static class UpgradeDialogOwner {
             Write-Host "Owned dialog $Action file-name readback matched (pid=$Child, native=$(!$fileName))"
             if ($Action -eq 'Save' -and (Test-Path -LiteralPath $Path)) { throw 'BLOCKED dialog: output now exists' }
         }
+        $verifyDelayedZip = $false
         $invoke = $null
         if ($command -and $command.Current.IsEnabled -and
             $command.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
@@ -301,10 +304,16 @@ public static class UpgradeDialogOwner {
             Close-VerifiedPicker
         } elseif (!$command -and $nativeConfirm -ne [IntPtr]::Zero) {
             Assert-DialogWindow
-            if (![UpgradeDialogOwner]::Confirm($Handle,$dialogHandle,$Child,$Title,$nativeConfirm)) {
-                throw 'BLOCKED dialog: native IDOK no longer available'
+            if ([UpgradeDialogOwner]::Confirm($Handle,$dialogHandle,$Child,$Title,$nativeConfirm)) {
+                Write-Host "Owned dialog $Action invoked by verified IDOK (pid=$Child)"
+            } elseif ($Action -eq 'Save' -and [IO.Path]::GetExtension($Path) -ieq '.zip' -and
+                      [IO.Path]::GetDirectoryName($Path) -ceq (Join-Path $base 'ContractExport\Out')) {
+                # Only this export writes immediately. Other forms can require more UI steps.
+                $verifyDelayedZip = $true
+                Write-Host "Owned dialog ZIP IDOK did not reply, checking the result without retrying (pid=$Child)"
+            } else {
+                throw 'BLOCKED dialog: no reply from verified IDOK'
             }
-            Write-Host "Owned dialog $Action invoked by verified IDOK (pid=$Child)"
         } else {
             throw 'BLOCKED dialog: disabled confirmation button or missing invoke pattern'
         }
@@ -312,6 +321,19 @@ public static class UpgradeDialogOwner {
         while ([UpgradeDialogOwner]::Owned($Handle,$dialogHandle,$Child,$Title)) {
             if ($dismiss.ElapsedMilliseconds -gt 7000) { throw 'Native file dialog did not close' }
             Start-Sleep -Milliseconds 100
+        }
+        if ($verifyDelayedZip) {
+            $dismiss.Restart()
+            do {
+                if ($process.HasExited -or [UpgradeDialogOwner]::IsWindowVisible($dialogHandle)) {
+                    throw 'BLOCKED dialog: lost child process or ZIP dialog still visible'
+                }
+                $file = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+                if ($file -and !$file.PSIsContainer -and !($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $file.Length -gt 0) { break }
+                if ($dismiss.ElapsedMilliseconds -gt 20000) { throw 'No new contract ZIP after a single verified IDOK' }
+                Start-Sleep -Milliseconds 150
+            } while ($true)
+            Write-Host "Owned dialog closed and contract ZIP appeared after one IDOK (pid=$Child)"
         }
         $dismissed = $true
     } catch {

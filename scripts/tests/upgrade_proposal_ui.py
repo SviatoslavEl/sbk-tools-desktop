@@ -1,15 +1,17 @@
 """Private fixture and independent readback for upgrade_proposal_ui.ps1."""
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import date
 import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import uuid
 from zipfile import ZipFile
 
 NUMBER = "QA-7731"
@@ -75,14 +77,19 @@ def verify_export(path, data):
         pdf = PdfReader(io.BytesIO(raw))
         assert pdf.metadata.title == SAVED and not pdf.metadata.author and PRIVATE not in str(pdf.metadata)
         text = "".join(page.extract_text() or "" for page in pdf.pages)
+    verify_content(text, data)
+    assert PRIVATE.encode() not in raw
+    print(f"PASS proposal UI {path.suffix} readback: Unicode path {len(str(path))} chars, {len(raw)} bytes, "
+          "dates, parties, line, discount, terms, total 225.02, private note excluded")
+
+
+def verify_content(text, data):
     compact = "".join(text.split())
     for item in (NUMBER, SAVED, data["documentDate"], data["validUntil"], "Учебный исполнитель", "Заказчик Орион",
                  "Сервисный выезд", "2,5", "100,01", "Скидка 10%", "За 14 дней", "После приёмки",
                  "Стоимость без НДС: 225,02", "Итого к оплате: 225,02"):
-        assert "".join(item.split()) in compact, f"{path.suffix} missing {item}"
-    assert PRIVATE.encode() not in raw and not any("".join(s.split()) in compact for s in (PRIVATE, DRAFT, FIRST))
-    print(f"PASS proposal UI {path.suffix} readback: Unicode path {len(str(path))} chars, {len(raw)} bytes, "
-          "dates, parties, line, discount, terms, total 225.02, private note excluded")
+        assert "".join(item.split()) in compact, "Missing expected public value"
+    assert not any("".join(s.split()) in compact for s in (PRIVATE, DRAFT, FIRST))
 
 
 def probe_document(data):
@@ -104,48 +111,106 @@ def probe_document(data):
 
 
 def probe_paths(base, root, data):
+    """Only on the disposable runner, after the installed child closed. Log lengths, never paths."""
+    from pypdf import PdfReader
+
     runtime = base / "App/scanner-runtime"
     engine = runtime / "resources/engine/sbk-document-engine.exe"
-    office = runtime / "resources/office/windows/program/soffice.exe"
-    for file in (engine, office, runtime / "resources/resource-manifest.json"):
+    soffice = runtime / "resources/office/windows/program/soffice.exe"
+    for file in (engine, soffice, runtime / "resources/resource-manifest.json"):
         assert file.resolve(strict=True) == file and file.is_file()
-    assert len(base.drive) == 2 and base.drive.endswith(":")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("SCANDOCUMENT_")
-           and k not in {"PYTHONPATH", "PYTHONHOME", "SBK_TOOLS_WORKSPACE", "WEBVIEW2_USER_DATA_FOLDER"}}
-    verbatim = "\\\\?\\"
+    cache = Path(os.environ["LOCALAPPDATA"]) / "SBKTools/runtime-cache"
+    assert cache.resolve(strict=True) == cache and cache.is_dir()
+    assert len(cache.drive) == len(root.drive) == 2
+    env = dict(os.environ, SCANDOCUMENT_RESOURCE_ROOT=str(runtime), PYTHONDONTWRITEBYTECODE="1")
+    assert not env.get("SCANDOCUMENT_SOFFICE")
     document = probe_document(data)
     failed = []
-    # Vary exactly one component before exercising all extended paths at once.
-    for case in ("ordinary", "exe", "resource", "soffice", "work", "unicode", "exe+resource", "exe+resource+work"):
-        flags = case.split("+")
-        result = {"case": case}
-        with tempfile.TemporaryDirectory(dir=root, prefix="probe-") as temp:
-            folder = Path(temp) / ("Проверка 01" if "unicode" in flags else "work")
+    with ExitStack() as cleanup:
+        # Only newly created, unique directories are removed. Never inspect another
+        # instance or borrow its profile, even on this synthetic Windows desktop.
+        def instance(parent):
+            private = parent / ("instance-" + str(uuid.uuid4()))
+            private.mkdir()
+            cleanup.callback(shutil.rmtree, private)
+            return private
+
+        def job(parent, short=False):
+            folder = instance(parent)
+            if not short:
+                folder = folder / "proposal-jobs" / str(uuid.uuid4())
             (folder / "assets").mkdir(parents=True)
-            work = (verbatim if "work" in flags else "") + str(folder)
-            config = dict(document=document, format="pdf", assets=[], workdir=work)
-            (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
-            exe = (verbatim if "exe" in flags else "") + str(engine)
-            res = (verbatim if "resource" in flags else "") + str(runtime)
-            options = dict(env, SCANDOCUMENT_RESOURCE_ROOT=res)
-            if "soffice" in flags:
-                options["SCANDOCUMENT_SOFFICE"] = verbatim + str(office)
+            return folder
+
+        scratch = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=root, prefix="qa-")))
+        # Match the LocalAppData directory length on the runner temp drive.
+        other = scratch / ("x" * (len(str(cache)) - len(str(scratch)) - 1))
+        other.mkdir()
+        assert len(str(other)) == len(str(cache))
+        # Last two runs cross a long/short office profile with short/long I/O
+        # on the very same verified DOCX, using only the installed bundled engine.
+        for case in ("cache", "temp", "cache-short", "temp-short", "plain", "clean-env",
+                     "long-io-short-profile", "short-io-long-profile"):
+            folder = job(other if case.startswith("temp") else cache, case.endswith("-short") or case.startswith("short-io"))
+            office = folder / "office"
+            profile = (job(cache, case.endswith("short-profile")) / "office/office-profile"
+                       if case.endswith("-profile") else office / "office-profile")
+            result = {"case": case, "jobChars": len(str(folder)), "profileChars": len(str(profile)),
+                      "sameDriveAsEngine": folder.drive == engine.drive, "sameDriveAsTemp": folder.drive == root.drive}
+            prefix = "" if case == "plain" else "\\\\?\\"
+            options = env.copy()
+            if case == "clean-env":
+                for key in ("PYTHONPATH", "PYTHONHOME", "SBK_TOOLS_WORKSPACE", "WEBVIEW2_USER_DATA_FOLDER",
+                            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "SBK_ONEFILE_GUI_READY_TOKEN"):
+                    options.pop(key, None)
             try:
-                proc = subprocess.run([exe, "proposal", "--config", work + "\\config.json"],
-                                      env=options, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
-                                      creationflags=subprocess.CREATE_NO_WINDOW)
-                result["exit"] = proc.returncode
-                event = json.loads(proc.stdout.splitlines()[-1])
-                result["type"] = event["type"]
-                if event.get("message"):
-                    result["message"] = event["message"].replace(str(base), "[qa]")[:300]
-                assert proc.returncode == 0 and event["type"] == "complete"
-                for ext in (".docx", ".pdf"):
-                    verify_export(folder / ("proposal" + ext), data)
+                if case.endswith("-profile"):
+                    office.mkdir()
+                    profile.mkdir(parents=True)
+                    out = office / "office-output"
+                    out.mkdir()
+                    input_file = office / "office-input.docx"
+                    source, = (root / "Exports/editor").rglob("*.docx")
+                    assert source.resolve(strict=True) == source
+                    verify_export(source, data)
+                    shutil.copyfile(source, input_file)
+                    options.update(HOME=prefix + str(profile), TMPDIR=prefix + str(office),
+                                   SAL_USE_VCLPLUGIN="svp", SAL_DISABLE_OPENCL="1")
+                    for key in list(options):
+                        if key.lower() in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy"):
+                            del options[key]
+                    command = [str(soffice), "-env:UserInstallation=" + profile.as_uri(), "--headless", "--invisible",
+                               "--nologo", "--nodefault", "--nolockcheck", "--norestore", "--convert-to",
+                               "pdf:writer_pdf_Export", "--outdir", prefix + str(out), prefix + str(input_file)]
+                    proc = subprocess.run(command, cwd=prefix + str(office), env=options, stdin=subprocess.DEVNULL,
+                                          capture_output=True, timeout=30,
+                                          creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+                    result.update(exit=proc.returncode, type="bundled-office")
+                    assert proc.returncode == 0
+                    # Raw Office output precedes the app's metadata pass. Validate text here.
+                    reader = PdfReader(out / "office-input.pdf")
+                    verify_content("".join(page.extract_text() or "" for page in reader.pages), data)
+                else:
+                    config = dict(document=document, format="pdf", assets=[], workdir=prefix + str(folder))
+                    (folder / "config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+                    proc = subprocess.run([str(engine), "proposal", "--config", prefix + str(folder / "config.json")],
+                                          env=options, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                                          creationflags=subprocess.CREATE_NO_WINDOW)
+                    result["exit"] = proc.returncode
+                    event = json.loads(proc.stdout.splitlines()[-1])
+                    result["type"] = event["type"]
+                    result["missingConversion"] = "не смог отобразить DOCX" in event.get("message", "")
+                    assert proc.returncode == 0 and event["type"] == "complete"
+                    for ext in (".docx", ".pdf"):
+                        verify_export(folder / ("proposal" + ext), data)
                 result["verified"] = True
             except Exception as exc:
                 result["exception"] = type(exc).__name__
                 failed.append(case)
+            try:
+                result["maxProfileChars"] = max((len(str(p)) for p in profile.rglob("*")), default=0)
+            except OSError:
+                result["maxProfileChars"] = None
             result["files"] = [p for p in ("proposal.docx", "proposal.pdf", "office/office-input.docx",
                                            "office/office-output/office-input.pdf") if (folder / p).is_file()]
             print("PROPOSAL PATH " + json.dumps(result), flush=True)
@@ -183,7 +248,10 @@ def main(stage, output=None):
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
         data = verify(conn, stage, root)
     if stage == "probe":
-        probe_paths(base, root, data)
+        try:
+            probe_paths(base, root, data)
+        except OSError as exc:
+            raise RuntimeError(f"Proposal probe OS error {exc.errno}") from None
     if stage == "export":
         path = Path(output)
         assert path.resolve(strict=True) == path and path.is_relative_to(root / "Exports")
