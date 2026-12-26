@@ -1,3 +1,4 @@
+import { parseCsv } from "../../lib/csv";
 import { cooperationBases, emptyOrganizationalAssignment, emptyStaff, emptyStaffDocument, workStatuses, type StaffData } from "./types";
 
 export type StaffImportField = "fullName" | "birthDate" | "role" | "grade" | "primarySpecialization" | "additionalSpecializations" | "competencies" | "industries" | "skills" | "qualification" | "basis" | "basisOther" | "basisNumber" | "legalEntity" | "department" | "startDate" | "endDate" | "status" | "phone" | "email" | "contacts" | "experienceYears" | "experienceText" | "certificates" | "certificateStatuses" | "education" | "location" | "travelReadiness" | "availableFrom" | "availableTo" | "hourlyRate" | "disclosureAllowed" | "notes";
@@ -25,14 +26,33 @@ export const staffImportFields: Array<[StaffImportField, string, string[]]> = [
 
 const normalized = (value: string) => value.toLowerCase().trim().replace(/\s+/g, " ");
 const lines = (value: string) => value.split(/\r?\n|;/).map((entry) => entry.trim()).filter((entry) => entry && !/^не указано$/i.test(entry));
-// Registry exports join these two lists with ", ". Preserve explicit separators
-// from external workbooks, including commas within a semicolon-delimited item.
-const registryList = (value: string) => lines(/[;\r\n]/.test(value) ? value : value.replace(/,\s+/g, ";"));
+// Keep the familiar display for ordinary lists. A comma inside a name needs
+// a distinct separator. Quote complex and single ambiguous names as CSV fields.
+export function formatStaffList(entries: readonly string[] = []) {
+  const commas = entries.some(entry => entry.includes(","));
+  if ((entries.length === 1 && commas) || entries.some(entry => /[;"\r\n]|^\s*[=+@-]|^не указано$/iu.test(entry))) {
+    return entries.map(entry => '"' + entry.replace(/"/g, '""') + '"').join(", ");
+  }
+  return entries.join(commas ? "; " : ", ");
+}
+
+function registryList(value: string) {
+  if (/^"(?:[^"]|"")*"(?:,\s*"(?:[^"]|"")*")*$/u.test(value)) {
+    // Explicit header fixes the delimiter even when a quoted item contains semicolons.
+    return parseCsv("a,b\n" + value).slice(1).flat().filter(Boolean);
+  }
+  return lines(/[;\r\n]/.test(value) ? value : value.replace(/,\s+/g, ";"));
+}
+
+// This is also the allowed range for an experience value in the document workbench.
+export const maxStaffExperienceYears = 100;
+export const validStaffExperience = (years: number) => Number.isFinite(years) && years >= 0 && years <= maxStaffExperienceYears;
 function yearsFrom(value: string) {
   // A date, date range or certificate code is not a number of years.
   const years = value.match(/^(\d{1,3}(?:[.,]\d+)?)$/)
     ?? value.match(/(?:^|\s)(\d{1,3}(?:[.,]\d+)?)\+?\s*(?:лет|год(?:а|ов)?)(?!\p{L})/iu);
-  return years ? Number(years[1].replace(",", ".")) : undefined;
+  const result = years ? Number(years[1].replace(",", ".")) : NaN;
+  return validStaffExperience(result) ? result : undefined;
 }
 const certificateValidity = (status: string) => {
   if (/бессроч/u.test(status.toLowerCase())) return { unlimited: true, expiresDate: "" };
@@ -74,7 +94,7 @@ export function mapStaffRows(rows: string[][], mapping: StaffImportMapping, defa
     const experienceNotes = value(row, "experienceText");
     const years = yearsFrom(numericExperience || experienceNotes);
     if (numericExperience && years === undefined) {
-      issues.push("Строка " + (rowIndex + 2) + ": проверьте стаж. Укажите число лет или оставьте поле пустым.");
+      issues.push("Строка " + (rowIndex + 2) + ": проверьте стаж. Укажите от 0 до " + maxStaffExperienceYears + " лет или оставьте поле пустым.");
     }
     const certificateNames = lines(value(row, "certificates"));
     // Statuses are positional. Removing an empty/unknown item would shift the

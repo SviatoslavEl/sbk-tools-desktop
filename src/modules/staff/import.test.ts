@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectStaffMapping, mapStaffRows, staffImportFields } from "./import";
+import { detectStaffMapping, formatStaffList, mapStaffRows, staffImportFields } from "./import";
 import { parseCsv, toCsv } from "../../lib/csv";
 import { applyStaffImportOverrides, buildStaffImportOverride } from "./importOverrides";
 import { mergeStaffImportUpdate } from "./Staff";
@@ -84,7 +84,7 @@ describe("возврат выгрузок кадров в реестр", () => {
     }
   });
 
-  it.each(["2020-01-10","23.01.2015","с 2012 года","2021–2025","ISO 27001","-4","NaN","1e4"])(
+  it.each(["2020-01-10","23.01.2015","с 2012 года","2021–2025","ISO 27001","-4","NaN","1e4","999","999 лет","100.01","100,5 года"])(
     "не принимает «%s» за число лет и не обнуляет прежнее значение", raw => {
       const mapping = detectStaffMapping(["Стаж"]);
       const {items:[invalid],issues} = mapStaffRows([[raw]],mapping);
@@ -101,12 +101,55 @@ describe("возврат выгрузок кадров в реестр", () => {
     const previous = {...emptyStaff(),fullName:"Тест",experienceYears:7,experienceNotes:"Введено вручную"};
     expect(empty.experienceConfirmedZero).not.toBe(true);
     expect(mergeStaffImportUpdate(previous,empty,mapping,["Тест",""])).toMatchObject({experienceYears:7});
-    const reset = mergeStaffImportUpdate(previous,zero,mapping,["Тест","0"]);
+    expect(() => mergeStaffImportUpdate(previous,zero,mapping,["Тест","0"])).toThrow(/нулевой стаж/);
+    expect(mergeStaffImportUpdate(previous,zero,mapping,["Тест","0"],{zeroDecision:"keep"})).toMatchObject({
+      experienceYears:7,experienceNotes:"Введено вручную",
+    });
+    expect(mergeStaffImportUpdate(emptyStaff(),zero,mapping,["Тест","0"])).toMatchObject({
+      experienceYears:0,experienceConfirmedZero:true,
+    });
+    const reset = mergeStaffImportUpdate(previous,zero,mapping,["Тест","0"],{zeroDecision:"replace"});
     expect(reset).toMatchObject({experienceYears:0,experienceConfirmedZero:true,experienceNotes:"Введено вручную"});
     const patch = buildStaffImportOverride(positive,{...positive,experienceYears:4.5});
     const [edited] = applyStaffImportOverrides([positive],new Map([[0,patch]]));
     expect(mergeStaffImportUpdate(reset,edited,mapping,["Тест","3,5"])).toMatchObject({
       experienceYears:4.5,experienceConfirmedZero:false,experienceNotes:"Введено вручную",
     });
+  });
+
+  it("принимает верхнюю границу, отклоняет невозможные числа и учитывает ручную правку пустой ячейки", () => {
+    const mapping = detectStaffMapping(["ФИО", "Стаж"]);
+    const {items:[empty,max],issues} = mapStaffRows([["Тест",""],["Тест","100"]],mapping);
+    expect(issues).toEqual([]);
+    const old = {...emptyStaff(), experienceYears: 2, experienceNotes: "Вручную"};
+    expect(mergeStaffImportUpdate(old,max,mapping,["Тест","100"])).toMatchObject({experienceYears:100, experienceNotes:"Вручную"});
+    for (const experienceYears of [999, 100.1, -1, NaN, Infinity]) {
+      expect(() => mergeStaffImportUpdate(old,{...max,experienceYears},mapping,["Тест","100"])).toThrow(/100 лет/);
+    }
+    const manual = {experienceYears: 8.5, experienceNotes: "По трудовой книжке"};
+    const override = buildStaffImportOverride(empty, {...empty,...manual});
+    const [reviewed] = applyStaffImportOverrides([empty],new Map([[0,override]]));
+    expect(mergeStaffImportUpdate(old,reviewed,mapping,["Тест",""],{manual:override.fields})).toMatchObject(manual);
+  });
+
+  it.each(["CSV","XLSX"])("сохраняет состав компетенций и отраслей в %s при знаках препинания внутри элемента", format => {
+    for (const entries of [
+      ["Сети, связь","Разработка"], ["Сети, связь"], ["Аудит; контроль","Экспертиза"],
+      ['ООО "Тест", ИТ','Банки; финансы'], ["Несколько\nстрок", "Аудит"], ["Не указано"],
+      ["-Перечень", "ГОСТ"], ["Отрасль 1","Отрасль 2"], [],
+    ]) {
+      const row = [...values];
+      row[7] = formatStaffList(entries);
+      row[8] = formatStaffList([...entries].reverse());
+      const [names, cells] = format === "CSV" ? parseCsv(toCsv(headers, [row])) : [headers, row];
+      const mapping = detectStaffMapping(names);
+      const {items:[person],issues} = mapStaffRows([cells],mapping);
+      expect(issues).toEqual([]);
+      expect(person.competencies).toEqual(entries);
+      expect(person.industries).toEqual([...entries].reverse());
+      const updated = mergeStaffImportUpdate(emptyStaff(),person,mapping,cells);
+      expect(updated.competencies).toEqual(entries);
+      expect(updated.industries).toEqual([...entries].reverse());
+    }
   });
 });

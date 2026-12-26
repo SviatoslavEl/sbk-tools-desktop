@@ -1,13 +1,19 @@
 import { editDocument, isExtension, newCertificateVersion, resetOwnerProofs } from "./certificateVersions";
-import type { StaffImportMapping } from "./import";
+import { maxStaffExperienceYears, validStaffExperience, type StaffImportMapping } from "./import";
 import { primaryAssignment, type StaffData, type StaffDocument } from "./types";
 
 const normalizedDocumentName = (value: string) => value.trim().toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/\s+/gu, " ");
 const blank = (value: unknown) => typeof value === "string" ? !value.trim() : Array.isArray(value) ? value.length === 0 : value == null;
 const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/u.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
+export const zeroExperienceConflict = "В файле указан нулевой стаж. Выберите значение для карточки.";
+export interface StaffUpdateReview {
+  zeroDecision?: "keep" | "replace";
+  manual?: Partial<StaffData>;
+}
+
 /** An update is additive: missing/blank cells and document lists never mean deletion. */
-export function mergeImportedStaffData(previous: StaffData, imported: StaffData, mapping: StaffImportMapping, sourceRow?: readonly string[]): StaffData {
+export function mergeImportedStaffData(previous: StaffData, imported: StaffData, mapping: StaffImportMapping, sourceRow?: readonly string[], review: StaffUpdateReview = {}): StaffData {
   const next = structuredClone(previous);
   const supplied = (field: keyof StaffImportMapping, value: unknown) => mapping[field] >= 0
     && (sourceRow ? Boolean(sourceRow[mapping[field]]?.trim()) : !blank(value));
@@ -23,11 +29,24 @@ export function mergeImportedStaffData(previous: StaffData, imported: StaffData,
     if (imported.phone.trim()) next.phone = imported.phone;
     if (imported.email.trim()) next.email = imported.email;
   }
-  if (supplied("experienceYears", imported.experienceYears) && (imported.experienceYears > 0 || imported.experienceConfirmedZero)) {
-    next.experienceYears = imported.experienceYears;
-    next.experienceConfirmedZero = imported.experienceYears === 0;
+  const manualYears = review.manual?.experienceYears !== undefined || review.manual?.experienceConfirmedZero !== undefined;
+  if (manualYears || supplied("experienceYears", imported.experienceYears)) {
+    const years = imported.experienceYears;
+    if (!validStaffExperience(years)) throw new Error("Стаж должен быть от 0 до " + maxStaffExperienceYears + " лет.");
+    if (years > 0) {
+      next.experienceYears = years;
+      if (next.experienceConfirmedZero) next.experienceConfirmedZero = false;
+    } else if (imported.experienceConfirmedZero) {
+      if (previous.experienceYears > 0 && !review.zeroDecision) throw new Error(zeroExperienceConflict);
+      if (review.zeroDecision !== "keep") {
+        next.experienceYears = 0;
+        next.experienceConfirmedZero = true;
+      }
+    }
   }
-  copy("experienceText", "experienceNotes"); copy("availableFrom", "availableFrom"); copy("availableTo", "availableTo");
+  if (review.manual?.experienceNotes?.trim()) next.experienceNotes = review.manual.experienceNotes;
+  else copy("experienceText", "experienceNotes");
+  copy("availableFrom", "availableFrom"); copy("availableTo", "availableTo");
   copy("hourlyRate", "hourlyRate"); copy("disclosureAllowed", "disclosureAllowed"); copy("notes", "notes");
   const assignmentFields: Array<keyof StaffImportMapping> = ["legalEntity", "department", "role", "basis", "basisOther", "basisNumber", "startDate", "endDate", "status"];
   if (assignmentFields.some((field) => mapping[field] >= 0)) {

@@ -1,3 +1,4 @@
+import { confirmAction } from "../../lib/confirmAction";
 import { marginGapMinor, moneyMinor, rubles as moneyFromMinor } from "./money";
 import { activeSchedule, stageCharges } from "./financing";
 import { amountIssue, MAX_AMOUNT } from "./amount";
@@ -277,17 +278,17 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
   const preserveCurrent = async (replacesNew = false) => {
     if (!draftReady) return;
     if (detached) {
-      if (syncedData.current !== data && !window.confirm("Локальные правки не записаны. Продолжить без их сохранения?")) throw new Error("Переход отменён.");
+      if (syncedData.current !== data && !(await confirmAction("Локальные правки не записаны. Продолжить без их сохранения?"))) throw new Error("Переход отменён.");
       return;
     }
     if (replacesNew && !recordId && hasRecordChanges) {
-      if (!window.confirm("Новый расчёт ещё не сохранён в базу. Его черновик будет заменён. Продолжить?")) throw new Error("Замена черновика отменена.");
+      if (!(await confirmAction("Новый расчёт ещё не сохранён в базу. Его черновик будет заменён. Продолжить?"))) throw new Error("Замена черновика отменена.");
       return;
     }
     if (workspaceAccess.editor && calculationValid) {
       if (syncedData.current === data) return;
       await queueDraft(data, recordId || "new");
-    } else if (hasRecordChanges && !window.confirm("Текущий расчёт не сохранён. Продолжить без сохранения?")) {
+    } else if (hasRecordChanges && !(await confirmAction("Текущий расчёт не сохранён. Продолжить без сохранения?"))) {
       throw new Error("Переход отменён.");
     }
   };
@@ -380,7 +381,7 @@ export function Calculator({ openRecordId, onRecordOpened, active = true, onCrea
       setFormError(result.issues.find((issue) => issue.blocking)?.message || "Исправьте неверно заполненные числовые поля перед экспортом.");
       return;
     }
-    if (result.status === "danger" && !window.confirm("Расчёт убыточный или ниже минимальной маржи. Экспортировать с предупреждением?")) return;
+    if (result.status === "danger" && !(await confirmAction("Расчёт убыточный или ниже минимальной маржи. Экспортировать с предупреждением?"))) return;
     await runOperation(async () => { await exportText("Экспорт расчёта", `${data.name || "расчёт"}.sbkcalc.json`, ["json"], JSON.stringify({ version: 2, data, result }, null, 2)); });
   };
 

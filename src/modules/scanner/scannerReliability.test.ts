@@ -8,9 +8,9 @@ describe("scanner reliability wiring", () => {
     expect(source).toContain("await openDocumentPath(path)");
     expect(source).toContain("else if (documents.length === 1) void openDocumentPath(documents[0])");
     const open = source.slice(source.indexOf("const openDocumentPath ="), source.indexOf("const chooseBatch ="));
-    const replacementGuard = "if (dirty && !replacementConfirmed && !window.confirm";
+    const replacementGuard = "if (dirty && !replacementConfirmed && !(await confirmAction";
     expect(open).toContain(replacementGuard);
-    expect(open).toContain("if (dirty && !window.confirm");
+    expect(open).toContain("if (dirty && !(await confirmAction");
     expect(open.indexOf(replacementGuard)).toBeLessThan(open.indexOf('setInputPath(path)'));
     expect(source).toContain("replacementConfirmed = false");
     expect(source.match(/openDocumentPath\(request\.inputPath, false, true\)/g)).toHaveLength(1);

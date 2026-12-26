@@ -1,3 +1,4 @@
+import { confirmAction } from "../../lib/confirmAction";
 import { fileSize } from "../../lib/fileSize";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useRef, useState } from "react";
@@ -212,7 +213,7 @@ export function Settings({
       await setBackupSessionPassword(schedulePassword, mirror);
       setSchedulePassword("");
       setScheduleRepeat("");
-    } else if (wasProtected && !window.confirm("Новые автоматические и страховочные копии всех редакторов будут создаваться без шифрования. Отключить защиту?")) return;
+    } else if (wasProtected && !(await confirmAction("Новые автоматические и страховочные копии всех редакторов будут создаваться без шифрования. Отключить защиту?"))) return;
     const next = await saveSharedBackupPolicy(workspace.root, {
       backupHours: accessTimers.backupHours, retentionCount: retention, retentionDays,
       ...(protectedSchedule ? { protection: "session-password" as const, ...(!wasProtected ? { lastSuccessAt: 0, lastBackupPath: "" } : {}), lastAttemptAt: 0, lastError: "" }
@@ -625,13 +626,13 @@ export function Settings({
                 const limit = Number(
                   event.target.value,
                 ) as AppSettings["historyLimit"];
-                if (!window.confirm(`Хранить не более ${limit} версий на запись? Более старые версии будут удалены. Текущие записи останутся без изменений.`)) return;
                 void runMaintenance(async () => {
-                await saveSettings({ historyLimit: limit });
-                const removed = await pruneHistory(limit);
-                setMessage(
-                  `Ограничение истории применено: удалено старых версий — ${removed}.`,
-                );
+                  if (!(await confirmAction(`Хранить не более ${limit} версий на запись? Более старые версии будут удалены. Текущие записи останутся без изменений.`))) return;
+                  await saveSettings({ historyLimit: limit });
+                  const removed = await pruneHistory(limit);
+                  setMessage(
+                    `Ограничение истории применено: удалено старых версий — ${removed}.`,
+                  );
                 });
               }}
             >
@@ -761,7 +762,8 @@ export function Settings({
               className="secondary small"
               disabled={!workspaceAccess.editor || policyLoading || Boolean(policyError) || !Number.isInteger(retention) || retention < 1 || retention > 100 || !Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650}
               type="button"
-              onClick={() => { if (!window.confirm("Удалить незакреплённые резервные копии сверх выбранного количества и возраста? Закреплённые копии останутся.")) return; void runMaintenance(async () => {
+              onClick={() => { void runMaintenance(async () => {
+                if (!(await confirmAction("Удалить незакреплённые резервные копии сверх выбранного количества и возраста? Закреплённые копии останутся."))) return;
                 const removed = await rotateBackups(retention, retentionDays);
                 setMessage(
                   `Ротация завершена: удалено ${removed}. Закреплённые копии сохранены.`,
@@ -810,9 +812,9 @@ export function Settings({
                     type="button"
                     onClick={() => void runMaintenance(async () => {
                       if (
-                        !window.confirm(
+                        !(await confirmAction(
                           `Удалить резервную копию ${item.fileName}?`,
-                        )
+                        ))
                       )
                         return;
                       await deleteBackup(item.fileName);
@@ -867,9 +869,9 @@ export function Settings({
               className="secondary danger"
               disabled={!workspaceAccess.editor || maintenanceBusy}
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 if (
-                  window.confirm(
+                  await confirmAction(
                     "Удалить все неподключённые вложения? Текущие записи и история не изменятся.",
                   )
                 )

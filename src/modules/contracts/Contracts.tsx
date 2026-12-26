@@ -1,3 +1,4 @@
+import { confirmAction } from "../../lib/confirmAction";
 import { useDrawerError } from "../../hooks/useDrawerError";
 import { selectableCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
@@ -2375,9 +2376,9 @@ export function ContractEditor({
                     type="button"
                     onClick={async () => {
                       if (
-                        !window.confirm(
+                        !(await confirmAction(
                           "Вернуть договор к этой версии? Текущее состояние останется в истории.",
-                        )
+                        ))
                       )
                         return;
                       const restored =
@@ -2527,9 +2528,9 @@ export function ContractDocumentsEditor({
               type="button"
               aria-label={`Удалить ${document.name || document.type}`}
               disabled={linked?.has(document.id)}
-              onClick={() => {
+              onClick={async () => {
                 if (
-                  window.confirm(
+                  await confirmAction(
                     `Удалить «${document.name || document.type}» из карточки?`,
                   )
                 )

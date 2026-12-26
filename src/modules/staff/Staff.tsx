@@ -1,3 +1,4 @@
+import { confirmAction } from "../../lib/confirmAction";
 import { useDrawerError } from "../../hooks/useDrawerError";
 import { selectableCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
@@ -65,8 +66,11 @@ import {
 } from "./requirements";
 import {
   detectStaffMapping,
+  formatStaffList,
   mapStaffRows,
+  maxStaffExperienceYears,
   staffImportFields,
+  validStaffExperience,
   type StaffImportMapping,
 } from "./import";
 import { compileTerms, prepareTerms } from "../search/terms";
@@ -78,7 +82,7 @@ import { watchWorkspaceRead } from "../../lib/workspaceRefresh";
 import { isCredentialLabel, isProfessionalCertificate, documentMatches, staffWarnings, staffSearchText, matchStaff, matchesStaffAssignmentFilters, type StaffSelectionCriteria } from "./selection";
 import { assignmentCheck, calendarDate, filteredAssignments } from "./selection";
 import { editDocument, isExtension, newCertificateVersion, preserveManualRenewals, resetOwnerProofs } from "./certificateVersions";
-import { mergeImportedStaffData } from "./importUpdate";
+import { mergeImportedStaffData, zeroExperienceConflict, type StaffUpdateReview } from "./importUpdate";
 import { StaffSelectionDocuments, staffDocumentNumber } from "./StaffSelectionDocuments";
 import { pruneStaffDocumentSelection, selectedStaffAttachmentPaths } from "./documentSelection";
 import { staffEmailHint, validateStaffEmail } from "./emailValidation";
@@ -135,8 +139,8 @@ export const normalizeStaffData = (payload: StaffData): StaffData => {
   return { ...source, organizationalAssignments: staffAssignments(source) };
 };
 
-export function mergeStaffImportUpdate(previous: StaffData, imported: StaffData, mapping: StaffImportMapping, sourceRow?: readonly string[]): StaffData {
-  return normalizeStaffData(mergeImportedStaffData(previous, imported, mapping, sourceRow));
+export function mergeStaffImportUpdate(previous: StaffData, imported: StaffData, mapping: StaffImportMapping, sourceRow?: readonly string[], review?: StaffUpdateReview): StaffData {
+  return normalizeStaffData(mergeImportedStaffData(previous, imported, mapping, sourceRow, review));
 }
 const requiredStaffImportFields: ImportRequiredField<StaffData>[] = [
   { key: "fullName", label: "ФИО", missing: (item) => !item.fullName.trim() },
@@ -233,6 +237,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     Map<number, StaffImportOverride>
   >(new Map());
   const [importReport, setImportReport] = useState<string | null>(null);
+  const [zeroDecisions, setZeroDecisions] = useState(new Map<string, "keep" | "replace">());
   const [importSourceIssues, setImportSourceIssues] = useState<string[]>([]);
   const [confirmedImportIssues, setConfirmedImportIssues] = useState<
     Set<string>
@@ -480,8 +485,8 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             assignment.engagementType,
             assignment.status,
             item.primarySpecialization || item.qualification,
-            (item.competencies || []).join(", "),
-            (item.industries || []).join(", "),
+            formatStaffList(item.competencies),
+            formatStaffList(item.industries),
             item.phone,
             item.email,
             item.experienceYears || item.experienceConfirmedZero ? item.experienceYears : "",
@@ -524,8 +529,8 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
             assignment.engagementType,
             assignment.status,
             item.primarySpecialization || item.qualification,
-            (item.competencies || []).join(", "),
-            (item.industries || []).join(", "),
+            formatStaffList(item.competencies),
+            formatStaffList(item.industries),
             item.phone,
             item.email,
             item.experienceYears || item.experienceConfirmedZero ? String(item.experienceYears) : "",
@@ -621,6 +626,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     const path = await chooseOpenPath("Импорт кадров", ["csv", "xlsx"]);
     if (!path) return;
     setImportMode(mode);
+    setZeroDecisions(new Map());
     const [headers, ...rows] = path.toLowerCase().endsWith(".xlsx")
       ? (await readXlsx(path)).rows
       : parseCsv(await readTextFile(path));
@@ -694,12 +700,21 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
   };
 
   const importDataRows = importSource?.rows.filter((row) => row.some((cell) => cell.trim())) || [];
-  const staffUpdate = (item: StaffData, index: number) => {
+  const staffUpdateTarget = (item: StaffData) => {
     let candidates = normalizedRecords.filter((record) => record.payload.fullName.trim().toLocaleLowerCase("ru-RU") === item.fullName.trim().toLocaleLowerCase("ru-RU"));
     if (item.birthDate) candidates = candidates.filter((record) => record.payload.birthDate === item.birthDate);
     if (candidates.length !== 1) throw new Error(`${candidates.length ? "Найдено несколько кадровых карточек" : "Сотрудник не найден"}. Уточните ФИО и дату рождения.`);
-    const previous = candidates[0];
-    const payload = mergeStaffImportUpdate(previous.payload, item, importSource?.mapping || detectStaffMapping([]), importDataRows[index]);
+    return candidates[0];
+  };
+  // A decision applies only to this source row and this version of the matched person.
+  const decisionKey = (previous: StoredRecord<StaffData>, index: number) =>
+    JSON.stringify([index, previous.id, previous.updatedAt, previous.payload.experienceYears, importSource?.mapping.experienceYears]);
+  const staffUpdate = (item: StaffData, index: number) => {
+    const previous = staffUpdateTarget(item);
+    const payload = mergeStaffImportUpdate(previous.payload, item, importSource?.mapping || detectStaffMapping([]), importDataRows[index], {
+      manual: importOverrides.get(index)?.fields,
+      zeroDecision: zeroDecisions.get(decisionKey(previous, index)),
+    });
     return { id: previous.id, title: payload.fullName, payload };
   };
   const staffImportProblems = importRows
@@ -759,6 +774,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     const errors: string[] = [...importSourceIssues];
     const keys = new Set<string>();
     for (const [index, item] of importRows.entries()) {
+      if (!validStaffExperience(item.experienceYears)) errors.push("Строка " + (index + 2) + ": проверьте стаж.");
       const assignment = primaryAssignment(item);
       if (importMode === "add" && (
         !item.fullName || !item.role || !assignment.legalEntity || !assignment.department ||
@@ -1722,6 +1738,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
               (() => {
                 const problem = staffImportReview;
                 const item = problem.item;
+                const target = problem.issues.includes(zeroExperienceConflict) ? staffUpdateTarget(item) : null;
                 const assignment = primaryAssignment(item);
                 const missing = new Set(
                   requiredStaffImportFields
@@ -1748,6 +1765,16 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                         <span key={issue}>{issue}</span>
                       ))}
                     </div>
+                    {target && <div className="button-row">
+                      <button type="button" className="secondary"
+                        onClick={() => setZeroDecisions(current => new Map(current).set(decisionKey(target, problem.index), "keep"))}>
+                        Оставить текущий стаж ({target.payload.experienceYears} лет)
+                      </button>
+                      <button type="button" className="secondary"
+                        onClick={() => setZeroDecisions(current => new Map(current).set(decisionKey(target, problem.index), "replace"))}>
+                        Заменить стаж на ноль
+                      </button>
+                    </div>}
                     <div className="form-grid">
                       {missing.has("fullName") && (
                         <label className="wide">
@@ -2026,6 +2053,11 @@ export function StaffEditor({
     if (emailValidation.error) {
       setError(emailValidation.error);
       setTab("general");
+      return;
+    }
+    if (!validStaffExperience(item.experienceYears)) {
+      setError("Стаж должен быть от 0 до " + maxStaffExperienceYears + " лет.");
+      setTab("experience");
       return;
     }
     const assignments = staffAssignments(item);
@@ -2395,6 +2427,7 @@ export function StaffEditor({
                 Стаж, лет
                 <GroupedNumberInput
                   min="0"
+                  max={maxStaffExperienceYears}
                   step="0.5"
                   value={item.experienceYears}
                   onValueChange={(numberText) =>
@@ -2532,9 +2565,9 @@ export function StaffEditor({
                         type="button"
                         onClick={async () => {
                           if (
-                            !window.confirm(
+                            !(await confirmAction(
                               "Вернуть данные карточки к этой версии? Текущая версия останется в истории.",
-                            )
+                            ))
                           )
                             return;
                           const restored =
@@ -2851,11 +2884,11 @@ function DocumentsEditor({
       `${workspace.root}${separator}${doc.relativePath.replace(/\//g, separator)}`,
     );
   };
-  const removeDocument = (doc: StaffDocument) => {
+  const removeDocument = async (doc: StaffDocument) => {
     if (
-      !window.confirm(
+      !(await confirmAction(
         `Удалить запись «${doc.name || doc.type || "Документ"}» из карточки? Файл будет удалён при очистке непривязанных вложений после сохранения.`,
-      )
+      ))
     )
       return;
     onChange(documents.filter((item) => item.id !== doc.id));

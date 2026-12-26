@@ -1,3 +1,4 @@
+import { confirmAction } from "../../lib/confirmAction";
 import { printablePdfs, ScannerPrintButton } from "./ScannerPrintButton";
 import { ScannerArtwork, ScannerSymbol } from "./ScannerArtwork";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
@@ -621,7 +622,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   const openDocumentPath = async (path: string, preserveRecoveryDraft = false, replacementConfirmed = false) => {
     if (intelligenceOcrBusy.current && !replacementConfirmed) { setError("Дождитесь завершения загрузки документа для OCR, затем замените файл."); return; }
     if (activeJobRef.current || mergeInspecting) { setError("Дождитесь завершения текущей обработки, затем замените файл."); return; }
-    if (dirty && !replacementConfirmed && !window.confirm("В документе есть несохранённые изменения. Открыть другой файл и сбросить их? Исходный файл не изменится.")) return false;
+    if (dirty && !replacementConfirmed && !(await confirmAction("В документе есть несохранённые изменения. Открыть другой файл и сбросить их? Исходный файл не изменится."))) return false;
     intelligenceOcrBridge.current.invalidate();
     historyDocument.current = ""; setFinalPreview(null);
     splitPlan.current = null; setSplitOutcomes([]); setTemplateError(""); setTemplateNotice("");
@@ -636,9 +637,9 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     setInputPath(path); setDocumentName(path.split(/[\\/]/).pop() || path); setPageIndex(0); setPageOrder([]); setOutputPageMode("all"); setOutputPageRange(""); setOutputBlocks([]); setPageRotations({}); setResultPath("", "document"); setResultKind("", "document"); setProgress(null, "document"); setWarnings([], "document"); setFacsimile(null); setSavedFacsimiles([]); setEditingFacsimileId(""); setRedactions([]); setAnnotations([]); setSelectedOverlay(null); setOriginalBytes(0); setEstimatedOutputBytes(0); setSavedResultSize(null); setOcrConfidence(null); setOcrText(""); setLowConfidenceWords([]); viewport.resetView();
     return await makePreview(path, preset, 0, {});
   };
-  const clearDocument = () => {
+  const clearDocument = async () => {
     if (activeJobRef.current || mergeInspecting) return;
-    if (dirty && !window.confirm("Сбросить несохранённые изменения документа? Исходный файл не изменится.")) return;
+    if (dirty && !(await confirmAction("Сбросить несохранённые изменения документа? Исходный файл не изменится."))) return;
     intelligenceOcrBridge.current.invalidate();
     historyDocument.current = ""; setFinalPreview(null); discardDraft();
     splitPlan.current = null; setTemplateError(""); setTemplateNotice("");
@@ -1024,7 +1025,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
 
   const commitFacsimile = async (addAnother: boolean) => {
     if (!documentReady || !facsimile || !facsimileSelection.selection) return;
-    if (!editingFacsimileId && facsimile.applyTo === "all" && pageCount > 1 && !window.confirm(`Зафиксировать факсимиле на всех ${pageCount} страницах?`)) return;
+    if (!editingFacsimileId && facsimile.applyTo === "all" && pageCount > 1 && !(await confirmAction(`Зафиксировать факсимиле на всех ${pageCount} страницах?`))) return;
     lastFacsimileWidth.current = facsimile.width;
     lastFacsimileWidthMm.current = facsimile.width * (pageSizeMm?.[0] || 210);
     const committed = { ...facsimile, lockedSelection: facsimileSelection.selection };
@@ -1124,7 +1125,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
     if (facsimile && !facsimileSelection.selection) { setError(facsimileSelection.error); return; }
     if (outputPageSelection.error) { setError(outputPageSelection.error); return; }
     if (outputBlockSelection.error) { setError(outputBlockSelection.error); return; }
-    if (facsimile?.applyTo === "all" && pageCount > 1 && !window.confirm(`Добавить факсимиле на все ${pageCount} страниц?`)) return;
+    if (facsimile?.applyTo === "all" && pageCount > 1 && !(await confirmAction(`Добавить факсимиле на все ${pageCount} страниц?`))) return;
     const base = scannerSourceStem(documentName);
     const outputDirectory = outputPageMode === "blocks" ? continuation?.directory || await chooseDirectory("Выберите папку для блоков PDF") : null;
     if (outputPageMode === "blocks" && !outputDirectory) return;
@@ -1156,7 +1157,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
         if (!plan) {
           const plannedPaths = await invoke<string[]>("scanner_plan_outputs", { directory: outputDirectory, names: outputBlockSelection.blocks.map((block) => `${base} — ${block.fileName}.pdf`) });
           if (!saveStillCurrent()) return;
-          if (!window.confirm(`Создать ${plannedPaths.length} новых PDF без замены существующих?\n${plannedPaths.slice(0, 20).map((path) => path.split(/[\\/]/).pop()).join("\n")}${plannedPaths.length > 20 ? "\n…" : ""}`)) return;
+          if (!(await confirmAction(`Создать ${plannedPaths.length} новых PDF без замены существующих?\n${plannedPaths.slice(0, 20).map((path) => path.split(/[\\/]/).pop()).join("\n")}${plannedPaths.length > 20 ? "\n…" : ""}`))) return;
           plan = { key: splitKey, directory: outputDirectory, outcomes: plannedPaths.map((path, index) => ({ inputPath, outputPath: path, pages: outputBlockSelection.blocks[index].order, status: "planned" })) };
           splitPlan.current = plan;
         }
