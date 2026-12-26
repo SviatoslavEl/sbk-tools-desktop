@@ -6,6 +6,7 @@ import { NetworkDiagnosticsPanel, NetworkOfflineNotice } from "./modules/setting
 import { networkAccessIsPaused, networkDiagnosticsShortcutLabel, networkPausedMessage, openNetworkDiagnosticsEvent, startNetworkAccessMonitor, subscribeNetworkDiagnosticsShortcut, useNetworkAccess } from "./lib/networkDiagnostics";
 import { AdministrationNotice } from "./components/AdministrationNotice";
 import { ToolIcon } from "./components/ToolIcon";
+import { WorkspaceLocation } from "./components/WorkspaceLocation";
 import { ChatToolContext, type ChatScan } from "./modules/intelligence/chatToolBridge";
 import { GlobalSearch } from "./modules/search/GlobalSearch";
 import { StatusCenter } from "./modules/status/StatusCenter";
@@ -694,7 +695,6 @@ function App() {
       </button>
     );
   };
-  const workspaceName = workspace.root.split(/[\\/]/).filter(Boolean).slice(-2).join(" / ");
   return (
     <WorkspaceAccessProvider
       editor={!networkPaused && workspace.editor}
@@ -731,11 +731,8 @@ function App() {
           <nav className="settings-nav" aria-label="Система">
             {serviceTools.map(navButton)}
           </nav>
-          <button className="sidebar-workspace" type="button" title={`Рабочая папка: ${workspace.root}`} aria-label="Открыть настройки рабочей папки" onClick={() => selectTool("settings")}>
-            <span className={`workspace-dot ${networkPaused || access.unknown ? "is-unknown" : workspace.editor ? "is-editor" : "is-viewer"}`} aria-hidden="true" />
-            <span className="nav-label"><strong>{workspaceName}</strong><small>{accessLabel}</small></span>
-            <ToolIcon name="folder" />
-          </button>
+          <WorkspaceLocation path={workspace.root} mode={accessLabel} onOpen={() => selectTool("settings")}
+            status={networkPaused || access.unknown ? "is-unknown" : workspace.editor ? "is-editor" : "is-viewer"} />
         </aside>
         <main className={`workspace${taskDocumentVisible ? " is-task-document" : ""}`}>
           <header className="topbar">

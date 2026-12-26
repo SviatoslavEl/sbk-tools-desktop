@@ -128,8 +128,42 @@ try {
       await page.locator(".global-search input").first().fill("00042");
       await page.locator(".search-result").first().waitFor();
       await shot("search");
+      if (phase==="current") {
+        const result = page.locator(".global-search-results").getByRole("button", {name:/Договоры.*00042/});
+        assert.equal(await result.count(), 1, "The button must keep its section in the accessible name");
+        assert.ok(await result.locator(".search-result-context").evaluate(el =>
+          getComputedStyle(el).clipPath !== "none" && el.textContent === "Договоры"));
+      }
       await page.keyboard.press("Escape");
       await page.locator(".global-search").waitFor({state:"hidden"});
+      if (phase==="current") {
+        const folder = button("Открыть настройки рабочей папки");
+        const tooltip = page.locator("#sidebar-workspace-path");
+        assert.ok(await folder.locator("strong").evaluate(el => el.scrollHeight <= el.clientHeight + 1));
+        await folder.hover();
+        await tooltip.waitFor();
+        assert.equal(await folder.getAttribute("aria-describedby"), await tooltip.getAttribute("id"));
+        assert.equal(await tooltip.locator("div").textContent(), await folder.locator("strong").textContent());
+        await page.mouse.move(1,1);
+        await tooltip.waitFor({state:"hidden"});
+        await page.locator(".settings-nav button").last().focus();
+        await page.keyboard.press("Tab");
+        await tooltip.waitFor();
+        assert.ok(await folder.evaluate(el => el.matches(":focus-visible")));
+        // Stretch the demo tooltip only, leaving the workspace and saved settings intact.
+        await page.setViewportSize({width:650, height:410});
+        await tooltip.locator("div").evaluate(el => {el.textContent = "Папка/" + "ю".repeat(1600) + "/Данные";});
+        assert.ok(await tooltip.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+            el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight > el.clientHeight;
+        }));
+        await page.keyboard.press("PageDown");
+        assert.ok(await tooltip.evaluate(el => el.scrollTop > 0));
+        await page.keyboard.press("Escape");
+        await tooltip.waitFor({state:"hidden"});
+        assert.ok(await folder.evaluate(el => document.activeElement === el));
+      }
       await page.close();
     }
   }

@@ -91,7 +91,9 @@ export function GlobalSearch({ onClose, onNavigate, initialQuery = "", initialRe
       if (!groups.has(group)) groups.set(group, []);
       groups.get(group)!.push(hit);
     }
-    return [...groups].flatMap(([name, list]) => list.map((hit, i) => ({ hit, heading: i === 0 ? name + " · " + list.length : "" })));
+    return [...groups].flatMap(([name, list]) => list.map((hit, i) => ({
+      hit, heading: i === 0 ? name : "", count: list.length,
+    })));
   }, [results]);
   const hidden = useMemo(() => !results.length && canList && !invalidInn &&
     (tool !== "all" || !archived || field !== "all") && searchEntries(entries, query, "all", true).length > 0,
@@ -140,15 +142,17 @@ export function GlobalSearch({ onClose, onNavigate, initialQuery = "", initialRe
       <p role="status">{loading ? "Читаем данные рабочей папки…" : invalidInn ? "Введите 10 или 12 цифр ИНН." : !canList ? `В индексе ${formatRussianCount(entries.length, ["карточка", "карточки", "карточек"])}. Введите запрос.` : `Найдено: ${results.length}. Индекс обновлён в ${updated}.`}</p>
       {onUseExcerpt && <p className="help-text">Поиск в рабочей папке. В черновик попадёт только выбранный фрагмент. Отправка модели выполняется отдельно.</p>}
       {insertionError && <p className="notice error" role="alert">{insertionError}</p>}
-      <div className="global-search-results">{network.phase === "connected" && grouped.slice(0, 100).map(({ hit, heading }) => {
+      <div className="global-search-results">{network.phase === "connected" && grouped.slice(0, 100).map(({ hit, heading, count }) => {
         const excerpt = onUseExcerpt && chatExcerpt(hit);
+        const label = searchLabels[hit.tool];
+        const repeatsHeading = !hit.archived && heading === label;
         const summary = <>
-          <span className="search-result-kind">{searchLabels[hit.tool]}{hit.archived ? " · Архив — открыть архив" : ""}</span>
+          <span className={repeatsHeading ? "search-result-context" : "search-result-kind"}>{label}{hit.archived ? " · Архив — открыть архив" : ""}</span>
           <strong>{hit.title}</strong>{hit.snippet.trim() !== hit.title.trim() && <span>{hit.snippet}</span>}
           <span className="search-result-kind">{hit.matchReason ?? "Совпадение по выбранному полю"}{hit.restricted ? " · Только для внутренней работы" : ""}</span>
         </>;
         return <div key={`${hit.tool}:${hit.id}`} className="search-result-row">
-          {heading && <h3>{heading}</h3>}
+          {heading && <h3>{heading} · {count}</h3>}
           {onShareRecord ? <div className="search-result">{summary}</div> :
           <button className="search-result" type="button" disabled={adding} onClick={() => {
             if (networkAccessIsPaused()) return;

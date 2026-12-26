@@ -63,6 +63,24 @@ describe("chat registry dialog", () => {
 });
 
 describe("global search index count wording", () => {
+  it("убирает только визуальный повтор под заголовком группы, сохраняя раздел в имени кнопки", () => {
+    state.count = 2;
+    const html = renderToStaticMarkup(<GlobalSearch onClose={vi.fn()} onNavigate={vi.fn()} initialQuery="Карточка" />);
+    expect(html).toContain("<h3>Договоры · 2</h3>");
+    const hits = [...html.matchAll(/<button class="search-result"[^>]*>(.*?)<\/button>/g)].map(m => m[1]);
+    expect(hits).toHaveLength(2);
+    expect(hits[0]).toContain('<span class="search-result-context">Договоры</span>');
+    expect(hits[1]).toContain('<span class="search-result-kind">Договоры</span>');
+  });
+
+  it("оставляет видимым раздел записи под заголовком «Документы»", () => {
+    state.entries = [{ id: "doc", title: "Тест", tool: "contracts", fields: ["[Акт] Приёмка"], updatedAt: "", archived: false }];
+    const html = renderToStaticMarkup(<GlobalSearch onClose={vi.fn()} onNavigate={vi.fn()} initialQuery="Приёмка" />);
+    expect(html).toContain("<h3>Документы · 1</h3>");
+    expect(html).toContain('<span class="search-result-kind">Договоры</span>');
+    expect(html).not.toContain("search-result-context");
+  });
+
   it.each([
     [0, "0 карточек"], [1, "1 карточка"], [2, "2 карточки"],
     [4, "4 карточки"], [5, "5 карточек"], [11, "11 карточек"], [21, "21 карточка"],

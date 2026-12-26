@@ -78,6 +78,15 @@ button.search-result:disabled { color: var(--text-muted); background: var(--surf
 .search-result strong { color: var(--primary-hover); font-size: 14px; font-weight: 600; }
 .search-result > span { min-width: 0; overflow-wrap: anywhere; }
 .search-result-kind { color: var(--text-muted); font-size: 12px; }
+/* Include the group name when a screen reader lists the result buttons in isolation. */
+.search-result-context {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
 .search-result .search-result-kind:first-child {
   width: fit-content;
   max-width: 100%;

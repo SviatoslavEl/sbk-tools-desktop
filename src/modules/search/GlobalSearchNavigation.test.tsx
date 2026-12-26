@@ -115,6 +115,8 @@ it("routes a hidden result through archive when explicitly enabled", async () =>
   const checkbox = nodes().filter(n => n.type === "input")[1];
   checkbox.props.onChange!({ target: { checked: true } }); await flush();
   expect(hits()).toHaveLength(1);
+  const archive = nodes(hits()[0]).find(n => n.props.className === "search-result-kind");
+  expect(text(archive ?? null)).toContain("Закупки · Архив");
   hits()[0].props.onClick!();
   expect(navigate).toHaveBeenCalledExactlyOnceWith("archive", "003");
 });

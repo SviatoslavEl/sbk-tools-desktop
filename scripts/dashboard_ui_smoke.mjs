@@ -183,8 +183,42 @@ async function run(editor) {
       assert.deepEqual(await order(), expected);
     });
   };
-  await move(3, "up");
-  await move(2, "down");
+  // Every block must move both ways, including those initially at the ends.
+  for (const [index, id] of blocks.entries()) {
+    const first = index === 0;
+    await move(index, first ? "down" : "up");
+    await move(index + (first ? 1 : -1), first ? "up" : "down");
+    assert.deepEqual(await order(), blocks);
+    await flip(switchFor(id));
+    await flip(switchFor(id));
+  }
+  const drag = async (from, to) => {
+    const grips = dialog.locator(".home-grip");
+    const expected = await order();
+    const [block] = expected.splice(from, 1);
+    expected.splice(to, 0, block);
+    await check(grips.nth(from), "перетащить " + block, async () => {
+      await hide(dialog.locator(".home-editor-block.moving"));
+      assert.deepEqual(await order(), expected);
+    }, async grip => {
+      await grip.scrollIntoViewIfNeeded();
+      await grips.nth(to).scrollIntoViewIfNeeded();
+      const start = await grip.boundingBox();
+      const end = await grips.nth(to).boundingBox();
+      assert.ok(start && end);
+      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+      await page.mouse.down();
+      try {
+        await dialog.locator(".home-editor-block.moving").waitFor();
+        await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 6 });
+        await dialog.locator('[data-home-row="' + to + '"].' + (to > from ? "after" : "before")).waitFor();
+      } finally {
+        await page.mouse.up();
+      }
+    });
+  };
+  await drag(1, 2);
+  await drag(2, 1);
   await move(1, "up");
   await flip(switchFor("storage"));
   await check(save, "применить и перечитать после перезагрузки", async () => {
@@ -243,6 +277,26 @@ async function run(editor) {
   ]) {
     await check(el(".dashboard-storage > summary"), "раскрыть команды", () => btn(home, label).waitFor());
     await go(btn(home, label), target, destination);
+
+    // Reuse the exact node inventoried inside closed <details>. Once visible,
+    // verify its caption and activate it by keyboard before crediting the command.
+    const storage = el(".dashboard-storage");
+    const command = await storage.locator("button").filter({ hasText: label }).elementHandle();
+    assert.equal(await storage.evaluate(e => e.open), false);
+    await check(command, "Enter, раскрыть и открыть «" + label + "»", async () => {
+      await destination.waitFor();
+      assert.equal(await el(".page-symbol").getAttribute("data-tool"), target);
+      assert.equal(await home.count(), 0);
+    }, async node => {
+      await storage.locator("summary").press("Enter");
+      assert.ok(await storage.evaluate(e => e.open));
+      await btn(home, label).waitFor();
+      assert.ok(await node.isVisible());
+      assert.equal((await node.innerText()).trim(), label);
+      await node.press("Enter");
+    });
+    await command.dispose();
+    await back();
   }
   const task = el("button.dashboard-task");
   const taskDates = () => task.locator("time").evaluateAll(nodes => nodes.map(n => n.dateTime));
@@ -286,6 +340,20 @@ async function run(editor) {
   };
   await paymentDetail(task.filter({ hasText: "00042" }));
   await paymentDetail(el(".dashboard-card").filter({ hasText: "Просроченные оплаты" }).locator("button"));
+  const contract = page.getByRole("dialog", { name: "Карточка договора", exact: true });
+  const ending = el(".dashboard-card").filter({ hasText: "Договоры завершаются" });
+  await check(btn(ending, "00042: 22 дн."), "проверить завершение договора 00042", async () => {
+    await contract.waitFor();
+    assert.equal(await el(".page-symbol").getAttribute("data-tool"), "contracts");
+    assert.equal(await contract.locator("header h2").innerText(), "00042");
+    assert.equal(await contract.getByLabel("Номер *", { exact: true }).inputValue(), "00042");
+    assert.equal(await contract.locator("fieldset.registry-editor-fields").evaluate(e => e.disabled), !editor);
+  });
+  await check(btn(contract, "Закрыть карточку договора"), "вернуться к договорам", async () => {
+    await hide(contract);
+    await el(".contracts-list").waitFor();
+  });
+  await back();
   await go(el(".home-open"), "payments", el(".pay-top"));
   for (const [measure, amount] of [["turnover", "100000,00"], ["overdue", "220000,00"], ["upcoming", "0,00"]]) {
     const tile = el(".home-measure." + measure);
@@ -470,6 +538,37 @@ async function run(editor) {
   }
   assert.deepEqual(await snapshot(), before);
   assert.deepEqual((await read(calendarKey)).filter(r => !r.archived), originalPlans);
+  // Repeat with the sparse fixture used by the independent control inventory.
+  const bidKey = "sbk-tools:records:procurement";
+  const previous = await page.evaluate(key => {
+    const initial = localStorage.getItem(key);
+    localStorage.setItem(key, "[]");
+    return initial;
+  }, bidKey);
+  try {
+    await page.reload();
+    await el(".home-filters .all strong").filter({ hasText: /^1$/ }).waitFor();
+    for (const [period, count] of [["today", 0], ["overdue", 1], ["week", 0], ["all", 1]]) {
+      const control = el(".home-filters button." + period);
+      await check(control, "отбор при одной задаче", async () => {
+        assert.equal(await control.getAttribute("aria-pressed"), "true");
+        assert.equal(await el(".home-filters button[aria-pressed=true]").count(), 1);
+        assert.equal(await control.locator("strong").innerText(), String(count));
+        assert.deepEqual(await taskDates(), count ? ["2026-12-15"] : []);
+        if (count) {
+          assert.match(await task.innerText(), /00042/);
+          assert.equal(await el(".home-tasks-clear").count(), 0);
+        } else {
+          assert.match(await el(".home-tasks-clear").innerText(), /В этой группе нет задач/);
+        }
+      });
+    }
+  } finally {
+    await page.evaluate(({ key, value }) => localStorage.setItem(key, value), { key: bidKey, value: previous });
+  }
+  await page.reload();
+  await ready();
+  assert.deepEqual(await snapshot(), before);
   await page.close();
 }
 try {
