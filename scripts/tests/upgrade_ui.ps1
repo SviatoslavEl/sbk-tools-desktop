@@ -155,9 +155,10 @@ if ($Phase -in @('original','update')) {
   Use-Control 'Перейти в режим просмотра'
   $null = Find-Control 'Войти в режим редактирования'
   foreach ($screen in $routes) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     Use-Control $screen
     $null = Find-Control "Открыть справку: $screen"
-    Write-Host "PASS $Phase viewer route to $screen"
+    Write-Host "PASS $Phase viewer route to $screen in $($clock.ElapsedMilliseconds) ms"
   }
   Use-Control 'Открыть сотрудника Учебная карточка обновления'
   $null = Find-Control 'Закрыть просмотр'

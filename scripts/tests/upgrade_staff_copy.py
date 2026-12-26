@@ -86,7 +86,7 @@ def prepare(source, target):
     print("PASS staff extra separate SQLite copy, 4 employees and 62 certificates")
 
 
-def verify(source, target):
+def verify(source, target, restored=False):
     with closing(read_db(source)) as src, closing(read_db(target)) as dst:
         person, before = check_source(source, src)
         assert dst.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
@@ -99,12 +99,13 @@ def verify(source, target):
         assert rows[CARD] == (TITLE, json.loads(before[-1][2]), 0)
         print("PASS staff extra restore: exact prior payload, original snapshots retained, one new snapshot")
         changes = history(dst, ARCHIVE)
-        assert len(changes) == 1 and changes[0][1] == "archived"
+        assert [c[1] for c in changes] == (["archived", "restored"] if restored else ["archived"])
         for key, row in extra_rows(person).items():
-            assert rows[key] == (row["fullName"], row, int(key == ARCHIVE))
+            assert rows[key] == (row["fullName"], row, int(key == ARCHIVE and not restored))
             if key != ARCHIVE:
                 assert not history(dst, key)
-        print("PASS staff extra archive: exactly one archive event and 3 other active records")
+        print("PASS archive: archived once, restored once, 4 intact cards" if restored else
+              "PASS staff extra archive: exactly one archive event and 3 other active records")
         print("PASS staff extra source and copied attachment intact, synthetic DB integrity ok")
 
 
@@ -124,8 +125,8 @@ def main(action):
         if isolated.exists():
             raise FileExistsError("A fresh personnel test folder is required")
         prepare(source, target)
-    elif action == "verify":
-        verify(source, target)
+    elif action in ("verify", "restored"):
+        verify(source, target, restored=action == "restored")
     else:
         raise ValueError("Unexpected test phase")
 

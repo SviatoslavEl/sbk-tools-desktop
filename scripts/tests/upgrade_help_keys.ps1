@@ -58,9 +58,9 @@ function Invoke-HelpItem([string]$Label) {
     elseif ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand() }
     else { throw "Missing UIA command $Label" }
 }
-function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTab','Esc')][string]$Key, $Kind = $null) {
+function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTab','Esc','Search')][string]$Key, $Kind = $null) {
     $item = Find-HelpItem $Label $Kind
-    $keys = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; Esc='{ESC}' }
+    $keys = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; Esc='{ESC}'; Search='^k' }
     Assert-HelpChild
     if (!$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled -or [SbkTestFocus]::GetForegroundWindow() -ne $handle) {
         throw "BLOCKED keyboard: no focus on the expected $Label before $Key"
@@ -96,6 +96,19 @@ function Test-HelpAndSearch([string]$Mode) {
         throw 'Copied information differs from the read-only text'
     }
     Write-Host "PASS help $Mode Tab, Shift-Tab, Space, reverse focus, Enter and exact clipboard content"
+    $copyButton = Find-HelpItem $copy $button
+    $copyButton.SetFocus()
+    Start-Sleep -Milliseconds 180
+    Test-HelpKey $copy Search $button
+    $null = Find-HelpItem $close $button
+    $field = Find-HelpItem $search $edit
+    if (!$field.Current.HasKeyboardFocus) { throw 'No autofocus on search after Ctrl+K' }
+    Test-HelpKey $search Tab $edit
+    Test-HelpKey 'Раздел' BackTab ([Windows.Automation.ControlType]::ComboBox)
+    Test-HelpKey $search BackTab $edit
+    Test-HelpKey $close Enter $button
+    Find-HelpItem $close $button -Gone
+    Write-Host "PASS help $Mode Ctrl+K, initial focus, Tab, reverse focus, Enter closes via X"
     Invoke-HelpItem 'Глобальный поиск'
     $null = Find-HelpItem $close $button
     $field = Find-HelpItem $search $edit

@@ -243,7 +243,66 @@ function Use-StaffTestMode([string]$Mode) {
     Invoke-StaffTestNode 'Кадры'
     $null = Get-StaffTestNode $row $button
 }
-function Test-StaffTestApp([bool]$Restart) {
+function Test-StaffArchiveReturn {
+    # Never submit the deletion dialog. Test cancellation on an isolated archived copy.
+    foreach ($mode in @('viewer','editor')) {
+        Invoke-StaffTestNode 'Настройки'
+        if ($mode -eq 'viewer') {
+            Invoke-StaffTestNode 'Перейти в режим просмотра'
+            $null = Get-StaffTestNode 'Войти в режим редактирования'
+        } else {
+            Invoke-StaffTestNode 'Войти в режим редактирования'
+            $null = Get-StaffTestNode 'Перейти в режим просмотра'
+        }
+        $time = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-StaffTestNode 'Архив'
+        $null = Get-StaffTestNode $extra
+        Write-Host "PASS archive $mode exact record after $($time.ElapsedMilliseconds) ms"
+        if ($mode -eq 'viewer') {
+            Get-StaffTestNode 'Восстановить' $button -Gone
+            Get-StaffTestNode 'Удалить навсегда' $button -Gone
+            Get-StaffTestNode "Выбрать $extra" ([Windows.Automation.ControlType]::CheckBox) -Gone
+            Write-Host 'PASS archive viewer has no commands to select, restore or delete'
+        }
+    }
+    $remove = 'Закрыть окно «Удалить выбранные записи навсегда?»'
+    $restore = 'Закрыть окно «Восстановить выбранные записи?»'
+    $select = "Выбрать $extra"
+    Invoke-StaffTestNode 'Удалить навсегда' $button
+    $null = Get-StaffTestNode $remove $button
+    Invoke-StaffTestNode 'Отмена' $button
+    Get-StaffTestNode $remove $button -Gone
+    $null = Get-StaffTestNode $extra
+    Invoke-StaffTestNode $select ([Windows.Automation.ControlType]::CheckBox)
+    Invoke-StaffTestNode 'Удалить выбранные' $button
+    Invoke-StaffTestNode $remove $button
+    Get-StaffTestNode $remove $button -Gone
+    Invoke-StaffTestNode 'Восстановить выбранные (1)' $button
+    $null = Get-StaffTestNode $restore $button
+    Invoke-StaffTestNode 'Отмена' $button
+    Get-StaffTestNode $restore $button -Gone
+    $null = Get-StaffTestNode $extra
+    Write-Host 'PASS archive cancellation via button and close, pending selection retained'
+    Invoke-StaffTestNode 'Восстановить выбранные (1)' $button
+    $closeControl = Get-StaffTestNode $restore $button
+    $modal = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($closeControl)
+    $find = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Восстановить'),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$button))
+    for ($i=0; $i -lt 6 -and $modal -and $modal.Current.NativeWindowHandle -ne $handle.ToInt64(); $i++) {
+        $choices = $modal.FindAll($scope,$find)
+        if ($choices.Count -eq 1) { break }
+        $modal = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($modal)
+    }
+    if ($choices.Count -ne 1 -or !$choices[0].Current.IsEnabled) { throw 'Ambiguous modal restore command' }
+    $choices[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $null = Get-StaffTestNode 'В архиве нет записей'
+    Get-StaffTestNode $restore $button -Gone
+    Invoke-StaffTestNode 'Кадры'
+    $null = Get-StaffTestNode $extraEdit $button
+    Write-Host 'PASS archive empty state and restored card visible in staff registry'
+}
+function Test-StaffTestApp([bool]$Restart, [switch]$Archive, [switch]$Restored) {
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
     if (Test-Path -LiteralPath $marker) { throw 'Unexpected GUI marker collision' }
@@ -270,6 +329,17 @@ function Test-StaffTestApp([bool]$Restart) {
         $null = Get-StaffTestNode $editRow $button
         $null = Get-StaffTestNode 'Редактировать сотрудника Учебный аналитик А' $button
         $null = Get-StaffTestNode 'Редактировать сотрудника Учебный аналитик Б' $button
+        if ($Archive) {
+            Test-StaffArchiveReturn
+            return
+        }
+        if ($Restored) {
+            $null = Get-StaffTestNode $extraEdit $button
+            Invoke-StaffTestNode 'Архив'
+            $null = Get-StaffTestNode 'В архиве нет записей'
+            Write-Host 'PASS archive still empty and card active on restart'
+            return
+        }
         if ($Restart) {
             Get-StaffTestNode $extraEdit $button -Gone
             Assert-StaffTestGrade 'Контроль 1'
@@ -322,6 +392,10 @@ try {
     Test-StaffTestApp $true
     python -I $fixtureTool verify
     if ($LASTEXITCODE -ne 0) { throw 'Staff data or history verification failed' }
+    Test-StaffTestApp $true -Archive
+    Test-StaffTestApp $true -Restored
+    python -I $fixtureTool restored
+    if ($LASTEXITCODE -ne 0) { throw 'Archive restoration verification failed' }
     if ($failures.Count) { throw ($failures -join ' | ') }
     Write-Host "PASS staff extra UI and database checks revision=$env:CANDIDATE_COMMIT"
 } finally {
