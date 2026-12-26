@@ -66,6 +66,7 @@ function Invoke-FixtureInstaller(
     [string]$WorkingDirectory = $Stage,
     [switch]$Uninstall,
     [switch]$ShowProgress,
+    [switch]$CancelWizard,
     [Microsoft.Win32.SafeHandles.SafeFileHandle]$TransientLock
 ) {
     Assert-SandboxPath $Executable
@@ -79,10 +80,22 @@ function Invoke-FixtureInstaller(
     # Waiting the original /S-only uninstaller could otherwise report an early
     # success while its temporary child is still deleting the installation.
     $arguments = if ($Uninstall) { '/S _?=' + $Destination }
-                 elseif ($ShowProgress) { '/D=' + $Destination }
+                 elseif ($ShowProgress -or $CancelWizard) { '/D=' + $Destination }
                  else { '/S /D=' + $Destination }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath $Executable -ArgumentList $arguments -WorkingDirectory $WorkingDirectory -PassThru
+    if ($CancelWizard) {
+        try {
+            $update = Test-Path -LiteralPath (Join-Path $Destination 'SBK-Tools-Fast.exe') -PathType Leaf
+            [InstallerRegressionWizard]::Cancel($process, $update)
+        } catch {
+            if (-not $process.HasExited) {
+                $process.Kill($true)
+                [void]$process.WaitForExit(10000)
+            }
+            throw
+        }
+    }
     if ($null -ne $TransientLock) {
         # Keep the handle until --check actually runs, even on a cold runner.
         $preflightStarted = $false
@@ -123,7 +136,10 @@ function Invoke-FixtureInstaller(
     if ($null -ne $TransientLock) {
         Assert-True $heldDuringCheck "$Name did not remain active through the brief lock at preflight"
     }
-    if ($ExpectSuccess) {
+    if ($CancelWizard) {
+        Assert-True ($process.ExitCode -eq 1) "$Name did not exit with the NSIS user cancellation code"
+        Assert-True ($message.Contains('Installer initialized.') -and -not $message.Contains('Extractor ')) 'Cancelled wizard started extraction'
+    } elseif ($ExpectSuccess) {
         Assert-True ($process.ExitCode -eq 0) "$Name failed with exit $($process.ExitCode): $message"
     } else {
         Assert-True ($process.ExitCode -ne 0) "$Name unexpectedly succeeded despite the fixture conflict"
@@ -139,6 +155,10 @@ function New-InstalledFixture([string]$Name) {
     Assert-True (Test-Path -LiteralPath (Join-Path $destination '.sbk-tools-fast-installation')) 'Installation marker is missing'
     New-Item -ItemType Directory -Path (Join-Path $destination 'ProductData') | Out-Null
     [IO.File]::WriteAllText((Join-Path $destination 'ProductData\preserve.txt'), "synthetic database sentinel: $Name")
+    New-Item -ItemType Directory -Path (Join-Path $destination 'ProductData\attachments') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $destination 'ProductData\attachments\Акт.txt'), "synthetic attachment: $Name")
+    [IO.File]::WriteAllText((Join-Path $destination 'ProductData\settings.json'), '{"theme":"dark","scale":125}')
+    [IO.File]::WriteAllText((Join-Path $destination 'ProductData\records.json'), '[{"id":"QA-1","amount":100000}]')
     [IO.File]::WriteAllText((Join-Path $destination 'user-owned.txt'), "unknown user file: $Name")
     New-Item -ItemType Directory -Path (Join-Path $destination 'user-documents') | Out-Null
     [IO.File]::WriteAllText((Join-Path $destination 'user-documents\preserve.txt'), "unknown user folder: $Name")
@@ -348,6 +368,26 @@ public static class InstallerRegressionShortcuts {
     }
 }
 '@
+
+    Test-Case 'cancel-fresh-install-from-wizard' {
+        $destination = Join-Path $Sandbox 'cancel-fresh'
+        Invoke-FixtureInstaller 'cancel-fresh' $Installer $destination -CancelWizard
+        Assert-True (-not (Test-Path -LiteralPath $destination)) 'Cancelled setup created the installation folder'
+        Assert-NoTransactionDebris $destination
+    }
+
+    Test-Case 'cancel-update-preserves-tree-and-allows-retry' {
+        $destination = New-InstalledFixture 'cancel-update'
+        Mark-OldProgram $destination
+        $before = Get-TreeSnapshot $destination
+        $preserved = Get-UserDataSnapshot $destination
+        Invoke-FixtureInstaller 'cancel-update' $Installer $destination -CancelWizard
+        Assert-True ((Get-TreeSnapshot $destination) -eq $before) 'Cancelled update changed the installation'
+        Assert-NoTransactionDebris $destination
+        Assert-ProductDisplayName $destination
+        Invoke-FixtureInstaller 'update-after-cancel' $Installer $destination
+        Assert-Upgraded $destination $preserved
+    }
 
     Test-Case 'gui-subsystems-and-live-installer-progress' {
         # The disposable probe skips wizard prompts, never the InstFiles page.

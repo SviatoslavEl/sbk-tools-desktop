@@ -1,0 +1,105 @@
+import { collectInteractions,emitQa } from "./interaction_probe.mjs";
+import { createRequire } from "node:module";
+import assert from "node:assert/strict";
+const {chromium}=createRequire(import.meta.url)("playwright");
+const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});
+const results=[], errors=[];
+try {
+  for (const editor of [false,true]) {
+    const page=await browser.newPage({viewport:{width:1366,height:768},timezoneId:"Europe/Moscow",locale:"ru-RU"});
+    await collectInteractions(page);
+    page.setDefaultTimeout(7500);
+    page.on("pageerror", e=>errors.push(String(e)));
+    if (!editor) await page.route(/\/src\/lib\/storage\.ts(?:\?.*)?$/,async route=>{
+      const response=await route.fetch();
+      const body=(await response.text()).replace("editor: true,","editor: false,");
+      await route.fulfill({response,body});
+    });
+    await page.goto("http://127.0.0.1:1428");
+    await page.locator(".dashboard-module").waitFor();
+    const before=await page.evaluate(async()=>{
+      const { demoProcurements } = await import("/src/modules/procurement/demo.ts");
+      const rows=demoProcurements().map(({id,item},i)=>{
+        const title="Учебная заявка 00"+(i+1);
+        return {id,title,payload:{...item,name:title},archived:false,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+      });
+      localStorage.setItem("sbk-tools:records:procurement",JSON.stringify(rows));
+      return JSON.stringify(rows);
+    });
+    await page.reload();
+    await page.locator(".dashboard-module").waitFor();
+    assert.equal(await page.locator(".workspace-access-chip strong").innerText(),editor?"Режим редактора":"Режим просмотра");
+    const selectors=".sidebar nav button[aria-label]";
+    const labels=await page.locator(selectors).evaluateAll(elements=>elements.map(e=>e.getAttribute("aria-label")));
+    assert.equal(labels.length,14);
+    const nav=label=>page.locator(".sidebar nav").getByRole("button",{name:label,exact:true});
+    const active=()=>page.locator(".page-symbol").getAttribute("data-tool");
+    const click=async (button,assertion)=>{
+      const key=await button.evaluate(e=>window.qaTarget(e));
+      await button.click();
+      await assertion();
+      results.push([...key,"click",1366,768]);
+    };
+    for (const label of labels) {
+      await nav(label).click();
+      assert.equal(await nav(label).getAttribute("aria-current"),"page");
+      const id=await active();
+      const title=await page.locator(".topbar h1").textContent();
+      console.log("Checking navigation",editor,label,title);
+      for (const command of labels) {
+        const button=nav(command);
+        await click(button,async()=>{
+          assert.equal(await page.locator(".sidebar nav [aria-current=page]").getAttribute("aria-label"),command);
+          assert.equal(await page.locator(".sidebar nav [aria-current=page]").count(),1);
+          assert.equal((await active())===id,label===command);
+          assert.ok(await page.locator(".topbar h1").textContent());
+        });
+        if(command!==label)await nav(label).click();
+        assert.equal(await active(),id);
+      }
+      const toggle=page.locator(".collapse-button");
+      for(const value of ["false","true"])await click(toggle,async()=>assert.equal(await toggle.getAttribute("aria-expanded"),value));
+      for(const [selector,expected] of [[".global-search-button","Поиск по рабочей папке"],[".network-diagnostics-button","Связь и диагностика"],[".help-button","Справка: "+title]]){
+        const opener=page.locator(selector);
+        await click(opener,async()=>{
+          const dialog=page.getByRole("dialog",{name:expected,exact:true});
+          await dialog.waitFor();
+          assert.ok((await dialog.innerText()).length>expected.length);
+          await page.keyboard.press("Escape");
+          await dialog.waitFor({state:"hidden"});
+          assert.equal(await active(),id);
+        });
+      }
+      for(const control of [".sidebar-workspace",".workspace-access-chip"]){
+        await click(page.locator(control),async()=>assert.equal(await active(),"settings"));
+        await nav(label).click();
+        assert.equal(await active(),id);
+      }
+    }
+    for (const i of [1,2,3]){
+      await nav("Главная").click();
+      await page.keyboard.press("Control+k");
+      const search=page.locator(".global-search");
+      await search.locator("input").first().fill("Учебная заявка");
+      await search.locator("select").first().selectOption("procurement");
+      await search.locator(".search-result").nth(2).waitFor();
+      const title="Учебная заявка 00"+i;
+      await click(search.locator(".search-result").nth(i-1),async()=>{
+        await page.locator(".procurement-drawer").waitFor();
+        assert.equal(await page.locator(".bid-heading h2").innerText(),title);
+        assert.equal(await page.locator(".procurement-fields").evaluate(e=>e.disabled),!editor);
+        await page.getByRole("button",{name:"Закрыть карточку закупки"}).click();
+        await page.locator(".procurement-drawer").waitFor({state:"hidden"});
+        assert.equal(await active(),"procurement");
+      });
+      console.log("Opened correct procurement",title,editor);
+    }
+    assert.equal(await page.evaluate(()=>localStorage.getItem("sbk-tools:records:procurement")),before);
+    await page.close();
+  }
+  assert.deepEqual(errors,[]);
+  assert.equal(results.length,(14*21+3)*2);
+} finally {
+  emitQa("QA_VERIFIED",results);
+  await browser.close();
+}

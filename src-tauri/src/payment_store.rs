@@ -575,6 +575,11 @@ mod tests {
     #[ignore]
     fn write_payment_example() {
         let input = PathBuf::from(std::env::var("SBK_PAYMENT_FIXTURE").unwrap());
+        let (_, seed) = seed_payment_workspace(&input);
+        assert_eq!(seed["ledger"]["operations"].as_array().unwrap().len(), 2);
+    }
+
+    fn seed_payment_workspace(input: &Path) -> (PathBuf, Value) {
         let root = input.parent().unwrap().join("demo-workspace");
         assert!(root.canonicalize().is_err());
         fs::create_dir(&root).unwrap();
@@ -598,12 +603,78 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(
-            read(&db).unwrap().unwrap()["operations"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(read(&db).unwrap().unwrap(), seed["ledger"]);
+        (root, seed)
+    }
+
+    /// Replay the same requests the UI submits, in a fresh test database only.
+    #[test]
+    #[ignore = "Run scripts/payment_acceptance.ts first; see its header"]
+    fn replay_payment_case() {
+        let dir = PathBuf::from(std::env::var_os("SBK_PAYMENT_CASE").unwrap());
+        let (root, seed) = seed_payment_workspace(&dir.join("case.json"));
+        let mut states = Vec::new();
+        let mut record = seed["records"][0].clone();
+        for (index, request) in seed["requests"].as_array().unwrap().iter().enumerate() {
+            let mut input = request.clone();
+            input["root"] = json!(root);
+            input["records"][0]["expectedUpdatedAt"] = record["updatedAt"].clone();
+            let req = || serde_json::from_value::<Request>(input.clone()).unwrap();
+            let version = (index + 1) as u64;
+            {
+                let viewer = Workspace::for_test(root.clone(), false);
+                assert!(apply(&viewer, req()).is_err());
+                let editor = Workspace::for_test(root.clone(), true);
+                assert_eq!(apply(&editor, req()).unwrap(), version);
+                assert_eq!(apply(&editor, req()).unwrap_err(), CONFLICT);
+            }
+            let db = open_database_read_only(&root, MODULE).unwrap();
+            let mut ledger = read(&db).unwrap().unwrap();
+            assert_eq!(ledger["revision"], version);
+            assert_eq!(ledger["audit"].as_array().unwrap().len(), index + 1);
+            // Do not write real author names to the synthetic verification data.
+            ledger["audit"] = json!([]);
+            let (payload, updated): (String, String) = db
+                .query_row(
+                    "SELECT payload,updated_at FROM records WHERE id=?1 AND archived=0",
+                    [record["id"].as_str().unwrap()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            record["payload"] = serde_json::from_str(&payload).unwrap();
+            record["updatedAt"] = json!(updated);
+            let cards: String = db
+                .query_row(
+                    "SELECT payload FROM drafts WHERE key=?1",
+                    [COMPANY_DIRECTORY_DRAFT_KEY],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let clients: Value = serde_json::from_str(&cards).unwrap();
+            assert_eq!(clients, seed["companies"]);
+            assert!(
+                clients["companies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == record["payload"]["customerCompanyId"]
+                        && c["name"] == record["payload"]["customer"])
+            );
+            let history: u64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM history WHERE record_id=?1",
+                    [record["id"].as_str().unwrap()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(history, version);
+            states.push(json!({"record":record,"ledger":ledger}));
+            println!(
+                "reopened revision {version}, paid {}, {history} saved revisions",
+                record["payload"]["paidAmount"]
+            );
+        }
+        let output = fs::File::create_new(dir.join("reopened.json")).unwrap();
+        serde_json::to_writer(output, &states).unwrap();
     }
 }

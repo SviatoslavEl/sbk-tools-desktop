@@ -25,6 +25,7 @@ export async function collectInteractions(page) {
       const tool=document.querySelector(".page-symbol")?.dataset.tool||"global";
       return [tool, mode, compact(areaTitle), e.tagName==="INPUT"?e.type:e.tagName.toLowerCase(), compact(label)];
     }
+    window.qaTarget=describe;
     window.qaControls=()=>Array.from(document.querySelectorAll(selector)).filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=="hidden").map(e=>[...describe(e),e.matches(":disabled")||!!e.closest("[inert]")?"недоступен":"доступен",innerWidth,innerHeight]);
     for(const action of ["click","change","input","toggle"]) document.addEventListener(action, event=>{
       const e=event.target?.closest?.(selector);
