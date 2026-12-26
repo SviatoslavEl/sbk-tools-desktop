@@ -23,8 +23,14 @@ function Use-Control([string]$Label) {
   $handler = $null
   if ($control.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$handler)) {
     $handler.Invoke()
+  } elseif ($control.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$handler)) {
+    $handler.Toggle()
+  } elseif ($control.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$handler)) {
+    $handler.Expand()
+  } elseif ($control.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$handler)) {
+    $handler.Select()
   } else {
-    $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    throw "Unsupported command: $Label ($($control.Current.ControlType.ProgrammaticName))"
   }
 }
 function Assert-Detail([string]$Expected) {
