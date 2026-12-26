@@ -9,13 +9,13 @@ export const staffImportFields: Array<[StaffImportField, string, string[]]> = [
   ["fullName", "ФИО *", ["фио", "сотрудник", "имя"]], ["birthDate", "Дата рождения", ["дата рождения", "рождение"]],
   ["role", "Должность / роль *", ["должность", "роль", "должность / роль"]], ["grade", "Грейд", ["грейд", "уровень"]],
   ["primarySpecialization", "Основная специализация", ["основная специализация"]], ["additionalSpecializations", "Дополнительные специализации", ["дополнительные специализации"]],
-  ["competencies", "Ключевые компетенции", ["ключевые компетенции"]], ["industries", "Отраслевой опыт", ["отраслевой опыт", "отрасли"]],
+  ["competencies", "Ключевые компетенции", ["ключевые компетенции", "компетенции"]], ["industries", "Отраслевой опыт", ["отраслевой опыт", "отрасли"]],
   ["skills", "Навыки", ["навыки"]], ["qualification", "Квалификация", ["квалификация", "специализация"]],
   ["basis", "Основание", ["основание", "тип сотрудничества"]], ["basisOther", "Пояснение основания", ["пояснение основания", "иное основание"]],
   ["basisNumber", "Реквизиты основания", ["реквизиты основания", "номер основания", "договор"]], ["legalEntity", "Юрлицо", ["юрлицо", "юридическое лицо", "организация работодателя"]],
   ["department", "Отдел", ["отдел", "подразделение", "департамент"]], ["startDate", "Начало", ["начало", "дата начала"]], ["endDate", "Окончание", ["окончание", "дата окончания"]],
   ["status", "Статус", ["статус", "рабочий статус"]], ["phone", "Телефон", ["телефон", "phone"]], ["email", "Email", ["email", "электронная почта", "почта"]],
-  ["contacts", "Контакты", ["контакты"]], ["experienceYears", "Стаж, лет", ["стаж* (вспом.), лет", "стаж (вспом.), лет", "стаж*"]], ["experienceText", "Описание стажа", ["стаж, лет", "описание стажа", "текстовый стаж"]],
+  ["contacts", "Контакты", ["контакты"]], ["experienceYears", "Стаж, лет", ["стаж* (вспом.), лет", "стаж (вспом.), лет", "стаж*", "стаж"]], ["experienceText", "Описание стажа", ["стаж, лет", "описание стажа", "текстовый стаж"]],
   ["certificates", "Сертификаты", ["сертификаты"]], ["certificateStatuses", "Сроки сертификатов", ["срок действия сертификатов", "сроки сертификатов"]],
   ["education", "Образование", ["образование"]], ["location", "Город / страна", ["город / страна", "город", "локация"]], ["travelReadiness", "Командировки", ["готовность к командировкам", "командировки"]],
   ["availableFrom", "Доступен с", ["доступен с", "занятость с"]], ["availableTo", "Доступен до", ["доступен до", "занятость до"]],
@@ -25,6 +25,15 @@ export const staffImportFields: Array<[StaffImportField, string, string[]]> = [
 
 const normalized = (value: string) => value.toLowerCase().trim().replace(/\s+/g, " ");
 const lines = (value: string) => value.split(/\r?\n|;/).map((entry) => entry.trim()).filter((entry) => entry && !/^не указано$/i.test(entry));
+// Registry exports join these two lists with ", ". Preserve explicit separators
+// from external workbooks, including commas within a semicolon-delimited item.
+const registryList = (value: string) => lines(/[;\r\n]/.test(value) ? value : value.replace(/,\s+/g, ";"));
+function yearsFrom(value: string) {
+  // A date, date range or certificate code is not a number of years.
+  const years = value.match(/^(\d{1,3}(?:[.,]\d+)?)$/)
+    ?? value.match(/(?:^|\s)(\d{1,3}(?:[.,]\d+)?)\+?\s*(?:лет|год(?:а|ов)?)(?!\p{L})/iu);
+  return years ? Number(years[1].replace(",", ".")) : undefined;
+}
 const certificateValidity = (status: string) => {
   if (/бессроч/u.test(status.toLowerCase())) return { unlimited: true, expiresDate: "" };
   const iso = status.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
@@ -36,7 +45,12 @@ const certificateValidity = (status: string) => {
 };
 
 export function detectStaffMapping(headers: string[]): StaffImportMapping {
-  return Object.fromEntries(staffImportFields.map(([key, , aliases]) => [key, headers.findIndex((header) => aliases.some((alias) => normalized(header) === normalized(alias))) ])) as StaffImportMapping;
+  const names = headers.map(normalized);
+  // Match whole captions. Prefer a specific alias (e.g. the legacy helper
+  // column for years) over a generic one regardless of spreadsheet order.
+  return Object.fromEntries(staffImportFields.map(([key, , aliases]) => [
+    key, aliases.map(alias => names.indexOf(normalized(alias))).find(index => index >= 0) ?? -1,
+  ])) as StaffImportMapping;
 }
 
 export function mapStaffRows(rows: string[][], mapping: StaffImportMapping, defaults: StaffImportDefaults = { legalEntity: "", department: "", basis: "Трудовой договор", status: "Не указано" }): { items: StaffData[]; issues: string[] } {
@@ -49,14 +63,19 @@ export function mapStaffRows(rows: string[][], mapping: StaffImportMapping, defa
     if (rawStatus && !workStatuses.includes(rawStatus as never)) issues.push(`Строка ${rowIndex + 2}: неизвестный статус «${rawStatus}»`);
     const contacts = value(row, "contacts");
     const email = value(row, "email") || contacts.match(/[\w.+-]+@[\w.-]+\.[A-Za-zА-Яа-я]{2,}/)?.[0] || "";
-    const phone = value(row, "phone") || contacts.match(/(?:\+7|8)[\d ()-]{9,}/)?.[0]?.trim() || "";
+    // CSV escapes a leading plus for spreadsheet safety. Undo only the numeric phone case.
+    const phone = value(row, "phone").replace(/^'(?=\+\d[\d ()-]*$)/, "") || contacts.match(/(?:\+7|8)[\d ()-]{9,}/)?.[0]?.trim() || "";
     const primarySpecialization = value(row, "primarySpecialization") || value(row, "qualification");
     const additionalSpecializations = lines(value(row, "additionalSpecializations"));
-    const competencies = lines(value(row, "competencies"));
-    const industries = lines(value(row, "industries"));
+    const competencies = registryList(value(row, "competencies"));
+    const industries = registryList(value(row, "industries"));
     const skillValues = [...lines(value(row, "skills")), ...additionalSpecializations, ...competencies];
-    const rawExperience = value(row, "experienceYears") || value(row, "experienceText");
-    const experienceYears = Number(rawExperience.replace(",", ".")) || Number(rawExperience.match(/\d+(?:[.,]\d+)?/)?.[0]?.replace(",", ".")) || 0;
+    const numericExperience = value(row, "experienceYears");
+    const experienceNotes = value(row, "experienceText");
+    const years = yearsFrom(numericExperience || experienceNotes);
+    if (numericExperience && years === undefined) {
+      issues.push("Строка " + (rowIndex + 2) + ": проверьте стаж. Укажите число лет или оставьте поле пустым.");
+    }
     const certificateNames = lines(value(row, "certificates"));
     // Statuses are positional. Removing an empty/unknown item would shift the
     // next certificate's expiry onto the previous certificate.
@@ -73,7 +92,9 @@ export function mapStaffRows(rows: string[][], mapping: StaffImportMapping, defa
       skills: [...new Set(skillValues)], qualification: primarySpecialization, primarySpecialization, additionalSpecializations, competencies, industries,
       location: value(row, "location"), travelReadiness: value(row, "travelReadiness"), organizationalAssignments: [assignment],
       basis, basisOther: value(row, "basisOther"), basisNumber: value(row, "basisNumber"), startDate: value(row, "startDate"), endDate: value(row, "endDate"), status,
-      phone, email, experienceYears, experienceNotes: value(row, "experienceText") || rawExperience, availableFrom: value(row, "availableFrom"), availableTo: value(row, "availableTo"),
+      phone, email, experienceYears: years ?? 0, experienceNotes,
+      ...(years === 0 && numericExperience ? { experienceConfirmedZero: true } : {}),
+      availableFrom: value(row, "availableFrom"), availableTo: value(row, "availableTo"),
       hourlyRate: Number(value(row, "hourlyRate").replace(",", ".")) || 0, disclosureAllowed: /^(да|yes|true|1)$/i.test(value(row, "disclosureAllowed")), documents,
       notes: [value(row, "notes"), contacts && !email && !phone ? `Исходные контакты: ${contacts}` : ""].filter(Boolean).join("\n"),
     };

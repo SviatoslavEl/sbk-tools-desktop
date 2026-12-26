@@ -23,7 +23,11 @@ export function mergeImportedStaffData(previous: StaffData, imported: StaffData,
     if (imported.phone.trim()) next.phone = imported.phone;
     if (imported.email.trim()) next.email = imported.email;
   }
-  copy("experienceYears", "experienceYears"); copy("experienceText", "experienceNotes"); copy("availableFrom", "availableFrom"); copy("availableTo", "availableTo");
+  if (supplied("experienceYears", imported.experienceYears) && (imported.experienceYears > 0 || imported.experienceConfirmedZero)) {
+    next.experienceYears = imported.experienceYears;
+    next.experienceConfirmedZero = imported.experienceYears === 0;
+  }
+  copy("experienceText", "experienceNotes"); copy("availableFrom", "availableFrom"); copy("availableTo", "availableTo");
   copy("hourlyRate", "hourlyRate"); copy("disclosureAllowed", "disclosureAllowed"); copy("notes", "notes");
   const assignmentFields: Array<keyof StaffImportMapping> = ["legalEntity", "department", "role", "basis", "basisOther", "basisNumber", "startDate", "endDate", "status"];
   if (assignmentFields.some((field) => mapping[field] >= 0)) {
