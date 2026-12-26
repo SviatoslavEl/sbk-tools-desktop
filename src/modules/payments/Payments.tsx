@@ -1,3 +1,4 @@
+import { CurrencyReview, currencyPanel } from "./CurrencyReview";
 import { saveChartPdf, type ChartPdfPanel } from "../../lib/chartPdf";
 import { paymentReport } from "./paymentReport";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -80,7 +81,8 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
       : currencies.includes("RUB")
         ? "RUB"
         : (currencies[0] ?? "RUB");
-  const validCurrency = filter.currency === "?" ? "" : currency;
+  const validCurrency = filter.currency === "?" && currencies.includes("") ? "" : currency;
+  const missingCurrency = live.filter((c) => !c.currency && !c.excluded).length;
   const all = !filter.customer && !filter.performer && !filter.manager && !filter.quick.length;
   const raw = useMemo(
     () =>
@@ -220,7 +222,7 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
   const [writingPdf, setWritingPdf] = useState(false);
   async function savePdf() {
     const t = visible.totals[0];
-    if (!t?.count || !pdf.current || invalid || writing || writingPdf || busy || store.error || store.stale) return;
+    if (!t?.count || (t.currency && !pdf.current) || invalid || writing || writingPdf || busy || store.error || store.stale) return;
     const filters = hidden
       ? []
       : [
@@ -233,7 +235,8 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
     report("");
     setWritingPdf(true);
     try {
-      const current = paymentReport(visible, pdf.current(), hidden, filters, charts);
+      const panels = t.currency ? pdf.current!() : [currencyPanel(visible.contracts, meeting || hidden)];
+      const current = paymentReport(visible, panels, hidden, filters, charts);
       const path = await saveChartPdf(
         current,
         "Контроль_оплат_" + (charts ? "графики_" : "сводка_") + visible.date + ".pdf",
@@ -322,7 +325,7 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
       {meeting ? (
         <div className="pay-heading">
           <div>
-            <h2>Контроль оплат · {validCurrency}</h2>
+            <h2>Контроль оплат · {validCurrency || "Валюта не указана"}</h2>
             <small>
               На {dateText(date)} · {dateText(query.from)} — {dateText(query.to)}
             </small>
@@ -364,7 +367,12 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
               ))}
             </div>
           ) : (
-            <b>Этапы и оплаты</b>
+            <div className="pay-detail-title">
+              <b>Этапы и оплаты</b>
+              <small role="status" title={store.cacheNotice}>
+                {store.stale ? (store.refreshing ? "Обновление…" : "Данные устарели") : store.cacheNotice}
+              </small>
+            </div>
           )}
           {charts && !contract && (
             <button className="secondary" aria-expanded={expandFilters} onClick={() => toggleFilters(!expandFilters)}>
@@ -412,8 +420,15 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
           {!invalid && (
             <small>
               {dateText(period.from)} — {dateText(period.to)}
-              {date === today && " · на " + dateText(date)} · {validCurrency}
+              {date === today && " · на " + dateText(date)} · {validCurrency || "Валюта не указана"}
             </small>
+          )}
+          {missingCurrency > 0 && currencies.length > 1 && (
+            <button className="secondary" onClick={() =>
+              apply({ ...filter, currency: validCurrency ? "?" : currencies.includes("RUB") ? "RUB" : currencies.find(Boolean)! })
+            }>
+              {validCurrency ? "Без валюты · " + missingCurrency : "К договорам в " + (currencies.includes("RUB") ? "RUB" : currencies.find(Boolean))}
+            </button>
           )}
           <button className="secondary" aria-expanded={summaryExpanded} onClick={() => showFilters(!summaryExpanded)}>
             {summaryExpanded ? "Свернуть фильтры" : "Период и фильтры"}
@@ -495,7 +510,7 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
               <select value={validCurrency || "?"} onChange={(e) => apply({ ...filter, currency: e.target.value })}>
                 {(currencies.length ? currencies : ["RUB"]).map((v) => (
                   <option key={v} value={v || "?"}>
-                    {v || "Нет"}
+                    {v || "Не указана"}
                   </option>
                 ))}
               </select>
@@ -528,7 +543,7 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
         </>
       )}
       {store.loading && <p role="status">Загружаем договоры и журнал поступлений…</p>}
-      {!meeting && store.stale && store.cacheNotice && <p role="status">{store.cacheNotice}</p>}
+      {!contract && !meeting && store.stale && store.cacheNotice && <p role="status">{store.cacheNotice}</p>}
       {!meeting && store.error && (
         <p role="alert">
           {store.error}{" "}
@@ -569,6 +584,7 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
                 commit={commit}
                 onClose={close}
                 editable={allow}
+                refreshing={store.stale && !invalid && date === today}
                 hidden={hidden}
                 meeting={meeting}
                 stageId={contract?.stageId}
@@ -579,6 +595,8 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
               <button className="secondary" onClick={close}>
                 Договор недоступен · вернуться
               </button>
+            ) : (summary || charts || meeting) && visible.totals[0]?.currency === "" ? (
+              <CurrencyReview contracts={visible.contracts} open={open} meeting={meeting || hidden} />
             ) : charts ? (
               <PaymentCharts key={String(hidden)} {...overviewProps} hidden={hidden} />
             ) : meeting || tab === "Сводка" ? (

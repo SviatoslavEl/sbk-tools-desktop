@@ -1,6 +1,6 @@
 //! An export is a dated snapshot. The TS calculation engine supplies amounts in
 //! minor units. Only our own SUM/variance formulas ever pass through Excel's parser.
-use crate::{AppState, company_excel, network_diagnostics, open_database_read_only};
+use crate::{company_excel, network_diagnostics, open_database_read_only, AppState};
 use calamine::{Data, DataType, Reader};
 use rusqlite::Connection;
 use rust_xlsxwriter::{
@@ -429,7 +429,15 @@ fn section(book: &mut Workbook, sheet: &Section, report: &Report) -> Result<(), 
         0,
         0,
         last_col,
-        &format!("{}   ·   {}", sheet.name, report.currency),
+        &format!(
+            "{}   ·   {}",
+            sheet.name,
+            if report.currency.trim().is_empty() {
+                "Валюта не указана"
+            } else {
+                &report.currency
+            }
+        ),
         &band(DARK).set_font_size(13),
     )?;
     ws.merge_range(
@@ -511,7 +519,7 @@ fn section(book: &mut Workbook, sheet: &Section, report: &Report) -> Result<(), 
                 }
                 CellType::Money | CellType::Count => {
                     let value = v.as_i64().ok_or_else(err)?;
-                    if c.sum {
+                    if c.sum && (c.kind != CellType::Money || !report.currency.trim().is_empty()) {
                         let sum = sums[k].unwrap_or(0i64).checked_add(value).ok_or_else(err)?;
                         sums[k] = Some(sum);
                     }
@@ -590,9 +598,14 @@ fn make_book(report: &Report) -> Result<Workbook, XlsxError> {
         return Err(invalid("Отчёт не содержит обязательных данных."));
     }
     let mut book = Workbook::new();
-    summary(&mut book, report)?;
+    let with_totals = !report.currency.trim().is_empty();
+    if with_totals {
+        summary(&mut book, report)?;
+    }
     section(&mut book, &report.sections[0], report)?;
-    data_sheet(&mut book, report)?;
+    if with_totals {
+        data_sheet(&mut book, report)?;
+    }
     for sheet in report.sections.iter().skip(1) {
         section(&mut book, sheet, report)?;
     }

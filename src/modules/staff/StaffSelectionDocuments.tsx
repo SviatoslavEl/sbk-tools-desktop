@@ -4,6 +4,7 @@ import { selectedStaffAttachmentPaths, staffDocumentOptions } from "./documentSe
 import "./staff-selection-documents.css";
 
 const categories: Record<StaffDocument["category"], string> = { certificate: "Сертификат", education: "Диплом / образование", contract: "Договор", permit: "Удостоверение / допуск", other: "Прочий документ" };
+export const staffDocumentNumber = (value: string) => "№ " + (value?.trim().replace(/^(?:№\s*)+/u, "") || "не указан");
 const date = (value: string) => value ? new Date(`${value}T00:00:00`).toLocaleDateString("ru-RU") : "не указан";
 
 export function StaffSelectionDocuments({ records, selected, onChange }: {
@@ -29,7 +30,7 @@ export function StaffSelectionDocuments({ records, selected, onChange }: {
         {!group.length && <p className="help-text">Документы не добавлены.</p>}
         {group.map(({ document, key, selectable }) => <label key={key} className={`staff-document-selection-row${selectable ? "" : " unavailable"}`}>
           <input type="checkbox" aria-label={`Включить: ${record.payload.fullName} — ${document.name || document.type || categories[document.category]}`} checked={selectable && selected.has(key)} disabled={!selectable} onChange={(event) => toggle([key], event.target.checked)} />
-          <span><strong>{document.name || document.type || categories[document.category]}</strong><small>{categories[document.category]} · № {document.seriesNumber || "не указан"} · {document.unlimited ? "Бессрочный" : `Действует до: ${date(document.expiresDate)}`}</small><small>{selectable ? document.fileName || "Прикреплённый файл" : "Без файла — нельзя включить в ZIP"}</small></span>
+          <span><strong>{document.name || document.type || categories[document.category]}</strong><small>{categories[document.category]} · {staffDocumentNumber(document.seriesNumber)} · {document.unlimited ? "Бессрочный" : `Действует до: ${date(document.expiresDate)}`}</small><small>{selectable ? document.fileName || "Прикреплённый файл" : !document.relativePath?.trim() ? "Нет файла для ZIP" : "Нет разрешения на передачу"}</small></span>
         </label>)}
       </section>;
     })}

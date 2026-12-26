@@ -4,7 +4,7 @@ import type { CashFlowEvent, ContractRisk, GoNoGoCriterion, ProcurementData, Pro
 import type { ContractData } from "../contracts/types";
 import type { StaffData } from "../staff/types";
 import { calendarDaysUntil, submissionPending } from "./deadlines";
-import { moneyMinor, productMinor, quotedMoney, splitVatMinor } from "../calculator/money";
+import { decimalRatio, halfUp, moneyMinor, productMinor, quotedMoney, splitVatMinor } from "../calculator/money";
 import { reviewCalculationSnapshot } from "../calculator/snapshot";
 import { MAX_AMOUNT } from "../calculator/amount";
 import { vatRates, type VatRate } from "../calculator/types";
@@ -18,9 +18,10 @@ export type RebidPreset = "comfort" | "working-minimum" | "any-price";
 export interface RebidStep { number: number; price: number; reduction: number; profit: number; margin: number; loss: boolean; }
 
 export function buildRebidSteps(nmc: number, cost: number, count: number, reductionPercent: number, preset: RebidPreset, vatRate: VatRate): RebidStep[] {
-  const roundedNmc = Math.round(nmc * 100);
-  const nmcMinor = roundedNmc / 100 > nmc ? roundedNmc - 1 : roundedNmc;
-  const costMinor = Math.round(cost * 100);
+  // The ceiling must never be rounded up. Costs and offers settle half up.
+  const [amount, divisor] = decimalRatio(nmc);
+  const nmcMinor = Number(amount * 100n / divisor);
+  const costMinor = Number(moneyMinor(cost));
   if (!Number.isSafeInteger(nmcMinor) || nmcMinor <= 0 || !Number.isSafeInteger(costMinor) || cost < 0) {
     throw new Error("Укажите положительную НМЦ и неотрицательные затраты без НДС.");
   }
@@ -35,8 +36,11 @@ export function buildRebidSteps(nmc: number, cost: number, count: number, reduct
   }
   const floor = Number(grossFloor);
   const steps: RebidStep[] = [];
+  const [rate, scale] = decimalRatio(reductionPercent);
+  const hundred = 100n * scale;
   for (let index = 0; index < count; index++) {
-    const priceMinor = Math.max(floor, Math.round(nmcMinor * (1 - reductionPercent / 100 * index)));
+    const remaining = hundred - rate * BigInt(index);
+    const priceMinor = Math.max(floor, Number(halfUp(BigInt(nmcMinor) * remaining, hundred)));
     if (priceMinor <= 0) break;
     if (steps[steps.length - 1]?.price === priceMinor / 100) continue;
     const priceNetMinor = Number(splitVatMinor(BigInt(priceMinor), "gross", vatRate).net);

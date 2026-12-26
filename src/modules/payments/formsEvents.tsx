@@ -1,3 +1,4 @@
+import { contractLabel } from "./contractLabel";
 import { useState } from "react";
 import { validatePlan } from "./engine";
 import { formatMoney, weightedParts } from "./money";
@@ -354,7 +355,7 @@ export function DocumentDialog({ token, result, snapshot, commit, onClose, stage
     <EditorModal
       token={token}
       title={correct ? "Корректировка документа" : original ? "Подписи и статус документа" : "Добавить документ"}
-      description={"Договор № " + p.number + " · " + p.customer}
+      description={contractLabel(p.number) + " · " + p.customer}
       onSave={save}
       onClose={onClose}
       summary={
@@ -710,7 +711,7 @@ export function ReconcileDialog({ token, result, snapshot, commit, onClose }: Ed
     <EditorModal
       token={token}
       title="Сверить поступления"
-      description={"Договор № " + result.record.payload.number + " · " + result.record.payload.customer}
+      description={contractLabel(result.record.payload.number) + " · " + result.record.payload.customer}
       onSave={save}
       onClose={onClose}
     >

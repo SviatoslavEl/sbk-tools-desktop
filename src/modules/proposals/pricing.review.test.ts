@@ -102,3 +102,51 @@ describe("independent price/DTO review regressions", () => {
     expect(() => safeProposalFileName(data, "exe")).toThrow();
   });
 });
+
+describe("proposal output visibility", () => {
+  it("keeps excluded blocks out of the renderer without modifying the saved snapshot", () => {
+    const data = proposal();
+    const marker = 'HIDDEN-FIELD';
+    for (const party of [data.issuer, data.recipient]) Object.assign(party, {
+      address: marker, inn: marker, ogrn: marker, kpp: marker, paymentDetails: marker, contact: marker,
+    });
+    data.contact.fullName = marker;
+    data.addressee.fullName = 'Адресат предложения';
+    data.signer = { fullName: marker, position: '', phone: '', email: '', basis: marker, issuedAt: '2030-02-31', expiresAt: '' };
+    data.template.show = { address: false, requisites: false, contact: false, signer: false };
+    const before = structuredClone(data);
+    const output = buildProposalPublic(data);
+    expect(JSON.stringify(output)).not.toContain(marker);
+    expect(output.addressee.fullName).toBe(data.addressee.fullName);
+    expect(output).not.toHaveProperty("signer");
+    expect(data).toEqual(before);
+    data.template.show = { address: true, requisites: true, contact: true, signer: true };
+    data.signer.issuedAt = '2030-02-28';
+    const visible = buildProposalPublic(data);
+    expect(visible.issuer).toMatchObject({ address: marker, inn: marker, ogrn: marker, kpp: marker, paymentDetails: marker, contact: marker });
+    expect(visible.contact.fullName).toBe(marker);
+    expect(visible.signer?.fullName).toBe(marker);
+  });
+
+  it("catches invalid dates before rendering and ignores inactive signer fields", () => {
+    const data = proposal();
+    data.signer = { fullName: 'Подписант', position: '', phone: '', email: '', basis: 'Документ', issuedAt: '2029-01-01', expiresAt: '2030-02-29' };
+    expect(validateProposal(data)).toContainEqual(expect.objectContaining({ field: 'signer.expiresAt', severity: 'error' }));
+    expect(() => buildProposalPublic(data)).toThrow('окончания доверенности');
+    data.signer.expiresAt = '';
+    expect(validateProposal(data)).toContainEqual(expect.objectContaining({ field: 'signer.expiresAt', severity: 'warning' }));
+    data.template.show.signer = false;
+    expect(validateProposal(data).some(issue => issue.field.startsWith('signer.'))).toBe(false);
+    data.documentDate = '0000-01-01';
+    expect(() => buildProposalPublic(data)).toThrow('дату КП');
+  });
+
+  it("does not duplicate the automatic prefix on filenames or lose a nonstandard number", () => {
+    const data = proposal();
+    expect(safeProposalFileName(data, 'docx')).toBe(data.number + '-v1-Заказчик.docx');
+    data.number = ' № 42 ';
+    expect(safeProposalFileName(data, 'pdf')).toBe('КП-42-v1-Заказчик.pdf');
+    data.number = 'КПИ-2';
+    expect(safeProposalFileName(data, 'zip')).toBe('КП-КПИ-2-v1-Заказчик.zip');
+  });
+});

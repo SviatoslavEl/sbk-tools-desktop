@@ -1,3 +1,4 @@
+import { contractLabel } from "./contractLabel";
 import { useMemo, useState } from "react";
 import { calculatePayments, validateOperations } from "./engine";
 import { formatMoney } from "./money";
@@ -50,9 +51,8 @@ function matchesParty(c: ContractResult, op: Operation) {
     [ids.recipient, p.performingLegalEntity].includes(op.recipient)
   );
 }
-const contractLabel = (c: ContractResult) =>
-  "№ " +
-  c.record.payload.number +
+const contractOption = (c: ContractResult) =>
+  contractLabel(c.record.payload.number) +
   " · " +
   c.record.payload.customer +
   " · " +
@@ -356,7 +356,7 @@ export function PaymentDialog(props: PaymentDialogProps) {
             <option value="">Не определён · на сверку</option>
             {contracts.map((c) => (
               <option key={c.id} value={c.id}>
-                {contractLabel(c)}
+                {contractOption(c)}
               </option>
             ))}
           </select>
@@ -521,7 +521,7 @@ export function PaymentDialog(props: PaymentDialogProps) {
                 {!c && <option value={a.contractId}>Вне выборки</option>}
                 {candidates.map((x) => (
                   <option value={x.id} key={x.id}>
-                    {contractLabel(x)}
+                    {contractOption(x)}
                   </option>
                 ))}
               </select>
@@ -623,7 +623,7 @@ export function PaymentDialog(props: PaymentDialogProps) {
             const before = byId.get(c.id)!;
             return (
               <div key={c.id}>
-                {preview.length > 1 && <strong>Договор № {c.record.payload.number}</strong>}
+                {preview.length > 1 && <strong>{contractLabel(c.record.payload.number)}</strong>}
                 <div className="pc-row">
                   <span>
                     Осталось {fmt(before.remaining)} → {fmt(c.remaining)}

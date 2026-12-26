@@ -1,3 +1,5 @@
+import { amountIssue } from "./amount";
+
 export type VatRate = 0 | 5 | 7 | 10 | 11 | 20 | 22;
 export type AmountType = "with-vat" | "without-vat";
 export type TaxRegime = "vat-payer" | "no-vat";
@@ -283,6 +285,50 @@ export const overheadRangeMessage = "Укажите долю косвенных 
 export const validOverhead = (rate: unknown): rate is number =>
   typeof rate === "number" && Number.isFinite(rate) && rate >= 0 && rate <= 100;
 
+// A file replacing the current calculation must not inherit example amounts
+// or silently lose rows. Keep legacy, optional fields absent when migrating.
+function validateImportedNumbers(source: Record<string, unknown>, data: CalculatorData) {
+  const valid = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  if (!valid(source.cost) || amountIssue(data.cost))
+    throw new CalculatorImportError("В файле нет корректной себестоимости. Проверьте сумму в рублях и копейках.");
+  if (!Array.isArray(source.expenses))
+    throw new CalculatorImportError("В файле нет списка расходов.");
+  if (data.mode === "price-to-margin" && (!valid(source.proposedPrice) || amountIssue(data.proposedPrice, 4)))
+    throw new CalculatorImportError("Укажите цену предложения с точностью до четырёх знаков после запятой.");
+  if (data.mode === "margin-to-price" && source.mode !== undefined && !Number.isFinite(source.targetValue))
+    throw new CalculatorImportError("В файле нет целевого значения маржи или наценки.");
+  for (const [field, value] of Object.entries(source)) {
+    const expected = initialCalculatorData[field as keyof CalculatorData];
+    if ((typeof expected === "number" && field !== "schemaVersion" && !Number.isFinite(value))
+        || (typeof expected === "boolean" && typeof value !== "boolean"))
+      throw new CalculatorImportError("Проверьте числовые параметры и переключатели расчёта в файле.");
+  }
+  if (data.agentValue < 0 || data.foreignAmount < 0 || data.exchangeRate < 0)
+    throw new CalculatorImportError("Проверьте комиссию агента и валютную составляющую.");
+  for (const vat of [source.priceVatRate, source.costVatRate, source.agentVatRate]) {
+    if (vat !== undefined && !vatRates.includes(vat as VatRate))
+      throw new CalculatorImportError("В файле указана неподдерживаемая ставка НДС.");
+  }
+  for (const [key, amount, label] of [
+    ["expenses", "value", "Расходы"], ["subcontractors", "amount", "Соисполнители"],
+    ["competitors", "price", "Конкуренты"], ["paymentStages", "sharePercent", "Этапы оплаты"],
+  ] as const) {
+    const rows = source[key];
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows)) throw new CalculatorImportError("Повреждён список «" + label + "».");
+    const ids = new Set<string>();
+    rows.forEach((row, index) => {
+      if (!row || !valid(row[amount]) || (row.vatRate !== undefined && !vatRates.includes(row.vatRate))
+          || (row.customBase !== undefined && !valid(row.customBase))
+          || (row.adjustmentPercent !== undefined && !Number.isFinite(row.adjustmentPercent))
+          || (key === "paymentStages" && !valid(row.delayDays))
+          || (row.id && ids.has(row.id)))
+        throw new CalculatorImportError("Проверьте раздел «" + label + "», строку " + (index + 1) + ".");
+      if (row.id) ids.add(row.id);
+    });
+  }
+}
+
 export function migrateCalculatorData(value: unknown, strict = false): CalculatorData {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new CalculatorImportError("Файл расчёта не содержит объекта данных.");
@@ -304,7 +350,7 @@ export function migrateCalculatorData(value: unknown, strict = false): Calculato
   if (strict && !validOverhead(overheadPercent)) throw new CalculatorImportError(overheadRangeMessage);
   const legacyPaymentRiskEnabled = source.paymentRiskEnabled === true;
   const legacyPaymentRiskPercent = Math.max(0, finite(source.paymentRiskPercent, 0));
-  return {
+  const data: CalculatorData = {
     ...initialCalculatorData,
     schemaVersion: 2,
     name: typeof source.name === "string" ? source.name : initialCalculatorData.name,
@@ -386,4 +432,6 @@ export function migrateCalculatorData(value: unknown, strict = false): Calculato
     warningMargin: finite(source.warningMargin, initialCalculatorData.warningMargin),
     notes: typeof source.notes === "string" ? source.notes : "",
   };
+  if (strict) validateImportedNumbers(source, data);
+  return data;
 }

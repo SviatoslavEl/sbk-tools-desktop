@@ -19,7 +19,7 @@ export function paymentReport(
   const t = s.totals[0];
   if (!t?.count) throw Error("Нет договоров для отчёта.");
   return {
-    title: charts ? "Контроль оплат · графики" : "Контроль оплат · сводка",
+    title: !t.currency ? "Контроль оплат · сверка валюты" : charts ? "Контроль оплат · графики" : "Контроль оплат · сводка",
     subtitle: [
       dateText(s.from) + " — " + dateText(s.to),
       "Срез на " + dateText(s.date),

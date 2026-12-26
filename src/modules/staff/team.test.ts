@@ -66,3 +66,20 @@ it("показывает пик реальных пересечений по и�
  expect(staffingCalendar([{title:"Тест",payload}],"2026-03-11","2026-03-11").get("one")?.peak).toBe(60);
  expect(staffingCalendar([{title:"Тест",payload}],"2026-04-01","2026-04-01").size).toBe(0);
 });
+
+describe("Стаж по назначениям", () => {
+  const fullYear = { ...job, startDate: "2024-01-01", endDate: "2024-12-31" };
+  it.each(["Кандидат", "Не указано"] as const)("не засчитывает статус «%s» даже с заполненным периодом", status => {
+    const person = { ...emptyStaff(), organizationalAssignments: [{ ...fullYear, status }] };
+    expect(employerDays(person, job.legalEntity, "2024-12-31")).toBeUndefined();
+  });
+  it("проверяет дату расчёта, учитывает границы и отработанные дни завершённых назначений", () => {
+    const person = { ...emptyStaff(), organizationalAssignments: [
+      { ...fullYear, status: "Сотрудничество завершено" as const },
+      { ...job, id: "next", startDate: "2024-12-31" },
+    ] };
+    expect(employerDays(person, job.legalEntity, "2024-02-29")).toBe(60);
+    expect(employerDays(person, job.legalEntity, "2025-01-01")).toBe(367);
+    expect(employerDays(person, job.legalEntity, "2024-02-31")).toBeUndefined();
+  });
+});

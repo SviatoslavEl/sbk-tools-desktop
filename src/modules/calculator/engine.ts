@@ -1,5 +1,5 @@
 import { activeSchedule, financingAtPrice, scheduleIssues } from "./financing";
-import { belowPercent, decimalRatio, halfUp, moneyMinor, quotedMoney, rubles } from "./money";
+import { belowPercent, decimalRatio, halfUp, moneyMinor, productMinor, quotedMoney, rubles } from "./money";
 import { amountIssue, MAX_AMOUNT } from "./amount";
 import { overheadRangeMessage, validOverhead } from "./types";
 import type {
@@ -30,9 +30,25 @@ export function costBreakdown(
   taxRegime: TaxRegime,
   inputVatDeductible: boolean,
   includeInTotalCost = true,
+  settle = true,
 ): CostBreakdown {
   const safeAmount = Math.max(0, Number.isFinite(quotedAmount) ? quotedAmount : 0);
   const effectiveRate = taxRegime === "vat-payer" ? vatRate : 0;
+  // A settled cost and a sale at the same gross price must extract the
+  // same VAT, including half-kopeck ties. Keep the solver continuous.
+  if (settle) {
+    const gross = amountType === "with-vat";
+    const { priceNet, priceGross, outputVat } = quotedMoney(safeAmount, gross ? "gross" : "net", effectiveRate);
+    const deduct = inputVatDeductible && taxRegime === "vat-payer";
+    return {
+      quotedAmount: gross ? priceGross : priceNet,
+      netAmount: priceNet,
+      grossAmount: priceGross,
+      inputVat: outputVat,
+      deductibleVat: deduct ? outputVat : 0,
+      effectiveCost: includeInTotalCost ? (deduct ? priceNet : priceGross) : 0,
+    };
+  }
   const netAmount = toNet(safeAmount, effectiveRate, amountType);
   const grossAmount = amountType === "with-vat" ? safeAmount : toGross(safeAmount, effectiveRate);
   const inputVat = Math.max(0, grossAmount - netAmount);
@@ -47,17 +63,22 @@ export function costBreakdown(
   };
 }
 
+function percentage(base: number, rate: number, settle: boolean) {
+  return settle ? rubles(productMinor(base, rate, 0.01)) : base * rate / 100;
+}
+
 function expenseResultsAtPrice(
   data: CalculatorData,
   directCostBase: number,
   priceNet: number,
   priceGross: number,
+  settle: boolean,
 ): ExpenseResult[] {
   return data.expenses.map((expense) => {
     if (!expense.enabled) {
       return {
         ...expense,
-        ...costBreakdown(0, expense.vatRate, expense.amountType, expense.taxRegime, expense.inputVatDeductible, false),
+        ...costBreakdown(0, expense.vatRate, expense.amountType, expense.taxRegime, expense.inputVatDeductible, false, settle),
         amount: 0,
         explanation: "Не учитывается",
       };
@@ -77,7 +98,7 @@ function expenseResultsAtPrice(
           ? "указанной базы"
           : "прямых затрат без валютной части";
       baseAmount = base;
-      amount = base * Math.max(0, expense.value) / 100;
+      amount = percentage(base, Math.max(0, expense.value), settle);
       explanation = `${expense.value}% от ${label}`;
     }
     const breakdown = costBreakdown(
@@ -87,6 +108,7 @@ function expenseResultsAtPrice(
       expense.taxRegime,
       expense.inputVatDeductible,
       expense.includeInTotalCost,
+      settle,
     );
     return { ...expense, ...breakdown, amount, explanation, baseAmount };
   });
@@ -143,6 +165,10 @@ function resultAtPrice(
 ): CalculationResult {
   const safePriceNet = quote?.priceNet ?? Math.max(0, Number.isFinite(priceNet) ? priceNet : 0);
   const priceGross = quote?.priceGross ?? toGross(safePriceNet, data.priceVatRate);
+  const settle = !!quote;
+  const sum = (values: number[]) => settle
+    ? rubles(values.reduce((acc, item) => acc + moneyMinor(item), 0n))
+    : values.reduce((acc, item) => acc + item, 0);
   const internal = costBreakdown(
     data.cost,
     data.costVatRate,
@@ -150,6 +176,7 @@ function resultAtPrice(
     data.costTaxRegime,
     data.costInputVatDeductible,
     data.costIncludeInTotalCost,
+    settle,
   );
   const subcontractors = data.subcontractors.map((item) => costBreakdown(
     item.amount,
@@ -158,18 +185,21 @@ function resultAtPrice(
     item.taxRegime,
     item.inputVatDeductible,
     item.includeInTotalCost,
+    settle,
   ));
-  const subcontractorsNet = subcontractors.reduce((sum, item) => sum + item.netAmount, 0);
-  const directCosts = internal.effectiveCost
-    + subcontractors.reduce((sum, item) => sum + item.effectiveCost, 0);
-  const currencyCost = data.currencyComponentEnabled ? Math.max(0, data.foreignAmount) * Math.max(0, data.exchangeRate) : 0;
-  const expenseResults = expenseResultsAtPrice(data, directCosts, safePriceNet, priceGross);
-  const additionalCosts = expenseResults.reduce((sum, expense) => sum + expense.effectiveCost, 0);
+  const subcontractorsNet = sum(subcontractors.map(item => item.netAmount));
+  const directCosts = sum([internal.effectiveCost, ...subcontractors.map(item => item.effectiveCost)]);
+  const foreign = Math.max(0, data.foreignAmount);
+  const exchangeRate = Math.max(0, data.exchangeRate);
+  const currencyCost = !data.currencyComponentEnabled ? 0
+    : settle ? rubles(productMinor(foreign, exchangeRate)) : foreign * exchangeRate;
+  const expenseResults = expenseResultsAtPrice(data, directCosts, safePriceNet, priceGross, settle);
+  const additionalCosts = sum(expenseResults.map(expense => expense.effectiveCost));
   const agentQuotedAmount = !data.hasAgent
     ? 0
     : data.agentType === "fixed"
       ? Math.max(0, data.agentValue)
-      : (data.agentPercentBase === "gross" ? priceGross : safePriceNet) * Math.max(0, data.agentValue) / 100;
+      : percentage(data.agentPercentBase === "gross" ? priceGross : safePriceNet, Math.max(0, data.agentValue), settle);
   const agent = costBreakdown(
     agentQuotedAmount,
     data.agentVatRate,
@@ -177,8 +207,9 @@ function resultAtPrice(
     data.agentTaxRegime,
     data.agentInputVatDeductible,
     data.hasAgent && data.agentIncludeInTotalCost,
+    settle,
   );
-  const financing = financingAtPrice(data, directCosts + currencyCost, priceGross, !!quote);
+  const financing = financingAtPrice(data, sum([directCosts, currencyCost]), priceGross, settle);
   const financingCost = financing.total;
   const parts = [directCosts, currencyCost, additionalCosts, agent.effectiveCost, financingCost];
   const netMinor = quote ? moneyMinor(safePriceNet) : 0n;
@@ -205,10 +236,9 @@ function resultAtPrice(
   const markup = fullCosts > EPSILON ? profit / fullCosts * 100 : profit > 0 ? Infinity : 0;
   const profitability = fullCosts > EPSILON ? profit / fullCosts * 100 : 0;
   const outputVat = quote?.outputVat ?? (priceGross - safePriceNet);
-  const inputVatDeductible = internal.deductibleVat
-    + subcontractors.reduce((sum, item) => sum + item.deductibleVat, 0)
-    + expenseResults.reduce((sum, item) => sum + item.deductibleVat, 0)
-    + agent.deductibleVat;
+  const inputVatDeductible = sum([internal.deductibleVat, ...subcontractors.map(item => item.deductibleVat),
+    ...expenseResults.map(item => item.deductibleVat), agent.deductibleVat]);
+  const vatPayable = sum([outputVat, -inputVatDeductible]);
   const issues = [...validationIssues(data), ...extraIssues];
   const valid = !issues.some((issue) => issue.blocking);
   const below = (percent: number) => quote ? belowPercent(profitMinor, netMinor, percent) : margin < percent;
@@ -222,7 +252,7 @@ function resultAtPrice(
     priceGross,
     outputVat,
     inputVatDeductible,
-    vatPayable: outputVat - inputVatDeductible,
+    vatPayable,
     vatAmount: outputVat,
     internalCostNet: internal.netAmount,
     subcontractorsNet,
@@ -243,7 +273,7 @@ function resultAtPrice(
     effectiveMargin: margin,
     markup,
     profitability,
-    taxes: outputVat - inputVatDeductible,
+    taxes: vatPayable,
     status,
     expenseResults,
   };
@@ -493,11 +523,13 @@ export function recommendPrice(data: CalculatorData): PriceRecommendation | null
 }
 
 export function priceScenarios(data: CalculatorData, points = 9, calculation = calculate(data)) {
-  if (!calculation.valid) return [];
-  const current = calculation.priceNet;
+  if (!calculation.valid || !Number.isSafeInteger(points) || points <= 0) return [];
+  const current = moneyMinor(calculation.priceNet);
+  // Interpolate 80% to 120% in minor units, including half-kopeck ties.
+  const intervals = BigInt(Math.max(1, points - 1));
   return Array.from({ length: points }, (_, index) => {
-    const factor = 0.8 + index * (0.4 / Math.max(1, points - 1));
-    const quote = quotedMoney(current * factor, "net", data.priceVatRate);
+    const price = halfUp(current * (4n * intervals + 2n * BigInt(index)), 5n * intervals);
+    const quote = quotedMoney(rubles(price), "net", data.priceVatRate);
     const result = index * 2 === points - 1
       ? calculation : resultAtPrice(data, quote.priceNet, [], quote);
     return { price: result.priceNet, profit: result.profit, margin: result.margin, overheadCost: result.overheadCost };

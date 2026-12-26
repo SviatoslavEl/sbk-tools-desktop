@@ -1,5 +1,5 @@
 import type { AttachmentInfo } from '../../lib/storage';
-import { localDate } from './defaults';
+import { emptyContact, localDate } from './defaults';
 import { MAX_PROPOSAL_LINES, priceProposal, priceProposalLine, ProposalPricingError } from './pricing';
 import { proposalSourcePricingIssues } from './sourcePricing';
 import { validateCommercialDocument, validateCommercialQuoteHashes } from './commercialDocument';
@@ -11,7 +11,7 @@ import { getStarterForm, starterFormBody, starterFormIssues } from './starterFor
 import type { PartySnapshot, ProposalContact, ProposalData, ProposalIssue, ProposalPublicDocument, PublicAsset } from './types';
 
 function validDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
   const parsed = new Date(`${value}T12:00:00Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
@@ -80,12 +80,15 @@ export function validateProposal(data: ProposalData, options: ProposalValidation
     if (!data.deliveryTerms.trim()) issue('deliveryTerms', 3, 'Сроки работ или поставки не указаны', 'warning');
     if (!data.paymentTerms.trim()) issue('paymentTerms', 3, 'Условия оплаты не указаны', 'warning');
   } else for (const entry of validateCommercialDocument(data.commercialDocument)) issue('commercialDocument', 3, entry.message, entry.severity === 'error' ? 'error' : 'warning');
-  if (!data.signer?.fullName.trim()) issue('signer.fullName', 3, 'Подписант не указан', 'warning');
-  if (data.signer?.fullName.trim()) {
-    if (!data.signer.basis.trim()) issue('signer.basis', 3, 'Основание полномочий не указано', 'warning');
-    if (data.signer.sourceSignerId || data.signer.issuedAt || data.signer.expiresAt) {
-      if (!validDate(data.signer.issuedAt) || !validDate(data.signer.expiresAt)) issue('signer.issuedAt', 3, 'Даты доверенности не указаны или некорректны. Проверьте полномочия', 'warning');
-      else if (data.signer.issuedAt > data.documentDate || data.signer.expiresAt < data.documentDate) issue('signer.expiresAt', 3, 'Доверенность не действует на дату КП. Проверьте полномочия', 'warning');
+  if (data.template.show.signer) {
+    const signer = data.signer;
+    if (!signer?.fullName.trim()) issue('signer.fullName', 3, 'Подписант не указан', 'warning');
+    if (signer?.fullName.trim() && !signer.basis.trim()) issue('signer.basis', 3, 'Основание полномочий не указано', 'warning');
+    if (signer && (signer.sourceSignerId || signer.issuedAt || signer.expiresAt)) {
+      if (signer.issuedAt && !validDate(signer.issuedAt)) issue('signer.issuedAt', 3, 'Проверьте дату выдачи доверенности');
+      else if (signer.expiresAt && !validDate(signer.expiresAt)) issue('signer.expiresAt', 3, 'Проверьте дату окончания доверенности');
+      else if (!signer.issuedAt || !signer.expiresAt) issue(!signer.issuedAt ? 'signer.issuedAt' : 'signer.expiresAt', 3, 'Укажите обе даты доверенности, чтобы проверить полномочия', 'warning');
+      else if (signer.issuedAt > data.documentDate || signer.expiresAt < data.documentDate) issue('signer.expiresAt', 3, 'Доверенность не действует на дату КП. Проверьте полномочия', 'warning');
     }
   }
   if (!/^#[0-9a-fA-F]{6}$/.test(data.template.accentColor)) issue('template.accentColor', 4, 'Выберите корректный цвет оформления');
@@ -105,8 +108,13 @@ export function validateProposal(data: ProposalData, options: ProposalValidation
   }
   return issues;
 }
-function publicParty(party: PartySnapshot): ProposalPublicDocument['issuer'] {
-  return { name: party.name.trim(), shortName: party.shortName.trim(), inn: party.inn.trim(), kpp: party.kpp.trim(), ogrn: party.ogrn.trim(), address: party.address.trim(), contact: party.contact.trim(), paymentDetails: party.paymentDetails.trim() };
+function publicParty(party: PartySnapshot, show: ProposalData['template']['show']): ProposalPublicDocument['issuer'] {
+  return {
+    name: party.name.trim(), shortName: party.shortName.trim(),
+    inn: show.requisites ? party.inn.trim() : '', kpp: show.requisites ? party.kpp.trim() : '',
+    ogrn: show.requisites ? party.ogrn.trim() : '', paymentDetails: show.requisites ? party.paymentDetails.trim() : '',
+    address: show.address ? party.address.trim() : '', contact: show.contact ? party.contact.trim() : '',
+  };
 }
 function publicContact(contact: ProposalContact): ProposalContact { return { fullName: contact.fullName.trim(), position: contact.position.trim(), phone: contact.phone.trim(), email: contact.email.trim() }; }
 function publicAsset(asset: AttachmentInfo): PublicAsset { return { fileName: asset.fileName, sizeBytes: asset.sizeBytes, sha256: asset.sha256.toLowerCase(), mimeType: asset.mimeType }; }
@@ -119,13 +127,14 @@ function buildPublicCommon(data: ProposalData, options: { allowZero?: boolean } 
   const errors = validateProposal(data).filter((entry) => entry.severity === 'error');
   if (errors.length) throw new Error(errors[0].message);
   const priced = priceProposal(data.lines);
+  const { show } = data.template;
   const publicConclusion = aggregateScopeConclusion(data);
   if (priced.totals.grossMinor === '0' && !options.allowZero) throw new Error('Подтвердите экспорт КП с нулевой стоимостью');
   return {
     schemaVersion: 1, number: data.number.trim(), revision: data.revision, documentDate: data.documentDate,
-    title: data.title.trim(), validUntil: data.validUntil, currency: 'RUB', issuer: publicParty(data.issuer), recipient: publicParty(data.recipient),
-    addressee: publicContact(data.addressee), contact: publicContact(data.contact),
-    ...(data.signer ? { signer: { ...publicContact(data.signer), basis: data.signer.basis.trim(), issuedAt: data.signer.issuedAt, expiresAt: data.signer.expiresAt } } : {}),
+    title: data.title.trim(), validUntil: data.validUntil, currency: 'RUB', issuer: publicParty(data.issuer, show), recipient: publicParty(data.recipient, show),
+    addressee: publicContact(data.addressee), contact: show.contact ? publicContact(data.contact) : emptyContact(),
+    ...(show.signer && data.signer ? { signer: { ...publicContact(data.signer), basis: data.signer.basis.trim(), issuedAt: data.signer.issuedAt, expiresAt: data.signer.expiresAt } } : {}),
     lines: proposalHasStructuredScopePriceReference(data) ? priced.lines.map((line) => ({ ...line, description: 'Полный состав услуг, ограничения и результаты приведены в разделах ниже.' }))
       : publicConclusion === undefined ? priced.lines : priced.lines.map((line) => ({ ...line, description: publicScopeReference })), totals: priced.totals,
     terms: data.commercialDocument !== undefined ? { delivery: '', payment: '', introduction: '', conclusion: '' } : { delivery: data.deliveryTerms.trim(), payment: data.paymentTerms.trim(), introduction: data.introduction.trim(), conclusion: publicConclusion ?? data.conclusion.trim() },
@@ -186,8 +195,9 @@ export function safeProposalFileName(data: Pick<ProposalData, 'number' | 'revisi
   const clean = (text: string) => text.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '-').replace(/\s+/g, ' ').replace(/[. ]+$/g, '').trim();
   if (!['docx', 'pdf', 'zip'].includes(extension)) throw new Error('Неподдерживаемый формат');
   const encoder = new TextEncoder();
+  const number = data.number.trim().replace(/^№\s*/u, '').replace(/^КП-/iu, '');
   let name = '';
-  for (const character of clean(`КП-${data.number}-v${data.revision}-${data.recipient.shortName || data.recipient.name}`)) {
+  for (const character of clean(`КП-${number}-v${data.revision}-${data.recipient.shortName || data.recipient.name}`)) {
     if (encoder.encode(name + character + '.' + extension).length > 200) break;
     name += character;
   }

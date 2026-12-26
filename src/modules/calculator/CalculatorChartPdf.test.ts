@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { PDFDocument } from "pdf-lib";
+import { buildChartPdf } from "../../lib/chartPdf";
 import { calculatorChartReport } from "./CalculatorChartPdf";
 import { calculate, priceScenarios } from "./engine";
 import { initialCalculatorData, type CalculatorData } from "./types";
@@ -60,6 +62,21 @@ describe("calculator chart PDF snapshot", () => {
     expect(report.panels[0].cards).toBeUndefined();
     expect(JSON.stringify(report)).not.toContain("Косвенные");
   });
+  it.each(["structure", "scenario", "competitors"] as const)("reopens the actual PDF for %s", async active => {
+    const snapshotData = snapshot();
+    const report = calculatorChartReport({
+      ...snapshotData, active,
+      structure: [
+        { label: "Затраты", value: snapshotData.result.fullCosts, className: "cost" },
+        { label: "Прибыль", value: snapshotData.result.profit, className: "profit" },
+      ],
+    });
+    const parsed = await PDFDocument.load(await buildChartPdf(report));
+    expect(parsed.getPageCount()).toBeGreaterThan(0);
+    expect(parsed.getTitle()).toBe("Калькулятор");
+    expect(parsed.getPage(0).getWidth()).toBeGreaterThan(parsed.getPage(0).getHeight());
+  });
+
   it("does not export an invalid calculation", () => {
     expect(() => calculatorChartReport({ ...snapshot({ overheadPercent: 101 }), active: "scenario" })).toThrow(
       "исправьте",

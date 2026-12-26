@@ -442,6 +442,47 @@ describe("calculator session data safety", () => {
     expect(sessionDisabled()).toBe(false);
   });
 
+  it.each([true, false])("preserves the price through the guided steps, expert mode, JSON export and import for editor=%s", async editor => {
+    runtime.editor = editor;
+    runtime.readDraft.mockResolvedValue({ ...payload("Сверка"), cost: 800, targetValue: 20, expenses: [] });
+    render(); await flush();
+    for (const action of ["Далее", "Далее", "Далее", "Получить итог", "Экспортировать результат", "Экспертный режим", "Экспорт"]) {
+      const current = button(action);
+      expect(current.props.disabled).not.toBe(true);
+      current.props.onClick?.(); await flush();
+    }
+    const [guided, expert] = runtime.exportText.mock.calls.map(args => args[3]);
+    expect(JSON.parse(guided).result).toMatchObject({ priceGross: 1220, profit: 200, margin: 20 });
+    expect(guided).toBe(expert);
+    button("Новый").props.onClick?.(); await flush();
+    const imported = JSON.parse(expert);
+    imported.result.profit = 777;
+    runtime.importText.mockResolvedValue({ content: JSON.stringify(imported) });
+    button("Импорт").props.onClick?.(); await flush();
+    button("Пошаговый расчёт").props.onClick?.(); await flush();
+    button("Экспорт").props.onClick?.(); await flush();
+    expect(JSON.parse(runtime.exportText.mock.calls[2][3]).result.profit).toBe(200);
+    expect(button("Сохранить в базу").props.disabled).toBe(!editor);
+    await vi.advanceTimersByTimeAsync(500); await flush();
+    expect(runtime.saveDraft).toHaveBeenCalledTimes(editor ? 1 : 0);
+    expect(runtime.store.save).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { cost: "ошибка", expenses: [] }, { cost: 1, expenses: [null] },
+    { cost: 1, expenses: [], subcontractors: [{ amount: -10 }] }, { cost: 1, expenses: [], priceVatRate: 14 }])(
+    "keeps the active draft intact on invalid import %j", async invalid => {
+      runtime.readDraft.mockResolvedValue(payload("Мой черновик"));
+      runtime.importText.mockResolvedValue({ content: JSON.stringify({ data: invalid }) });
+      render(); await flush();
+      button("Импорт").props.onClick?.(); await flush();
+      await vi.advanceTimersByTimeAsync(1_000); await flush();
+      expect(nameInput().props.value).toBe("Мой черновик");
+      expect(text()).toContain("Введённые данные остаются в форме.");
+      expect(runtime.confirm).not.toHaveBeenCalled();
+      expect(runtime.saveDraft).not.toHaveBeenCalled();
+      expect(runtime.clearDraft).not.toHaveBeenCalled();
+    });
+
   it("keeps local viewer parameters and export available without any database or draft write", async () => {
     runtime.editor = false;
     runtime.exportText.mockResolvedValue(undefined);

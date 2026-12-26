@@ -7,7 +7,9 @@ export type StaffingRules={legalEntity:string;date:string;combine:boolean;requir
 export type Seat={role:string;primary?:string;reserve:string[];missing:string[];rejected:{id:string;gaps:string[]}[]};
 export function employerDays(item:StaffData,legalEntity:string,date:string) {
   // Half-open intervals. Never infer the start of employment from a free-text note.
+  if (!calendarDate(date) || !legalEntity.trim()) return undefined;
   const ranges=staffAssignments(item).filter(a=>a.legalEntity===legalEntity&&calendarDate(a.startDate)&&a.startDate<=date
+    && ["Работает", "Сотрудничество завершено", "Временно не работает"].includes(a.status)
     &&(a.endDate?calendarDate(a.endDate)&&a.startDate<=a.endDate:a.status==="Работает"))
     .map(a=>[Date.parse(a.startDate),Math.min(Date.parse(a.endDate||date),Date.parse(date))+86400000])
     .sort((a,b)=>a[0]-b[0]);

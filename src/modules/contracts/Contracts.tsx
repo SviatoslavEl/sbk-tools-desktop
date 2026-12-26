@@ -1121,8 +1121,8 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                         {item.paymentStatus}
                       </span>
                       {item.payments && <small className="registry-payment-dates">
-                        <span>{contractBalance(item).outstanding===null?"На сверку":"Чистые поступления"}</span>
-                        <strong>{formatMoney(parseMoney(item.paidAmount),item.currency)}</strong>
+                        <span>{!item.payments?"Оплачено по карточке":contractBalance(item).outstanding===null?"На сверку":"Чистые поступления"}</span>
+                        <strong>{formatMoney(parseMoney(item.paidAmount),item.currency||"")}</strong>
                         {item.paymentPlannedDate&&<span>Срок · {date(item.paymentPlannedDate)}</span>}
                         {item.paymentActualDate&&<span>Последнее · {date(item.paymentActualDate)}</span>}
                       </small>}
@@ -2227,7 +2227,7 @@ export function ContractEditor({
         <h3 id="contract-section-payment">Этапы и оплаты</h3>
         {record && onPayments && !importMode ? <section className="contract-payments-compact">
           <div className="metric-grid">
-            <div><span>{item.payments&&balance.outstanding===null?"Поступления на сверку":"Чистые поступления"}</span><strong>{formatMoney(parseMoney(item.paidAmount),item.currency)}</strong></div>
+            <div><span>{!item.payments?"Оплачено по карточке":balance.outstanding===null?"Поступления на сверку":"Чистые поступления"}</span><strong>{formatMoney(parseMoney(item.paidAmount),item.currency||"")}</strong></div>
             <div><span>Осталось получить</span><strong>{balance.outstanding===null?"На сверку":formatMoney(parseMoney(balance.outstanding),item.currency)}</strong></div>
             <div><span>Ближайший открытый срок</span><strong>{date(item.paymentPlannedDate)||"—"}</strong></div>
             <div><span>Последнее поступление</span><strong>{date(item.paymentActualDate)||"—"}</strong></div>

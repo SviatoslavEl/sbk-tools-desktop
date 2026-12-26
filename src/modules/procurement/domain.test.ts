@@ -40,6 +40,25 @@ describe("procurement domain", () => {
     expect(step.profit).toBeCloseTo(result.profit);
   });
 
+  it.each([
+    [5, 8, 650_000.33],
+    [33, 2, 670_000.34],
+    [2.5, 15, 650_000.33],
+  ])("rounds a half-kopeck up after %s%% steps, on step %s", (percent, count, price) => {
+    const steps = buildRebidSteps(1_000_000.5, 300_000, count, percent, "any-price", 22);
+    const step = steps[count - 1];
+    expect(step.price).toBe(price);
+    const result = calculate({ ...initialCalculatorData, mode: "price-to-margin", proposedPrice: price, expenses: [], cost: 300_000, priceVatRate: 22 });
+    expect(step.profit).toBe(result.profit);
+    expect(step.margin).toBeCloseTo(result.margin, 10);
+  });
+
+  it("never rounds a ceiling above the NMC and settles a half-kopeck cost consistently", () => {
+    const [first, second] = buildRebidSteps(100.009, 1.005, 2, 50, "any-price", 0);
+    expect(first).toMatchObject({ price: 100, profit: 98.99 });
+    expect(second).toMatchObject({ price: 50, profit: 48.99 });
+  });
+
   it("keeps unique decreasing monetary steps under the ceiling and stops at the applicable floor", () => {
     expect(() => buildRebidSteps(1_000_000, 950_000, 3, 1, "comfort", 0)).toThrow("выше НМЦ");
     expect(() => buildRebidSteps(1_000_000, 900_000, 3, 1, "working-minimum", 22)).toThrow("выше НМЦ");

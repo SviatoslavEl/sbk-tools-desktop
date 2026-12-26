@@ -10,8 +10,13 @@ export function transferSummary(s: Snapshot) {
   const invalid = rows.filter((c) => invalidOpening(c.record));
   const pending = rows.filter((c) => !c.record.payload.payments && !invalidOpening(c.record));
   const groups = new Map<string, { before: number; confirmed: number; unknown: number; count: number }>();
+  let missingCurrency = 0;
   for (const c of rows) {
     if (invalidOpening(c.record)) continue;
+    if (!c.currency) {
+      missingCurrency++;
+      continue;
+    }
     const item = groups.get(c.currency) ?? { before: 0, confirmed: 0, unknown: 0, count: 0 };
     const amount = c.plan.legacy!.paidAmount;
     item.count++;
@@ -20,7 +25,7 @@ export function transferSummary(s: Snapshot) {
     else item.unknown += amount;
     groups.set(c.currency, item);
   }
-  return { rows, pending, groups, invalid };
+  return { rows, pending, groups, invalid, missingCurrency };
 }
 export function Migration({
   snapshot,
@@ -35,7 +40,7 @@ export function Migration({
   editable: boolean;
   open: (id: string) => void;
 }) {
-  const { rows, pending, groups, invalid } = transferSummary(snapshot);
+  const { rows, pending, groups, invalid, missingCurrency } = transferSummary(snapshot);
   const [selected, select] = useState<string[]>([]);
   const [busy, setBusy] = useState(false),
     [result, setResult] = useState(""),
@@ -81,6 +86,7 @@ export function Migration({
             </small>
           </div>
         ))}
+        {!!missingCurrency && <p>Без валюты · {missingCurrency}. Суммы показаны по отдельности и не включены в итоги.</p>}
         {!!invalid.length && (
           <p className="pay-late">
             Вне итогов · {invalid.length}. Исправьте суммы в исходных карточках перед переносом.
@@ -146,7 +152,7 @@ export function Migration({
                         invalidOpening(c.record) ? "Проверьте сумму с точностью до копейки" : "",
                         ...c.issues,
                         old.paidAmount > c.base && c.base ? "Оплачено сверх цены" : "",
-                        old.paymentStatus === "Полностью оплачено" && old.paidAmount !== c.base
+                        old.paymentStatus === "Полностью оплачено" && c.base > 0 && old.paidAmount !== c.base
                           ? "Статус расходится с суммой"
                           : "",
                       ]

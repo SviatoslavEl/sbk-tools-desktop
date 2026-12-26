@@ -1,3 +1,4 @@
+import { cardAmounts } from "./cardAmounts";
 import { chooseSavePath } from "../../lib/files";
 import { invoke } from "../../lib/networkDiagnostics";
 import { isDate } from "./calendar";
@@ -93,8 +94,8 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
       unknown ? null : c.paid,
       c.paidPct === null ? null : c.remaining,
       c.excess,
-      c.overdue,
-      c.upcoming,
+      c.paidPct === null ? null : c.overdue,
+      c.paidPct === null ? null : c.upcoming,
       c.turnover,
       c.unallocated,
       c.open,
@@ -490,6 +491,7 @@ export function buildPaymentWorkbook(options: PaymentExportOptions) {
         text("№ договора"),
         text("Заказчик", 32),
         text("Ответственный", 26),
+        ...(!totals.currency ? [money("Цена из карточки", false), money("Оплачено по карточке", false)] : []),
         money("Осталось"),
         money("Просрочено", true, true),
         date("Старейший срок"),
@@ -502,8 +504,9 @@ export function buildPaymentWorkbook(options: PaymentExportOptions) {
         c.record.payload.number,
         c.record.payload.customer,
         hidden ? "" : c.record.payload.responsible,
+        ...(!totals.currency ? [cardAmounts(c, hidden).price, cardAmounts(c, hidden).paid] : []),
         c.paidPct === null ? null : c.remaining,
-        c.overdue,
+        c.paidPct === null ? null : c.overdue,
         day(c.firstOverdue),
         day(c.nextDue),
         c.lines.filter((l) => l.overdue > 0).length,

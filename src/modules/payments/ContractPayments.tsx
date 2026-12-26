@@ -1,3 +1,4 @@
+import { contractLabel } from "./contractLabel";
 import { Fragment, useState } from "react";
 import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import { formatMoney } from "./money";
@@ -22,6 +23,7 @@ interface Props {
   hidden: boolean;
   stageId?: string;
   meeting?: boolean;
+  refreshing?: boolean;
 }
 type DialogState =
   | { type: "stages" | "lines" | "group" | "reconcile" }
@@ -279,10 +281,12 @@ export function ContractPayments({
   hidden,
   stageId,
   meeting = false,
+  refreshing = false,
 }: Props) {
   const { editor } = useWorkspaceAccess();
   const privateView = hidden || meeting;
   const write = editable && editor && !privateView;
+  const keepToolbar = editor && !privateView && (write || refreshing);
   const [page, go] = useState<Section>("stages");
   const allowed = (key: Section) => !meeting || key === "stages" || key === "calculation" || key === "lines";
   const tab = allowed(page) ? page : "stages";
@@ -638,7 +642,7 @@ export function ContractPayments({
       </Fragment>
     );
   }
-  const label = hidden ? p.number : "Договор № " + p.number;
+  const label = hidden ? p.number : contractLabel(p.number);
   const paidKnown = c.paidPct !== null || !!c.flows.length || openingKnown;
   return (
     <section className="pc-detail-view" aria-label="Этапы и оплаты" data-workspace-viewer-allowed>
@@ -658,10 +662,14 @@ export function ContractPayments({
       </div>
       <div className="pc-overview">
         <div className="pc-row">
-          <strong>База {fmt(c.base || null)}</strong>
+          {!c.currency && !privateView ? (
+            <strong>По карточке {fmt(c.terms.amount || null)} · валюта не указана</strong>
+          ) : (
+            <strong>База {fmt(c.base || null)}</strong>
+          )}
           {p.performingLegalEntity && <span>{p.performingLegalEntity}</span>}
           {!privateView && p.responsible && <span>{p.responsible}</span>}
-          <span>Выставлено к оплате {fmt(c.billed)}</span>
+          {(c.base > 0 || c.billed > 0) && <span>Выставлено к оплате {fmt(c.billed)}</span>}
           <span>Осталось по цене {fmt(c.base && paidKnown ? c.remaining : null)}</span>
           {!!c.excess && <strong className="pc-green">Переплата {fmt(c.excess)}</strong>}
         </div>
@@ -683,7 +691,11 @@ export function ContractPayments({
           <Bar
             label="Оплачено"
             value={c.paidPct}
-            info={"С учётом возвратов · " + fmt(paidKnown ? c.paid : null)}
+            info={
+              !paidKnown && !privateView && c.plan.legacy?.paidAmount && !c.plan.legacy.asOf
+                ? "По карточке " + fmt(c.plan.legacy.paidAmount) + " · не сверено"
+                : "С учётом возвратов · " + fmt(paidKnown ? c.paid : null)
+            }
             onClick={() => go("calculation")}
             tone="paid"
           />
@@ -694,16 +706,17 @@ export function ContractPayments({
             {c.overdue ? " · " + overdue.length + " плат. с " + dateText(c.firstOverdue) : ""}
           </button>
           {!meeting && <strong>{c.action}</strong>}
+          {!privateView && !c.currency && !editor && <span>Валюту можно указать в режиме редактора.</span>}
           {c.nextDue && <span>Ближайший срок {dateText(c.nextDue)}</span>}
         </div>
       </div>
-      {!hidden && write && (
-        <div className="pc-row pc-commands">
+      {keepToolbar && (
+        <fieldset className="pc-row pc-commands" disabled={!write} aria-label="Действия по договору">
           <button type="button" className="primary small" onClick={() => onPay()}>
             Внести оплату
           </button>
           <button type="button" className="secondary small" onClick={() => show({ type: "stages" })}>
-            {draft ? "Продолжить черновик" : c.stages.length === 1 ? "Разбить на этапы" : "Изменить этапы и цену"}
+            {!c.currency ? "Указать валюту" : draft ? "Продолжить черновик" : c.stages.length === 1 ? "Разбить на этапы" : "Изменить этапы и цену"}
           </button>
           <button type="button" className="secondary small" onClick={() => show({ type: "lines" })}>
             Настроить график
@@ -717,7 +730,7 @@ export function ContractPayments({
           <button type="button" className="secondary small" onClick={() => show({ type: "group" })}>
             Группа договоров
           </button>
-        </div>
+        </fieldset>
       )}
       {!meeting && c.issues.length > 0 && (
         <details className="pc-inline">

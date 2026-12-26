@@ -6,6 +6,8 @@ import { VersionHistory } from '../../components/VersionHistory';
 import { ConfirmDialog } from '../../components/Dialog';
 import { Archive } from '../archive/Archive';
 import { createProposal } from './defaults';
+import { emptyCompany } from '../contracts/companies';
+import { ProposalPartyFields } from './ProposalFields';
 import { resetProposalDraftPersistenceForTests } from './proposalDraftPersistence';
 import { buildProposalDocumentPublic, buildProposalPublic, proposalExportAssets } from './exportPublic';
 import type { ProposalData, ProposalRenderResult, ProposalTemplateData } from './types';
@@ -1380,5 +1382,42 @@ describe('proposal archive workflow', () => {
     render({ active: true }); await flush();
     expect(text()).toContain(source.payload.title); expect(text()).not.toContain('перенесено в архив');
     expect(runtime.store.save).not.toHaveBeenCalled(); expect(runtime.store.archive).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('proposal signer attachments', () => {
+  it.each(['issuer', 'signer', 'manual', 'unchanged'] as const)('checks the outgoing power of attorney after changing %s', async (change) => {
+    const file = { relativePath: 'attachments/contract-experience/issuer/power.pdf', fileName: 'power.pdf', sizeBytes: 120, sha256: 'a'.repeat(64), mimeType: 'application/pdf' };
+    const separate = { ...file, relativePath: 'attachments/commercial-proposals/own/terms.pdf', fileName: 'terms.pdf', sha256: 'b'.repeat(64) };
+    const company = emptyCompany('2030-01-01', 'issuer');
+    company.name = 'Исполнитель';
+    company.scope = 'internal';
+    company.authorizedSigners = ['first', 'second'].map(id => ({
+      id, fullName: id, position: 'Директор', powerOfAttorneyNumber: id, issuedAt: '2025-01-01', expiresAt: '2035-01-01',
+      notes: '', document: id === 'first' ? file : {},
+    }));
+    runtime.readDraft.mockImplementation(async (_module, key) => key === 'company-directory-v1' ? { schemaVersion: 3, companies: [company] } : null);
+    const data = proposal();
+    data.issuer.companyId = company.id;
+    data.attachments = [separate];
+    await seed(data);
+    await click('3. Условия и подпись');
+    const select = () => nodes().find(node => node.type === 'select' && text(node.props.children).includes('Руководитель / ручной ввод'))!;
+    select().props.onChange!({ target: { value: 'first' } }); await flush();
+    const label = nodes().find(node => node.type === 'label' && text(node.props.children).includes('Приложить доверенность'))!;
+    nodes(label).find(node => node.type === 'input')!.props.onChange!({ target: { value: '', checked: true } }); await flush();
+    if (change === 'issuer') {
+      await click('1. Стороны');
+      const party = nodes().find(node => node.type === ProposalPartyFields) as unknown as ReactElement<Parameters<typeof ProposalPartyFields>[0]>;
+      party.props.onChange({ ...data.issuer, companyId: 'other', name: 'Другой исполнитель' });
+    } else {
+      select().props.onChange!({ target: { value: change === 'manual' ? '' : change === 'signer' ? 'second' : 'first' } });
+    }
+    await flush(); await click('5. Проверка и экспорт'); await click('Скачать DOCX');
+    const request = renderCalls()[0][1];
+    const expected = change === 'unchanged' ? [separate, file] : [separate];
+    expect(request.assets).toEqual(expected);
+    expect(request.document.attachments.map((entry: {fileName: string}) => entry.fileName)).toEqual(expected.map(entry => entry.fileName));
+    expect(runtime.deleteRecord).not.toHaveBeenCalled();
   });
 });

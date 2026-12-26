@@ -61,6 +61,19 @@ function editor(props: Partial<ComponentProps<typeof StaffEditor>> = {}) {
 describe("StaffEditor email through the actual Save action", () => {
   beforeEach(() => { hooks.index = 0; hooks.values = []; hooks.updates = []; hooks.editor = true; });
 
+  it("сохраняет правку контактов без изменения прежних противоречивых дат", async () => {
+    const previous = record("");
+    Object.assign(previous.payload, { availableFrom:"2028-04-04", availableTo:"2028-03-01" });
+    Object.assign(previous.payload.organizationalAssignments[0], { startDate:"2028-04-04", endDate:"2028-03-01" });
+    const form = editor({ record: previous });
+    find(form.render(), (type, props) => type === "input" && props["aria-label"] === "Email")!.onChange!({ target: { value: "qa@example.test" } });
+    form.save().onClick!();
+    await vi.waitFor(() => expect(form.onSave).toHaveBeenCalledOnce());
+    expect(form.onSave.mock.calls[0][0]).toMatchObject({
+      email:"qa@example.test", availableFrom:"2028-04-04", availableTo:"2028-03-01",
+      organizationalAssignments: [{startDate:"2028-04-04", endDate:"2028-03-01"}],
+    });
+  });
   it("blocks a new invalid address even when Save is clicked from another tab", () => {
     const form = editor({ initialValue: staff("not-an-email") });
     const workTab = find(form.render(), (type, props) => type === "button" && text(props.children) === "Работа")!;

@@ -188,6 +188,9 @@
 }
 .registry-module > .table-surface .sticky-cell .link-button:hover strong {color:var(--reg-accent);}
 .registry-module > .table-surface td small {font-size:11px; color:var(--reg-muted);}
+.registry-module .registry-compact-table > tbody > tr > td > small {
+  display:block; margin-top:3px; line-height:1.4;
+}
 .registry-module > .table-surface .registry-money {font-weight:650; color:#222d4e;}
 .registry-module > .table-surface td .status,
 .registry-module > .table-surface td .bid-row-status {
@@ -232,7 +235,13 @@
   font-weight:650;
 }
 .registry-module .registry-staff-table .sticky-cell .link-button {
-  display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; column-gap:8px;
+  display:flex; align-items:center; column-gap:8px; width:100%;
+  container:staff-name / inline-size;
+}
+.registry-module .registry-staff-table .person-initials {flex-shrink:0;}
+.registry-module .registry-staff-table .sticky-cell .link-button > span:last-child {min-width:0;}
+@container staff-name (max-width:160px) {
+  .registry-module .registry-staff-table .sticky-cell .person-initials {display:none;}
 }
 .registry-module .registry-staff-table .sticky-cell small:empty {display:none;}
 .registry-module .registry-staff-table tr:nth-child(3n) .person-initials {color:#087b6f;background:#d9f4f1;}

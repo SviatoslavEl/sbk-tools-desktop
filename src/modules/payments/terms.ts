@@ -1,3 +1,4 @@
+import { contractNumber } from "./contractLabel";
 import { isDate } from "./calendar";
 import { parseMoney } from "./money";
 import type { Basis, ContractRecord, Operation, PaymentPlan, Terms } from "./types";
@@ -8,6 +9,7 @@ import type { Basis, ContractRecord, Operation, PaymentPlan, Terms } from "./typ
  */
 export function defaultPlan(record: ContractRecord): PaymentPlan {
   const c = record.payload;
+  const number = contractNumber(c.number);
   const price = parseMoney(c.adjustedAmount ?? c.amount);
   const own = parseMoney(c.ourShareAmount);
   const amount = Math.max(0, own || price || 0);
@@ -23,7 +25,7 @@ export function defaultPlan(record: ContractRecord): PaymentPlan {
       {
         id: "original-" + record.id,
         date,
-        basis: "Карточка договора" + (c.number ? " № " + c.number : ""),
+        basis: "Карточка договора" + (number ? " № " + number : ""),
         amount,
         currency,
         approved,

@@ -92,6 +92,22 @@ async function restageAsset(asset: AttachmentInfo, recordId: string, expectedRoo
     return copied;
 }
 
+function withProposalField<K extends keyof ProposalData>(data: ProposalData, field: K, value: ProposalData[K], companies: CompanyCard[]): ProposalData {
+    const next = { ...data, [field]: value };
+    if (field === "recipient" && next.recipient.companyId !== data.recipient.companyId) next.addressee = emptyContact();
+    if (field === "issuer" && next.issuer.companyId !== data.issuer.companyId) next.signer = undefined;
+    if (data.signer?.sourceSignerId && next.signer?.sourceSignerId !== data.signer.sourceSignerId) {
+        // Detach only the previous signer's selected directory document from
+        // this offer. Do not remove independent copies, other files or history.
+        const company = companies.find(entry => entry.id === data.issuer.companyId);
+        const previous = company?.authorizedSigners.find(entry => entry.id === data.signer?.sourceSignerId)?.document;
+        if (previous?.relativePath && previous.sha256) {
+            next.attachments = data.attachments.filter(file => file.relativePath !== previous.relativePath || file.sha256 !== previous.sha256);
+        }
+    }
+    return next;
+}
+
 function withProposalTemplate(value: ProposalData, template: ProposalTemplate, companies: CompanyCard[]): ProposalData {
     const { starterForm: _previous, ...data } = value;
     const form = template.form;
@@ -109,7 +125,7 @@ function withProposalTemplate(value: ProposalData, template: ProposalTemplate, c
     const issuer = emptyIssuer || priorDefault ? defaultIssuer(template) : data.issuer;
     const presetText = (key: "introduction" | "deliveryTerms" | "paymentTerms" | "conclusion") =>
         !data[key] || data[key] === data.template[key] ? template[key] ?? "" : data[key];
-    return { ...data, issuer, template: structuredClone(template), introduction: presetText("introduction"),
+    return { ...withProposalField(data, "issuer", issuer, companies), template: structuredClone(template), introduction: presetText("introduction"),
         deliveryTerms: presetText("deliveryTerms"), paymentTerms: presetText("paymentTerms"), conclusion: presetText("conclusion"),
         ...((form || getStarterForm(template.id)) && { starterForm: { version: 1, id: template.id, values: {} } }) };
 }
@@ -691,7 +707,7 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
         onRecordOpened?.();
     }, [openRecordId, store.loading, store.error, store.records, busy]);
     const update = <K extends keyof ProposalData>(field: K, value: ProposalData[K]) => { if (canEdit && !operation.current) {
-        setSession((current) => current ? { ...current, data: { ...current.data, [field]: value } } : current);
+        setSession((current) => current ? { ...current, data: withProposalField(current.data, field, value, companies) } : current);
         setAllowZero(false);
     } };
     const selectStarter = (id: string) => {
@@ -1150,14 +1166,8 @@ export function Proposals({ active = true, openRecordId, onRecordOpened, handoff
             </div>
             {directoryError && <p className="notice">{directoryError}</p>}
             <div className="proposal-party-columns">
-              <ProposalPartyFields label="Исполнитель" value={data!.issuer} onChange={(value) => {
-                update("issuer", value);
-                if (value.companyId !== data!.issuer.companyId) setSession((current) => current ? { ...current, data: { ...current.data, signer: undefined } } : current);
-              }} disabled={fieldsDisabled} companies={companies} scope="internal" documentForm={documentForm}/>
-              <ProposalPartyFields label="Заказчик" value={data!.recipient} onChange={(value) => {
-                update("recipient", value);
-                if (value.companyId !== data!.recipient.companyId) setSession((current) => current ? { ...current, data: { ...current.data, addressee: emptyContact() } } : current);
-              }} disabled={fieldsDisabled} companies={companies} scope="external" documentForm={documentForm} nameOnCover={Boolean(design?.cover)}/>
+              <ProposalPartyFields label="Исполнитель" value={data!.issuer} onChange={(value) => update("issuer", value)} disabled={fieldsDisabled} companies={companies} scope="internal" documentForm={documentForm}/>
+              <ProposalPartyFields label="Заказчик" value={data!.recipient} onChange={(value) => update("recipient", value)} disabled={fieldsDisabled} companies={companies} scope="external" documentForm={documentForm} nameOnCover={Boolean(design?.cover)}/>
             </div>
             <details className="proposal-more-fields" key={session.writeId + "-addressee"}>
               <summary>Адресат{data!.addressee.fullName && <span>{data!.addressee.fullName}</span>}</summary>

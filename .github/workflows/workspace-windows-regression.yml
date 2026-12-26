@@ -7,6 +7,9 @@ on:
     paths:
       - ".github/workflows/workspace-windows-regression.yml"
       - "src-tauri/src/workspace.rs"
+      - "src-tauri/src/payment_excel*.rs"
+      - "src-tauri/src/archive*.rs"
+      - "src-tauri/src/intelligence_transport*.rs"
       - "src-tauri/src/workspace_read_regression_tests.rs"
       - "src-tauri/src/administration.rs"
       - "src-tauri/src/lib.rs"
@@ -76,6 +79,10 @@ jobs:
           $log = Join-Path $env:GITHUB_WORKSPACE 'test-results/administration-windows.log'
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --all-features administration::tests:: -- --test-threads=1 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { throw 'Windows administration regression suite failed' }
+      - name: Check mock HTTP transport and report workbooks on Windows
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --all-features intelligence_transport::tests:: payment_excel::tests:: -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw 'Windows transport or workbook regression failed' }
       - name: Preserve regression logs only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

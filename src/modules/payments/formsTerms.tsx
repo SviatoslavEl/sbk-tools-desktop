@@ -1,3 +1,4 @@
+import { contractLabel } from "./contractLabel";
 import { useMemo, useState } from "react";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { isDate, ruCalendar } from "./calendar";
@@ -661,7 +662,7 @@ export function TermsDialog({
     <EditorModal
       token={token}
       title="Этапы и график поступлений"
-      description={"Договор № " + p.number + " · " + p.customer + " · " + fmt(previous.amount)}
+      description={contractLabel(p.number) + " · " + p.customer + " · " + fmt(previous.amount)}
       width="980px"
       onSave={save}
       onClose={onClose}
@@ -677,7 +678,7 @@ export function TermsDialog({
     >
       <div className="pc-grid">
         <MoneyField
-          label={"База учёта, " + terms.currency}
+          label={terms.currency ? "База учёта, " + terms.currency : "База учёта"}
           value={terms.amount}
           onChange={(amount) => {
             change({ amount });

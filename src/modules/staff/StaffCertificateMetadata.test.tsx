@@ -119,4 +119,47 @@ describe("certificate register metadata in ordinary staff cards", () => {
     await form.save(); expect(form.onSave).toHaveBeenCalledOnce(); expect(form.onSave.mock.calls[0][0].basis).toBe("ГПХ");
     expect(initial.basis).toBe("Не указано");
   });
+
+  it("отклоняет обратные периоды работы, сохраняя поля для исправления", async () => {
+    const initial = staff();
+    Object.assign(initial.organizationalAssignments[0], {startDate:"2028-03-01",endDate:"2028-02-29"});
+    const form = editor(initial);
+    await form.save();
+    expect(form.onSave).not.toHaveBeenCalled();
+    expect(text(form.render())).toContain("Проверьте даты назначения");
+    const end = find(form.list("assignments"), node => node.type === "input" && node.props.value === "2028-02-29")[0];
+    end.props.onChange!({ target: { value: "2028-03-01" } });
+    await form.save();
+    expect(form.onSave).toHaveBeenCalledOnce();
+  });
+
+  it("отклоняет обратный период доступности", async () => {
+    const form = editor({...staff(), availableFrom:"2028-03-01", availableTo:"2028-02-29"});
+    await form.save();
+    expect(form.onSave).not.toHaveBeenCalled();
+    expect(text(form.render())).toContain("Проверьте период доступности");
+  });
+
+  it("не даёт сохранить срок действия раньше даты выдачи, допускает исправление", async () => {
+    const form = editor(staff([{...emptyStaffDocument(),name:"Документ",issuedDate:"2028-03-01",expiresDate:"2028-02-29"}]));
+    await form.save();
+    expect(form.onSave).not.toHaveBeenCalled();
+    expect(text(form.render())).toContain("Проверьте даты документа");
+    dateFields(form.list("documents"), "Срок действия")[0].props.onChange("2028-03-01");
+    await form.save();
+    expect(form.onSave).toHaveBeenCalledOnce();
+  });
+
+  it("после смены категории на «Другое» документ можно изменить в разделе «Все файлы»", async () => {
+    const initial = staff([{...emptyStaffDocument(),name:"Пример"}]);
+    const form = editor(initial);
+    form.tab("Сертификаты");
+    const selector = (list: ReactNode) => find(list, node => node.props["aria-label"] === "Категория документа")[0].props;
+    selector(form.list("documents")).onChange!({target:{value:"other"}});
+    form.tab("Все файлы");
+    expect(selector(form.list("documents")).value).toBe("other");
+    selector(form.list("documents")).onChange!({target:{value:"education"}});
+    await form.save();
+    expect(form.onSave.mock.calls[0][0].documents).toEqual([{...initial.documents[0],category:"education"}]);
+  });
 });

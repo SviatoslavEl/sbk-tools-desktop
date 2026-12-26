@@ -209,3 +209,19 @@ fn write_examples() {
     }
     assert!(checked > 0);
 }
+
+#[test]
+fn unknown_currency_keeps_individual_values_without_summary_or_subtotals() {
+    let path = std::env::temp_dir().join(format!("payment-{}.xlsx", Uuid::new_v4()));
+    let mut report = sample();
+    report.currency.clear();
+    save_book(&report, &path, || Ok(())).unwrap();
+    let mut book = open_workbook_auto(&path).unwrap();
+    assert_eq!(book.sheet_names(), ["Отклонения"]);
+    let rows = book.worksheet_range("Отклонения").unwrap();
+    assert_eq!(rows.get_value((3, 1)).unwrap().to_string(), "3303641.66");
+    assert_eq!(rows.get_value((4, 1)).unwrap().to_string(), "0.01");
+    assert!(!xml(&path, "xl/worksheets/sheet1.xml").contains("SUBTOTAL"));
+    drop(book);
+    fs::remove_file(path).unwrap();
+}

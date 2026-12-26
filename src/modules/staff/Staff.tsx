@@ -76,7 +76,7 @@ import { isCredentialLabel, isProfessionalCertificate, documentMatches, staffWar
 import { assignmentCheck, calendarDate, filteredAssignments } from "./selection";
 import { editDocument, isExtension, newCertificateVersion, preserveManualRenewals, resetOwnerProofs } from "./certificateVersions";
 import { mergeImportedStaffData } from "./importUpdate";
-import { StaffSelectionDocuments } from "./StaffSelectionDocuments";
+import { StaffSelectionDocuments, staffDocumentNumber } from "./StaffSelectionDocuments";
 import { pruneStaffDocumentSelection, selectedStaffAttachmentPaths } from "./documentSelection";
 import { staffEmailHint, validateStaffEmail } from "./emailValidation";
 import { StaffReadCard } from "./StaffReadCard";
@@ -162,7 +162,7 @@ const requiredStaffImportFields: ImportRequiredField<StaffData>[] = [
 ];
 
 const registryColumns: (RegistryColumn & { key: StaffSortKey; width: number; heading?: string })[] = [
-  { key: "name", label: "ФИО", compact: true, width: 116 },
+  { key: "name", label: "ФИО", compact: true, width: 184 },
   { key: "legalEntity", label: "Юрлицо", compact: false, width: 154 },
   { key: "department", label: "Отдел", compact: false, width: 144 },
   { key: "position", label: "Должность", heading: "Должность / роль", compact: true, width: 99 },
@@ -418,9 +418,11 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
     (sum, record) => sum + record.payload.documents.length,
     0,
   );
-  const expiringCount = normalizedRecords.filter((record) =>
-    Boolean(urgentDocument(record.payload.documents, expiryDays,referenceDay)),
-  ).length;
+  const expiringCount = useMemo(() => normalizedRecords.reduce(
+    (count, record) => count + record.payload.documents.filter(
+      document => documentExpiry(document, expiryDays, referenceDay) === "expiring",
+    ).length, 0,
+  ), [normalizedRecords, expiryDays, referenceDay]);
 
   const selectedRegistryRecords = normalizedRecords.filter((record) => selectedRegistryStaff.has(record.id));
   useEffect(() => {
@@ -821,7 +823,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
         </div>
         <div className="stat" data-tone="amber">
           <RegistryIcon name="clock" />
-          <span>Скоро истекают</span>
+          <span title={`Документы со сроком окончания в ближайшие ${expiryDays} дней, включая выбранную дату`}>Скоро истекают</span>
           <strong>{expiringCount}</strong>
         </div>
       </div>
@@ -1940,6 +1942,15 @@ type StaffTab =
   | "files"
   | "notes";
 
+function invalidPeriod(start?: string, end?: string) {
+  return Boolean((start && !calendarDate(start)) || (end && !calendarDate(end)) ||
+    (start && end && start > end));
+}
+
+function invalidDocumentPeriod(doc: StaffDocument) {
+  return invalidPeriod(doc.issuedDate, doc.expiresDate) || Boolean(doc.unlimited && doc.expiresDate);
+}
+
 export function StaffEditor({
   focus,
   record,
@@ -1968,7 +1979,7 @@ export function StaffEditor({
   const [saving, setSaving] = useState(false);
   const saveInFlight = useRef(false);
   const [workspacePath, setWorkspacePath] = useState("");
-  const [assignmentValidationAttempt, setAssignmentValidationAttempt] = useState(0);
+  const [validationAttempt, setValidationAttempt] = useState(0);
   const emailHintId = useId();
   const emailValidation = validateStaffEmail(item.email, record?.payload.email);
   const emailMessage = emailValidation.error || emailValidation.warning;
@@ -2001,7 +2012,7 @@ export function StaffEditor({
     const assignments = staffAssignments(item);
     if (assignments.some((entry) => entry.engagementType === "Не указано")) {
       setError("Выберите подтверждённое основание сотрудничества для каждого места работы. Значение «Не указано» не заменяется трудовым договором автоматически.");
-      setAssignmentValidationAttempt((current) => current + 1);
+      setValidationAttempt((current) => current + 1);
       setTab("work");
       return;
     }
@@ -2018,8 +2029,42 @@ export function StaffEditor({
       setError(
         "Для каждого места работы заполните юрлицо, отдел, должность и пояснение основания «Иное».",
       );
-      setAssignmentValidationAttempt((current) => current + 1);
+      setValidationAttempt((current) => current + 1);
       setTab("work");
+      return;
+    }
+    // Keep previously stored date conflicts editable without rewriting history.
+    const previous = record?.payload;
+    const invalidJob = assignments.find(entry => {
+      if (!invalidPeriod(entry.startDate, entry.endDate)) return false;
+      const old = previous?.organizationalAssignments?.find(job => job.id === entry.id);
+      return !old || old.startDate !== entry.startDate || old.endDate !== entry.endDate;
+    });
+    if (invalidJob) {
+      setError("Проверьте даты назначения. Окончание не может быть раньше начала.");
+      setValidationAttempt(current => current + 1);
+      setTab("work");
+      return;
+    }
+    if (invalidPeriod(item.availableFrom, item.availableTo)
+        && (previous?.availableFrom !== item.availableFrom || previous?.availableTo !== item.availableTo)) {
+      setError("Проверьте период доступности. Окончание не может быть раньше начала.");
+      setTab("experience");
+      return;
+    }
+    const invalidDoc = !importMode && item.documents.find(doc => {
+      if (!invalidDocumentPeriod(doc)) return false;
+      const old = previous?.documents?.find(entry => entry.id === doc.id);
+      return !old || old.issuedDate !== doc.issuedDate || old.expiresDate !== doc.expiresDate || old.unlimited !== doc.unlimited;
+    });
+    if (invalidDoc) {
+      setError(invalidDoc.unlimited && invalidDoc.expiresDate
+        ? "Проверьте даты документа. У бессрочного документа не должно быть даты окончания."
+        : "Проверьте даты документа. Срок действия не может закончиться до выдачи.");
+      setValidationAttempt(current => current + 1);
+      const category = invalidDoc.category;
+      setTab(category === "education" ? "education" : category === "contract" ? "contracts"
+        : category === "other" ? "files" : "certificates");
       return;
     }
     const primary =
@@ -2271,7 +2316,7 @@ export function StaffEditor({
           <OrganizationalAssignmentsEditor
             focus={focus}
             assignments={item.organizationalAssignments}
-            validationAttempt={assignmentValidationAttempt}
+            validationAttempt={validationAttempt}
             onChange={(assignments) =>
               update("organizationalAssignments", assignments)
             }
@@ -2283,6 +2328,7 @@ export function StaffEditor({
             categories={["education"]}
             recordId={recordId}
             documents={item.documents}
+            validationAttempt={validationAttempt}
             disabled={saving || !editorAccess.editor}
             onChange={(documents) => update("documents", documents)}
           />
@@ -2295,6 +2341,7 @@ export function StaffEditor({
             categories={["certificate", "permit"]}
             recordId={recordId}
             documents={item.documents}
+            validationAttempt={validationAttempt}
             disabled={saving || !editorAccess.editor}
             onChange={(documents) => update("documents", documents)}
           />
@@ -2305,6 +2352,7 @@ export function StaffEditor({
             categories={["contract"]}
             recordId={recordId}
             documents={item.documents}
+            validationAttempt={validationAttempt}
             disabled={saving || !editorAccess.editor}
             onChange={(documents) => update("documents", documents)}
           />
@@ -2385,6 +2433,15 @@ export function StaffEditor({
         )}
         {tab === "files" && (
           <>
+            <DocumentsEditor
+              title="Прочие документы"
+              categories={["other"]}
+              recordId={recordId}
+              documents={item.documents}
+              validationAttempt={validationAttempt}
+              disabled={saving || !editorAccess.editor}
+              onChange={(documents) => update("documents", documents)}
+            />
             <h3>Все сохранённые файлы</h3>
             {item.documents.filter((doc) => doc.relativePath).length ? (
               <div className="file-list">
@@ -2557,7 +2614,7 @@ function OrganizationalAssignmentsEditor({
           title={assignment.position.trim() || assignment.legalEntity.trim() || "Новое назначение"}
           summary={[assignment.legalEntity, assignment.department, assignment.isPrimary ? "Основное" : "Дополнительное"].filter(Boolean).join(" · ")}
           defaultExpanded={(focus?.tab==="work"&&focus.id===assignment.id) || !assignment.legalEntity.trim() || !assignment.department.trim() || !assignment.position.trim()}
-          revealKey={!assignment.legalEntity.trim() || !assignment.department.trim() || !assignment.position.trim() || assignment.engagementType === "Не указано" || (assignment.engagementType === "Иное" && !assignment.engagementOther.trim()) ? validationAttempt : 0}
+          revealKey={invalidPeriod(assignment.startDate, assignment.endDate) || !assignment.legalEntity.trim() || !assignment.department.trim() || !assignment.position.trim() || assignment.engagementType === "Не указано" || (assignment.engagementType === "Иное" && !assignment.engagementOther.trim()) ? validationAttempt : 0}
         >
           <div className="document-card-header">
             <label className="checkbox-row">
@@ -2704,6 +2761,7 @@ function OrganizationalAssignmentsEditor({
 }
 
 function DocumentsEditor({
+  validationAttempt,
   focus,
   previous,
   title,
@@ -2715,6 +2773,7 @@ function DocumentsEditor({
 }: {
   focus?:StaffFocus;
   previous?:StaffDocument[];
+  validationAttempt: number;
   title: string;
   categories: StaffDocument["category"][];
   recordId: string;
@@ -2790,7 +2849,8 @@ function DocumentsEditor({
         <CollapsibleEditorBlock
           key={doc.id}
           title={doc.name.trim() || doc.type.trim() || doc.fileName || "Новый документ"}
-          summary={[categoryLabels[doc.category], doc.seriesNumber && `№ ${doc.seriesNumber}`, doc.fileName ? "Файл прикреплён" : "Без файла"].filter(Boolean).join(" · ")}
+          summary={[categoryLabels[doc.category], doc.seriesNumber && staffDocumentNumber(doc.seriesNumber), doc.fileName ? "Файл прикреплён" : "Без файла"].filter(Boolean).join(" · ")}
+          revealKey={invalidDocumentPeriod(doc) ? validationAttempt : 0}
           defaultExpanded={(focus?.tab==="certificates"&&focus.id===doc.id)||(!doc.name.trim() && !doc.type.trim() && !doc.fileName)}
         >
           <div className="document-card-header">
@@ -2807,7 +2867,7 @@ function DocumentsEditor({
               <option value="certificate">Сертификат</option>
               <option value="permit">Удостоверение / допуск</option>
               <option value="contract">Договор</option>
-              <option value="other">Другое</option>
+              <option value="other">Другое · Все файлы</option>
             </select>
             <button
               className="icon-button danger"

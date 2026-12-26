@@ -133,7 +133,7 @@
 .pay-filters {
   display: grid;
   gap: 8px;
-  grid-template-columns: repeat(3, minmax(124px, 0.92fr)) repeat(3, minmax(105px, 1.3fr)) minmax(78px, 0.55fr);
+  grid-template-columns: repeat(3, minmax(124px, 0.92fr)) repeat(3, minmax(105px, 1.3fr)) minmax(110px, 0.55fr);
 }
 .pay-filters > label {
   min-width: 0;
@@ -435,4 +435,37 @@
       ". due overdue"
       ". progress action";
   }
+}
+
+.pay-table.pay-review {
+  min-width: 0;
+  width: 100%;
+}
+.pay-review .pay-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.pay-detail-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.pay-detail-title small {
+  width: 19ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pc-detail-view fieldset.pc-commands {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.pay-area button, .pay-area summary, .pay-area th {
+  user-select: none;
+  -webkit-user-select: none;
 }

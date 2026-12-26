@@ -4,6 +4,7 @@ import {
   competitorComparablePrice,
   costBreakdown,
   recommendPrice,
+  priceScenarios,
   solveTarget,
   toGross,
   toNet,
@@ -59,6 +60,49 @@ describe("calculator engine VAT model", () => {
       expect(toNet(gross, rate, "with-vat")).toBeCloseTo(100, 8);
     },
   );
+
+  it("takes the same VAT out of an inclusive cost and price, even at a half-kopeck tie", () => {
+    const result = calculate(data({
+      mode: "price-to-margin", proposedPrice: 1_000_000.05, priceVatRate: 20,
+      cost: 1_000_000.05, costTaxRegime: "vat-payer", costAmountType: "with-vat",
+      costVatRate: 20, costInputVatDeductible: true,
+    }));
+    expect(result).toMatchObject({
+      outputVat: 166_666.68, inputVatDeductible: 166_666.68, vatPayable: 0,
+      directCosts: 833_333.37, priceNet: 833_333.37, profit: 0,
+    });
+  });
+
+  it("settles percentage commission and foreign currency at exact decimal half-kopecks", () => {
+    const result = calculate(data({
+      mode: "price-to-margin", proposedPrice: 101.25, priceVatRate: 0, cost: 0,
+      hasAgent: true, agentValue: 16.4,
+      currencyComponentEnabled: true, foreignAmount: 1.25, exchangeRate: 13.284,
+    }));
+    expect(result).toMatchObject({ agentCommission: 16.61, currencyCost: 16.61, fullCosts: 33.22, profit: 68.03 });
+  });
+
+  it("settles each separate expense before adding the rows and compares the full margin", () => {
+    const result = calculate(data({
+      mode: "price-to-margin", proposedPrice: 101.25, priceVatRate: 0, cost: 0,
+      expenses: initialCalculatorData.expenses.map(expense => ({
+        ...expense, type: "percent", percentBase: "contract-price", value: 16.4,
+      })),
+    }));
+    expect(result.expenseResults.map(row => row.effectiveCost)).toEqual([16.61, 16.61]);
+    expect(result).toMatchObject({ additionalCosts: 33.22, fullCosts: 33.22, profit: 68.03 });
+  });
+
+  it("keeps the scenario graph aligned with a 10% reduction at a half-kopeck tie", () => {
+    const input = data({ mode: "price-to-margin", proposedPrice: 1_000_001.45, priceVatRate: 0 });
+    expect(priceScenarios(input)[2]).toMatchObject({ price: 900_001.31, profit: -99_998.69 });
+    expect(priceScenarios(input, 1)).toEqual([expect.objectContaining({ price: 1_000_001.45 })]);
+  });
+
+  it("round-trips an allowed four-decimal unit price near the cap without unsafe multiplication", () => {
+    const input = data({ mode: "price-to-margin", proposedPrice: 999_999_999_999.0001 });
+    expect(migrateCalculatorData(JSON.parse(JSON.stringify(input)), true).proposedPrice).toBe(input.proposedPrice);
+  });
 
   it("distinguishes deductible VAT from a real cost", () => {
     const deductible = costBreakdown(122, 22, "with-vat", "vat-payer", true);
@@ -138,7 +182,10 @@ describe("target solver", () => {
     }));
     expect(result.valid).toBe(true);
     expect(result.margin).toBeCloseTo(20, 5);
-    expect(result.additionalCosts).toBeCloseTo(result.priceNet * 0.02, 6);
+    // 2% of the solved price is 25 641.0258. The expense and the
+    // displayed cost breakdown must reconcile to whole kopecks.
+    expect(result).toMatchObject({ priceNet: 1_282_051.29, additionalCosts: 25_641.03, fullCosts: 1_025_641.03 });
+    expect(result.expenseResults[0].effectiveCost).toBe(25_641.03);
   });
 
   it("returns a structured error for a mathematically unreachable margin", () => {
