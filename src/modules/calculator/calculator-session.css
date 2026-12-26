@@ -20,7 +20,10 @@
 .calculator-live-summary.danger { --indicator: #ffb5c3; }
 .calculator-live-summary.warning { --indicator: #ffdb86; }
 .calculator-live-summary:is(.danger,.warning) > small { color: var(--indicator); font-weight: 600; }
-.calculator-session .calculator-layout { gap: 12px; }
+/* Keep the input container in normal flow when switching from expert to guided.
+   A grid within the resized query container can collapse to zero height in Chromium. */
+.calculator-session .input-column { display: flex; flex-direction: column; align-items: stretch; }
+.calculator-session .input-column > * { flex: none; }
 .calculator-session .surface-title { background: linear-gradient(110deg, #f8f9ff, #fff 65%); min-height: 42px; padding-block: 9px; }
 .calculator-session .surface-title h2 { display: flex; align-items: center; gap: 9px; }
 .calculator-session .surface-title h2::before { content: ""; flex: 0 0 4px; height: 15px; border-radius: 2px; background: linear-gradient(#736af5, #5243eb); }
@@ -100,10 +103,10 @@
 .calculator-session .calculator-live-summary { background: radial-gradient(ellipse at 98% -20%, #5d50c5 0, transparent 53%), linear-gradient(145deg, #283c71, #121d3c); }
 .calc-composition { display: none; }
 @container calculator (min-width: 770px) {
-  .calculator-session .calculator-layout[data-first-step=true] { grid-template-columns: minmax(0, 1fr) minmax(280px, 32%); }
-  .calculator-layout[data-first-step=true] .input-column { grid-row: 1; grid-column: 1; }
+  .calculator-session .calculator-layout[data-first-step=true] { display: flex; flex-direction: row-reverse; }
+  .calculator-layout[data-first-step=true] .input-column { flex: 1 1 0; }
   .calculator-layout[data-first-step=true] .calculator-live-summary {
-    grid-column: 2; grid-row: 1; align-self: stretch; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    flex: 0 0 max(280px, 32%); align-self: stretch; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
     gap: 16px 10px; align-content: center; padding: clamp(19px, 2.2cqi, 28px);
   }
   .calculator-layout[data-first-step=true] .calc-live-price { grid-column: 1/-1; }

@@ -89,13 +89,25 @@ async function run(editor) {
     const mandatory = options.getByRole("checkbox", { name: full[0], exact: true });
     assert.ok(await mandatory.isDisabled());
     assert.ok(await mandatory.isChecked());
-    // A real click on the label of the locked identifier must not hide it.
-    // Do not force-click, enable, or dispatch a synthetic event to the input.
-    await check(mandatory, "нажать подпись закреплённого столбца и проверить запрет скрытия", async () => {
+    // Playwright also waits for the associated input to become enabled on a
+    // label click. Use the real pointer on the disabled checkbox itself.
+    const columnKey = "sbk-registry-columns-procurement-v1";
+    const selection = () => page.evaluate(k => localStorage.getItem(k), columnKey);
+    const originalColumns = await selection();
+    await check(mandatory, "нажать заблокированный флажок и проверить запрет скрытия столбца", async () => {
       assert.ok(await mandatory.isDisabled());
       assert.ok(await mandatory.isChecked());
+      assert.equal(await selection(), originalColumns);
       await verify(full);
-    }, c => c.locator("..").click());
+    }, async control => {
+      await control.scrollIntoViewIfNeeded();
+      const box = await control.boundingBox();
+      assert.ok(box && box.width > 0 && box.height > 0);
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      assert.ok(await control.evaluate((e, [x, y]) =>
+        e.matches(":disabled") && e === document.elementFromPoint(x, y), [x, y]));
+      await page.mouse.click(x, y);
+    });
     for (const label of full.slice(1)) {
       const field = options.getByRole("checkbox", { name: label, exact: true });
       for (const on of [false, true]) {
@@ -129,9 +141,12 @@ async function run(editor) {
     const grip = table.getByRole("separator", { name: "Ширина столбца «Закупка»" });
     const width = async () => Number(await grip.getAttribute("aria-valuenow"));
     const start = await width();
+    assert.ok(start > 0);
     await grip.press("ArrowRight");
+    await options.locator(".registry-reset-widths").waitFor();
     assert.equal(await width(), start + 8);
     await check(btn(options, "Сбросить ширину"), "восстановить ширину первой колонки", async () => {
+      await hide(options.locator(".registry-reset-widths"));
       assert.equal(await width(), start);
       assert.equal(await options.locator(".registry-reset-widths").count(), 0);
     });
@@ -372,8 +387,12 @@ async function run(editor) {
     };
     const persist = async expected => {
       await check(save, "сохранить только выбранную запись и сверить реквизиты в хранилище", async () => {
-        await drawer.getByText("Закупка сохранена в рабочей папке.", { exact: true }).waitFor();
+        // The first save remounts the drawer under the new record ID.
+        // Wait for the clean state shared by new and existing records.
+        await drawer.locator(".bid-heading p").filter({ hasText: /· сохранено / }).waitFor();
         assert.equal(await drawer.locator(".bid-heading h2").innerText(), newTitle);
+        assert.equal(await subject.inputValue(), expected);
+        assert.ok(await save.isEnabled());
         await persisted(expected);
       });
       await close.click();

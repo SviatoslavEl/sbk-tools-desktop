@@ -9,6 +9,8 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
 const origin = "http://127.0.0.1:1428";
 const viewport = { width: 1366, height: 768 };
+const sizes = [[1366, 768], [1620, 940], [1280, 720], [1024, 650], [961, 679], [900, 600],
+  [780, 560], [661, 540], [580, 520], [420, 560]];
 const recordsKey = "sbk-tools:records:calculator";
 const id = "qa-price";
 const title = "Тест «Расчёт» № 7";
@@ -50,7 +52,51 @@ async function run(editor) {
     await execute(control);
     await post();
     assert.deepEqual(errors, []);
-    results.push([...key, action, viewport.width, viewport.height]);
+    const { width, height } = page.viewportSize();
+    results.push([...key, action, width, height]);
+  };
+  // A non-hidden section can still be laid out at 0 × 0 after a mode switch.
+  // Measure the actual fields, including those outside the current scroll position.
+  const geometry = () => calc.evaluate(async root => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const fields = [".input-column", ".calculator-main", ".calc-name input", ".calc-inputs input",
+      ".calc-inputs select", ".calc-inputs label:nth-child(3) input",
+      root.matches(".calculator-expert") ? ".result-panel .hero-number" : ".calc-live-price strong"];
+    return fields.map(selector => {
+      const e = root.querySelector(selector);
+      if (!e) return { selector, missing: true };
+      const { x, y, width, height } = e.getBoundingClientRect();
+      const css = getComputedStyle(e);
+      return { selector, x, y, width, height, display: css.display, visibility: css.visibility,
+        content: css.contentVisibility, container: css.containerType, hidden: e.hidden };
+    });
+  });
+  const assertLayout = async phase => {
+    const state = await geometry();
+    const { width, height } = page.viewportSize();
+    const collapsed = state.some(s => s.missing || s.hidden || s.width <= 0 || s.height <= 0 || s.visibility !== "visible");
+    console.log("Calculator layout", mode, width, height, phase, state.map(s => [s.width, s.height]));
+    if (collapsed) {
+      console.error("Collapsed layout", JSON.stringify(state));
+      // Only investigate after a failure. Never accept a result measured with a workaround.
+      for (const style of ["container-type: normal", "display: block", "display: grid", "align-self: stretch"]) {
+        const probe = await page.addStyleTag({ content: ".calculator-session .input-column {" + style + " !important}" });
+        console.log("Recovery probe", style, JSON.stringify(await geometry()));
+        await probe.evaluate(node => node.remove());
+      }
+      await page.setViewportSize({ width: width + 1, height });
+      console.log("Recovery probe resize", JSON.stringify(await geometry()));
+      await page.setViewportSize({ width, height });
+      assert.fail("Исчезла форма расчёта при ширине " + width + " (" + phase + ")");
+    }
+    for (const field of state.slice(2, 6)) {
+      assert.ok(field.x >= state[1].x - 1 && field.x + field.width <= state[1].x + state[1].width + 1,
+        "Поле выходит за границы формы " + field.selector);
+    }
+    const result = state.at(-1), main = state[1];
+    assert.ok(result.x >= main.x + main.width - 1 || result.x + result.width <= main.x + 1 ||
+      result.y >= main.y + main.height - 1 || result.y + result.height <= main.y + 1,
+      "Итог перекрывает поля расчёта");
   };
   const totals = async (price, profit) => {
     const summary = el(".calculator-live-summary > div > strong");
@@ -174,19 +220,28 @@ async function run(editor) {
         await totals([610, 1220, 2440][index], [100, 200, 400][index]);
       });
     }
-    await check(button("Экспертный режим"), "все разделы", async () => {
-      assert.equal(await button("Экспертный режим").getAttribute("aria-pressed"), "true");
-      assert.equal(await el(".calculator-guide").count(), 0);
-      assert.equal(await el(".advanced-card:visible").count(), 3);
-      assert.equal(number(await el(".result-panel .hero-number").innerText()), 1220);
-    });
-    await check(button("Пошаговый расчёт"), "вернуться к параметрам", async () => {
-      await el(".calculator-guide").waitFor();
-      console.log("Guided layout",await calc.evaluate(e=>Array.from(e.querySelectorAll(".calculator-main,.calculator-layout,.input-column,.calc-inputs input,.calculator-guide [aria-current]")).map(s=>[s.className,s.hidden,s.getBoundingClientRect().toJSON(),getComputedStyle(s).display,getComputedStyle(s).gridTemplateColumns])));
-      await step(0);
-      assert.equal(await button("Пошаговый расчёт").getAttribute("aria-pressed"), "true");
-      await totals(1220, 200);
-    });
+    for (const [width, height] of sizes) {
+      if (page.viewportSize().width !== width) await page.setViewportSize({ width, height });
+      await assertLayout("до переключения");
+      await check(button("Экспертный режим"), "все разделы", async () => {
+        assert.equal(await button("Экспертный режим").getAttribute("aria-pressed"), "true");
+        await assertLayout("экспертный");
+        assert.equal(await el(".calculator-guide").count(), 0);
+        assert.equal(await el(".advanced-card:visible").count(), 3);
+        assert.equal(number(await el(".result-panel .hero-number").innerText()), 1220);
+      });
+      await check(button("Пошаговый расчёт"), "вернуться к параметрам", async () => {
+        await el(".calculator-guide").waitFor();
+        await assertLayout("пошаговый");
+        await step(0);
+        assert.equal(await button("Пошаговый расчёт").getAttribute("aria-pressed"), "true");
+        assert.equal(number(await cost.inputValue()), 800);
+        assert.equal(number(await parameter.inputValue()), 20);
+        await totals(1220, 200);
+      });
+    }
+    await page.setViewportSize(viewport);
+    await assertLayout("исходный размер");
 
     await check(nameInput, "переименовать без изменения цены", async () => {
       assert.equal(await nameInput.inputValue(), title);
