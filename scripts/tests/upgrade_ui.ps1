@@ -1,0 +1,40 @@
+﻿# The UI Automation scope is strictly the application window of the child process.
+param([int]$Child, [string]$Revision, [string]$Phase)
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'CI only' }
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$process = Get-Process -Id $Child
+if ($process.Path -ne (Join-Path $env:RUNNER_TEMP 'qa-upgrade\App\SBK-Tools-Fast.exe')) { throw 'Unexpected application path' }
+$window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+function Find-Control([string]$Label) {
+  $filter = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Label)
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  while ($timer.ElapsedMilliseconds -lt 20000) {
+    $target = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $filter)
+    if ($target) { return $target }
+    Start-Sleep -Milliseconds 180
+  }
+  $window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
+    Select-Object -First 10 | ForEach-Object { Write-Host $_.Current.ControlType.ProgrammaticName $_.Current.Name }
+  throw "Missing UI element: $Label"
+}
+function Use-Control([string]$Label) {
+  $control = Find-Control $Label
+  $handler = $null
+  if ($control.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$handler)) {
+    $handler.Invoke()
+  } else {
+    $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+  }
+}
+Use-Control 'О программе'
+Use-Control 'Техническая справка о сборке'
+$info = Find-Control 'Информация о сборке'
+$text = $info.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+if (-not $text.Contains($Revision)) { throw "Wrong installed application revision: $text" }
+Write-Host "PASS $Phase installed UI revision $Revision"
+if ($Phase -ne 'initialize') {
+  Use-Control 'Кадры'
+  $null = Find-Control 'Учебная карточка обновления'
+  Write-Host "PASS $Phase staff record visible"
+}

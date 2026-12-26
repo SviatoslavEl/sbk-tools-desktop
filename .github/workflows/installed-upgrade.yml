@@ -1,0 +1,44 @@
+name: Installed Windows UI and upgrade
+on:
+  push:
+    branches: ["codex/installer-and-workspace-qa"]
+    paths:
+      - ".github/workflows/installed-upgrade.yml"
+      - "scripts/tests/upgrade_*"
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch checksum-pinned original installer
+        shell: pwsh
+        run: |
+          $uri = 'https://github.com/SviatoslavEl/sbk-tools-desktop/releases/download/v3.2.1/SBK-Tools-Fast-Setup-3.2.1-x64.exe'
+          curl.exe -fsSL --retry 3 $uri -o "$env:RUNNER_TEMP\original.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch the published baseline' }
+          if ((Get-FileHash "$env:RUNNER_TEMP\original.exe").Hash -ne 'd05d4730b66d3ea82488991df35e69d99a7a1fa75a67ca050d9689201d27d76b') { throw 'Baseline hash mismatch' }
+      - name: Verify the original installation, application UI and baseline data
+        shell: pwsh
+        run: ./scripts/tests/upgrade_probe.ps1 -Baseline
+      - name: Download the exact candidate from the successful packaging job
+        if: env.CANDIDATE_RUN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CANDIDATE_RUN" | ConvertFrom-Json
+          if ($run.head_sha -ne $env:CANDIDATE_COMMIT -or $run.head_branch -ne $env:GITHUB_REF_NAME -or
+              $run.path -ne '.github/workflows/release.yml' -or $run.conclusion -ne 'success' -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Unexpected packaging run' }
+          gh run download $env:CANDIDATE_RUN -n 'SBK-Tools-Windows-x64-Installed' -D "$env:RUNNER_TEMP\candidate"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer is unavailable' }
+      - name: Apply update to the original tree and verify data across two launches
+        if: env.CANDIDATE_RUN != ''
+        shell: pwsh
+        run: ./scripts/tests/upgrade_probe.ps1
