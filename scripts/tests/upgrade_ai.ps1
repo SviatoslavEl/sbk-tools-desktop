@@ -1,0 +1,411 @@
+﻿# Windows PowerShell 5.1. Run only after installed_update on the disposable hosted VM.
+# No model, probe, files, Enter in a text field, clipboard access or chat submission.
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
+    $env:CANDIDATE_COMMIT -notmatch '^[0-9a-f]{40}$') { throw 'Windows candidate runner required' }
+$base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
+$binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
+$source = Join-Path $base 'ProductData\staff'
+$original = Join-Path $source 'data.sqlite3'
+$root = Join-Path $base 'AiHistoryCheck'
+$workspace = Join-Path $root 'ProductData'
+$profilePath = Join-Path $root 'BrowserProfile'
+if ((Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $binary -PathType Leaf) -or
+    (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) -or
+    [IO.File]::ReadAllText((Join-Path $source 'attachments\qa-proof.txt')) -cne 'Свидетельство № 001. Учебный набор') {
+    throw 'Fresh directory, installed candidate and closed synthetic fixture required'
+}
+$sourceHash = (Get-FileHash -LiteralPath $original).Hash
+New-Item -ItemType Directory -Path $workspace,$profilePath -Force | Out-Null
+Copy-Item -LiteralPath $source -Destination (Join-Path $workspace 'staff') -Recurse
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class AiTestFocus {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+'@
+$scope = [Windows.Automation.TreeScope]::Descendants
+$button = [Windows.Automation.ControlType]::Button
+$edit = [Windows.Automation.ControlType]::Edit
+$combo = [Windows.Automation.ControlType]::ComboBox
+$search = 'Найти чат в открытой папке'
+$composer = 'Сообщение для ИИ'
+$project = 'QA Локальная история'
+$archived = 'QA Контроль архива'
+$noModel = 'Для отправки подключите модель.'
+$projectName = 'Название проекта'
+$chatName = 'Название чата'
+$move = 'Переместить в проект'
+$closeChat = 'Закрыть окно «Действия с чатом»'
+$closeProject = 'Закрыть окно «Новый проект»'
+$longDrafts = @(1..31 | ForEach-Object { ('QA {0:D2} ' -f $_) + ('данные' * 1500) + (' Поиск {0:D2}' -f $_) })
+$longTitles = @($longDrafts | ForEach-Object { $_.Substring(0,100) })
+[array]::Reverse($longTitles)
+
+function Assert-AiChild {
+    if ($app.HasExited -or $app.Path -ne $binary -or $window.Current.ProcessId -ne $app.Id -or
+        $app.MainWindowHandle -ne $handle -or $env:SBK_TOOLS_WORKSPACE -ne $workspace -or
+        $env:WEBVIEW2_USER_DATA_FOLDER -ne $profilePath) { throw 'Unexpected application child or workspace' }
+}
+function Wait-AiNode([string]$Label, $Kind = $null, [switch]$Gone, $Enabled = $null) {
+    $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Label)
+    if ($Kind) {
+        $query = [Windows.Automation.AndCondition]::new($query,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $Kind))
+    }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-AiChild
+        try {
+            $item = $window.FindFirst($scope, $query)
+            if ($Gone -and !$item) { return }
+            if (!$Gone -and $item -and ($null -eq $Enabled -or $item.Current.IsEnabled -eq $Enabled)) { return $item }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 70
+    } while ($timer.ElapsedMilliseconds -lt 6500)
+    throw "AI UIA timeout: $Label (absent=$Gone enabled=$Enabled)"
+}
+function Invoke-AiNode([string]$Label, $Kind = $button) {
+    $allowed = @('О программе','Техническая справка о сборке','Настройки','Войти в режим редактирования',
+        'Перейти в режим просмотра','ИИ-помощник','Новый чат','Чаты','Архив чатов',$project,$closeProject,
+        'Переименовать','Архивировать чат','Вернуть из архива','Удалить чат…','Отмена','Удалить чат')
+    if ($Label -notin $allowed -and !$Label.StartsWith('Действия: QA ')) { throw 'Unexpected AI action' }
+    $item = Wait-AiNode $Label $Kind -Enabled $true
+    $pattern = $null
+    Assert-AiChild
+    if ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke() }
+    elseif ($item.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $pattern.Toggle() }
+    elseif ($item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $pattern.Select() }
+    elseif ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand() }
+    else { throw "No UIA command for $Label" }
+}
+function Get-AiValue([string]$Label) {
+    $item = Wait-AiNode $Label $edit
+    return $item.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+}
+function Assert-AiValue([string]$Label, [string]$Value) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ((Get-AiValue $Label).Current.Value -ceq $Value) { return }
+        Start-Sleep -Milliseconds 50
+    } while ($timer.ElapsedMilliseconds -lt 3000)
+    throw "Incorrect text in $Label"
+}
+function Set-AiValue([string]$Label, [string]$Value) {
+    if ($Label -notin @($composer,$projectName,$chatName,$search)) { throw 'Unexpected field' }
+    $field = Get-AiValue $Label
+    if ($field.Current.IsReadOnly) { throw "Read-only field: $Label" }
+    Assert-AiChild
+    $field.SetValue($Value)
+    Assert-AiValue $Label $Value
+}
+function Send-AiKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focus) {
+    $keys = @{ Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Enter='{ENTER}'; Esc='{ESC}'
+        End='{END}'; Left='{LEFT}'; Right='{RIGHT}'; Backspace='{BACKSPACE}'; Up='{UP}' }
+    $valid = ($Kind -eq $edit -and $Label -eq $search -and $Key -in @('End','Left','Right','Backspace')) -or
+        ($Kind -eq $edit -and $Label -in @($projectName,$chatName) -and $Key -eq 'Esc') -or
+        ($Kind -eq $combo -and $Label -eq $move -and $Key -eq 'Up') -or
+        ($Kind -eq $combo -and $Label -eq 'Сохранённые подключения' -and $Key -eq 'BackTab') -or
+        ($Kind -eq $button -and $Label -in @('Настроить подключение','Свернуть подключение','Новый чат',
+            'Новый проект','Чаты','Создать проект','Действия с открытым чатом',$closeChat) -and
+            $Key -in @('Enter','Space','Tab','BackTab'))
+    if (!$valid) { throw 'Unexpected key or target' }
+    $item = Wait-AiNode $Label $Kind -Enabled $true
+    if ($Focus) {
+        $scroll = $null
+        if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+            $scroll.ScrollIntoView()
+        }
+        $item.SetFocus()
+    }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!$item.Current.HasKeyboardFocus -and $timer.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 60 }
+    Assert-AiChild
+    if (!$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled -or [AiTestFocus]::GetForegroundWindow() -ne $handle) {
+        throw "Blocked $Key without focus on $Label in test child"
+    }
+    [Windows.Forms.SendKeys]::SendWait($keys[$Key])
+    Start-Sleep -Milliseconds 140
+}
+
+# Read every row action in UIA tree order, including off-screen items. Compare exact titles and multiplicity.
+function Assert-AiRows([string[]]$Expected) {
+    $buttons = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $button)
+    $cache = [Windows.Automation.CacheRequest]::new()
+    $cache.Add([Windows.Automation.AutomationElement]::NameProperty)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-AiChild
+        $active = $cache.Activate()
+        try {
+            $rows = @($window.FindAll($scope,$buttons) | ForEach-Object {
+                $name = $_.Cached.Name
+                if ($name -and $name.StartsWith('Действия: ')) { $name.Substring('Действия: '.Length) }
+            })
+            if (($rows.Count -eq $Expected.Count) -and ($rows -join '|') -ceq ($Expected -join '|')) { return }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        finally { $active.Dispose() }
+        Start-Sleep -Milliseconds 80
+    } while ($timer.ElapsedMilliseconds -lt 4000)
+    throw "Incorrect history content or order: expected $($Expected.Count), got $($rows.Count)"
+}
+function Open-AiHistory([bool]$Editor) {
+    $role = if ($Editor) { 'Режим редактора' } else { 'Режим просмотра' }
+    $command = if ($Editor) { 'Войти в режим редактирования' } else { 'Перейти в режим просмотра' }
+    $opposite = if ($Editor) { 'Перейти в режим просмотра' } else { 'Войти в режим редактирования' }
+    Invoke-AiNode 'Настройки' $null
+    $target = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, "$role. Открыть настройки доступа")
+    if (!$window.FindFirst($scope, $target)) { Invoke-AiNode $command $null }
+    $null = Wait-AiNode $opposite
+    $null = Wait-AiNode "$role. Открыть настройки доступа"
+    $open = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-AiNode 'ИИ-помощник' $null
+    $null = Wait-AiNode 'Модель не выбрана'
+    $null = Wait-AiNode $noModel
+    $null = Wait-AiNode 'Новый чат' $button -Enabled $true
+    if ($Editor) {
+        $null = Wait-AiNode 'Пока нет чатов'
+        Assert-AiRows @()
+        Assert-AiValue $composer ''
+        $null = Wait-AiNode 'Отправить' $button -Enabled $false
+    } else {
+        $null = Wait-AiNode $project $button
+        Assert-AiRows $longTitles
+        Assert-AiValue $composer $longDrafts[-1]
+    }
+    Write-Host "PASS AI $role no model, initial history via UIA in $($open.ElapsedMilliseconds) ms"
+}
+function Test-AiKeyboard([bool]$Editor) {
+    Send-AiKey 'Настроить подключение' Space -Focus
+    $null = Wait-AiNode 'Сохранённые подключения' $combo
+    Wait-AiNode $composer $edit -Gone
+    Send-AiKey 'Свернуть подключение' Tab -Focus
+    Send-AiKey 'Сохранённые подключения' BackTab $combo
+    Send-AiKey 'Свернуть подключение' Enter
+    $null = Wait-AiNode $noModel
+    Send-AiKey 'Новый чат' Tab -Focus
+    Send-AiKey 'Чаты' BackTab
+    Send-AiKey 'Новый чат' Space
+    Assert-AiValue $composer ''
+    $null = Wait-AiNode 'Отправить' $button -Enabled $false
+    Send-AiKey 'Новый проект' Space -Focus
+    $null = Wait-AiNode 'Создать проект' $button -Enabled $false
+    Set-AiValue $projectName '   '
+    $null = Wait-AiNode 'Создать проект' $button -Enabled $false
+    Send-AiKey $projectName Esc $edit -Focus
+    Wait-AiNode $closeProject $button -Gone
+    Send-AiKey 'Новый проект' Enter -Focus
+    Assert-AiValue $projectName ''
+    Set-AiValue $projectName 'QA Отмена'
+    Invoke-AiNode $closeProject
+    Wait-AiNode $closeProject $button -Gone
+    Wait-AiNode 'QA Отмена' $button -Gone
+    if ($Editor) {
+        Send-AiKey 'Новый проект' Space -Focus
+        Set-AiValue $projectName $project
+        Send-AiKey 'Создать проект' Enter -Focus
+        Wait-AiNode $closeProject $button -Gone
+        $null = Wait-AiNode $project $button
+        $null = Wait-AiNode 'Пока нет чатов'
+    } else { Invoke-AiNode $project }
+    Write-Host "PASS AI editor=$Editor profile and history Tab, Shift-Tab, Space, Enter, Esc, X and empty project validation"
+}
+
+function Add-AiDraft([string]$Text) {
+    Invoke-AiNode 'Новый чат'
+    Assert-AiValue $composer ''
+    Set-AiValue $composer $Text
+    $title = $Text.Substring(0,[Math]::Min(100,$Text.Length))
+    $null = Wait-AiNode "Действия: $title" $button
+}
+function Open-AiActions([string]$Title) {
+    Invoke-AiNode "Действия: $Title"
+    Assert-AiValue $chatName $Title
+    $null = Wait-AiNode 'Переименовать' $button -Enabled $false
+}
+function Test-AiSearch([bool]$Editor) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Set-AiValue $search 'ПОИСК 16'
+    Assert-AiRows @($longTitles[15])
+    $duration = $clock.ElapsedMilliseconds
+    Set-AiValue $search 'ПОИСК 1х6'
+    $null = Wait-AiNode 'Совпадений нет'
+    Assert-AiRows @()
+    Send-AiKey $search End $edit -Focus
+    foreach ($key in @('Left','Left','Right','Backspace')) { Send-AiKey $search $key $edit }
+    Assert-AiValue $search 'ПОИСК 16'
+    Assert-AiRows @($longTitles[15])
+    Set-AiValue $search ''
+    Assert-AiRows $longTitles
+    Write-Host "PASS AI editor=$Editor 31 drafts, case-insensitive search by tail text in $duration ms (UIA), empty result, End/arrows/Backspace and reset"
+}
+function Test-AiSeries([bool]$Editor) {
+    $prefix = if ($Editor) { 'QA Серия E' } else { 'QA Серия V' }
+    $targets = @("$prefix 03","$prefix 02","$prefix 01")
+    foreach ($i in @(2,1,0)) { Add-AiDraft $targets[$i] }
+    $remaining = $targets
+    Assert-AiRows ($remaining + $longTitles)
+    Send-AiKey 'Действия с открытым чатом' Space -Focus
+    Assert-AiValue $chatName $targets[0]
+    Send-AiKey $chatName Esc $edit -Focus
+    Wait-AiNode $closeChat $button -Gone
+    # Deliberately do not refocus. Reopen only if the dialog returned focus.
+    Send-AiKey 'Действия с открытым чатом' Enter
+    Assert-AiValue $chatName $targets[0]
+    Send-AiKey $closeChat Space -Focus
+    Wait-AiNode $closeChat $button -Gone
+    Write-Host "PASS AI editor=$Editor chat dialog returned keyboard focus after Escape, reopened with Enter and closed via X"
+
+    foreach ($position in @(1,0,2)) {
+        $title = $targets[$position]
+        $renamed = "$title сохранено"
+        Set-AiValue $search ($prefix.ToUpperInvariant())
+        Assert-AiRows $remaining
+        Open-AiActions $title
+        Set-AiValue $chatName $renamed
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-AiNode 'Переименовать'
+        Wait-AiNode $closeChat $button -Gone
+        Assert-AiValue $composer $title
+        Assert-AiValue $search ''
+        $changed = @($remaining | ForEach-Object { if ($_ -ceq $title) { $renamed } else { $_ } })
+        Assert-AiRows ($changed + $longTitles)
+        $saveMs = $clock.ElapsedMilliseconds
+        Open-AiActions $renamed
+        # The only option before this project is "Без проекта".
+        Send-AiKey $move Up $combo -Focus
+        Wait-AiNode $closeChat $button -Gone
+        Assert-AiRows @($renamed)
+        Assert-AiValue $composer $title
+        Open-AiActions $renamed
+        Invoke-AiNode 'Архивировать чат'
+        Wait-AiNode $closeChat $button -Gone
+        $null = Wait-AiNode 'Пока нет чатов'
+        Assert-AiRows @()
+        Invoke-AiNode 'Архив чатов'
+        if ($Editor) { Assert-AiRows @($renamed) }
+        else { Assert-AiRows @($renamed,$archived) }
+        $null = Wait-AiNode 'Чат в архиве'
+        $null = Wait-AiNode $title
+        Wait-AiNode $composer $edit -Gone
+        Invoke-AiNode 'Вернуть из архива'
+        Assert-AiValue $composer $title
+        Assert-AiRows @($renamed)
+        Open-AiActions $renamed
+        Invoke-AiNode 'Удалить чат…'
+        Invoke-AiNode 'Отмена'
+        Wait-AiNode 'Удалить чат' $button -Gone
+        Assert-AiRows @($renamed)
+        Assert-AiValue $composer $title
+        Open-AiActions $renamed
+        Invoke-AiNode 'Удалить чат…'
+        $null = Wait-AiNode 'Закрыть окно «Удалить чат?»' $button
+        Invoke-AiNode 'Удалить чат'
+        Wait-AiNode 'Удалить чат' $button -Gone
+        $null = Wait-AiNode 'Пока нет чатов'
+        Assert-AiRows @()
+        Assert-AiValue $composer ''
+        Invoke-AiNode $project
+        $remaining = @($remaining | Where-Object { $_ -cne $title })
+        Assert-AiRows ($remaining + $longTitles)
+        Write-Host "PASS AI editor=$Editor filtered original row $($position+1)/3 rename through committed UI in $saveMs ms, move, archive, restore, cancel, delete, adjacent titles intact"
+    }
+}
+function Test-AiArchive([bool]$Restart) {
+    if (!$Restart) {
+        Add-AiDraft $archived
+        Open-AiActions $archived
+        Invoke-AiNode 'Архивировать чат'
+        Wait-AiNode $closeChat $button -Gone
+        Assert-AiRows $longTitles
+    }
+    Invoke-AiNode 'Архив чатов'
+    Assert-AiRows @($archived)
+    $null = Wait-AiNode 'Чат в архиве'
+    Wait-AiNode $composer $edit -Gone
+    if ($Restart) {
+        Invoke-AiNode 'Вернуть из архива'
+        Assert-AiValue $composer $archived
+        Assert-AiRows (@($archived) + $longTitles)
+        Invoke-AiNode $project
+        Assert-AiValue $composer $archived
+        Invoke-AiNode 'Архив чатов'
+        $null = Wait-AiNode 'Архив пуст'
+        Assert-AiRows @()
+        Write-Host 'PASS AI archived draft survived process restart, restored to the same project in viewer mode'
+    }
+}
+function Test-AiSession([bool]$Restart) {
+    if (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) { throw 'Previous session still running' }
+    $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
+    $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
+    if (Test-Path -LiteralPath $marker) { throw 'Unexpected ready marker' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $app = Start-Process -FilePath $binary -PassThru
+    try {
+        do {
+            if ($app.HasExited) { throw 'AI app exited early' }
+            Start-Sleep -Milliseconds 140
+            $app.Refresh()
+        } while ((!(Test-Path -LiteralPath $marker) -or $app.MainWindowHandle -eq [IntPtr]::Zero) -and $timer.ElapsedMilliseconds -lt 40000)
+        $handle = $app.MainWindowHandle
+        if (!(Test-Path -LiteralPath $marker) -or $handle -eq [IntPtr]::Zero) { throw 'No ready AI window' }
+        $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+        $ready = $timer.ElapsedMilliseconds
+        Invoke-AiNode 'О программе' $null
+        Invoke-AiNode 'Техническая справка о сборке' $null
+        $details = Get-AiValue 'Информация о сборке'
+        if (!$details.Current.IsReadOnly -or !$details.Current.Value.Contains($env:CANDIDATE_COMMIT)) { throw 'Wrong AI build' }
+        if (!(Get-ChildItem -LiteralPath $profilePath -Force | Select-Object -First 1)) { throw 'No isolated WebView2 profile' }
+        Write-Host "PASS AI installed $env:CANDIDATE_COMMIT restart=$Restart ready=$ready ms"
+        $editor = !$Restart
+        Open-AiHistory $editor
+        if ($Restart) {
+            Invoke-AiNode 'Архив чатов'
+            Assert-AiRows @($archived)
+            $null = Wait-AiNode 'Чат в архиве'
+            Wait-AiNode $composer $edit -Gone
+            Invoke-AiNode $project
+            Assert-AiValue $composer $longDrafts[-1]
+            Write-Host 'PASS AI project, ordered history, last draft text and archive after process restart'
+        }
+        Test-AiKeyboard $editor
+        if ($editor) {
+            $batch = [Diagnostics.Stopwatch]::StartNew()
+            foreach ($text in $longDrafts) { Add-AiDraft $text }
+            Assert-AiRows $longTitles
+            Write-Host "PASS AI created 31 unsent drafts of $($longDrafts[0].Length) characters each through UIA in $($batch.ElapsedMilliseconds) ms"
+        }
+        Test-AiSearch $editor
+        Test-AiSeries $editor
+        $null = Wait-AiNode $noModel
+        Assert-AiValue $composer $longDrafts[-1]
+        Test-AiArchive $Restart
+    } finally {
+        $app.Refresh()
+        if (!$app.HasExited -and ($app.Path -ne $binary -or !$app.CloseMainWindow() -or !$app.WaitForExit(15000))) {
+            throw 'Test application did not close normally'
+        }
+        $app.Dispose()
+    }
+}
+$previous = @{}
+foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
+    $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+}
+$elapsed = [Diagnostics.Stopwatch]::StartNew()
+try {
+    $env:SBK_TOOLS_WORKSPACE = $workspace
+    $env:WEBVIEW2_USER_DATA_FOLDER = $profilePath
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
+    Test-AiSession $false
+    Test-AiSession $true
+} finally {
+    foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }
+    if ((Get-FileHash -LiteralPath $original).Hash -ne $sourceHash) { throw 'Source fixture changed' }
+    Write-Host 'PASS AI source staff database SHA256 unchanged'
+}
+Write-Host "PASS AI installed UI finished in $($elapsed.ElapsedMilliseconds) ms"

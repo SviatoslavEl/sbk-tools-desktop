@@ -1,0 +1,254 @@
+﻿# Windows PowerShell 5.1. Run in its own step after installed_update.
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
+    $env:CANDIDATE_COMMIT -cnotmatch '^[0-9a-f]{40}$') { throw 'Windows candidate runner required' }
+$base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
+$binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
+$original = Join-Path $base 'ProductData\calculator\data.sqlite3'
+$root = Join-Path $base 'CalculatorCheck'
+$workspace = Join-Path $root 'ProductData'
+$profilePath = Join-Path $root 'BrowserProfile'
+if ((Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $binary -PathType Leaf) -or
+    (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) { throw 'Closed app and a fresh calculator directory required' }
+$sourceHash = (Get-FileHash -LiteralPath $original).Hash
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CalculatorTestFocus {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+'@
+$scope = [Windows.Automation.TreeScope]::Descendants
+$button = [Windows.Automation.ControlType]::Button
+$edit = [Windows.Automation.ControlType]::Edit
+$combo = [Windows.Automation.ControlType]::ComboBox
+$title = 'Учебный расчёт 047'
+$nameField = 'Название расчёта'
+$cost = 'Себестоимость'
+$offer = 'Предлагаемая цена'
+$save = 'Сохранить в базу'
+$editorChip = 'Режим редактора. Открыть настройки доступа'
+$viewerChip = 'Режим просмотра. Открыть настройки доступа'
+
+function Test-CalculatorData([string]$Phase) {
+    python -I (Join-Path $PSScriptRoot 'upgrade_calculator.py') $Phase
+    if ($LASTEXITCODE -ne 0) { throw "Calculator database mismatch at $Phase" }
+}
+function Assert-CalculatorChild {
+    $app.Refresh()
+    if ($app.HasExited -or $app.Path -ne $binary -or $window.Current.ProcessId -ne $app.Id -or
+        $app.MainWindowHandle -ne $handle -or $env:SBK_TOOLS_WORKSPACE -ne $workspace -or
+        $env:WEBVIEW2_USER_DATA_FOLDER -ne $profilePath) { throw 'Unexpected calculator child or profile' }
+}
+function Wait-CalculatorNode([string]$Label, $Kind = $null, $Enabled = $null) {
+    $named = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Label)
+    if ($Kind) {
+        $typed = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $Kind)
+        $named = [Windows.Automation.AndCondition]::new($named, $typed)
+    }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-CalculatorChild
+        try {
+            # Unit suffixes and validation errors can become part of the numeric field label.
+            if ($Kind -eq $edit -and $Label -in @($cost, $offer, 'Значение')) {
+                $prefix = '^' + [regex]::Escape($Label) + '(?:\s|₽|%|$)'
+                $items = @($window.FindAll($scope, $typed) | Where-Object { $_.Current.Name.Trim() -cmatch $prefix })
+                if ($items.Count -gt 1) { throw "Ambiguous calculator field $Label" }
+                $item = $items[0]
+            } else {
+                $item = $window.FindFirst($scope, $named)
+            }
+            if ($item -and ($null -eq $Enabled -or $item.Current.IsEnabled -eq $Enabled)) { return $item }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.ElapsedMilliseconds -lt 6000)
+    throw "Calculator UI timeout for $Label (enabled=$Enabled)"
+}
+function Invoke-CalculatorNode([string]$Label) {
+    if ($Label -notin @('О программе','Техническая справка о сборке','Калькулятор','Настройки',
+        'Войти в режим редактирования','Перейти в режим просмотра','1. Задача')) { throw 'Unexpected navigation' }
+    $node = Wait-CalculatorNode $Label $null $true
+    $action = $null
+    Assert-CalculatorChild
+    if ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$action)) { $action.Invoke() }
+    elseif ($node.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$action)) { $action.Select() }
+    elseif ($node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$action)) { $action.Expand() }
+    else { throw "No UIA action for $Label" }
+}
+function Send-CalculatorKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focus) {
+    $keys = @{ Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Enter='{ENTER}'; Up='{UP}'; Down='{DOWN}'
+        SelectAll='^a'; Delete='{DELETE}'; End='{END}' }
+    if (!$keys.ContainsKey($Key)) { throw 'Unexpected calculator key' }
+    $node = Wait-CalculatorNode $Label $Kind $true
+    if ($Focus) { $node.SetFocus() }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!$node.Current.HasKeyboardFocus -and $timer.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 60 }
+    Assert-CalculatorChild
+    if (!$node.Current.HasKeyboardFocus -or !$node.Current.IsEnabled -or [CalculatorTestFocus]::GetForegroundWindow() -ne $handle) {
+        throw "Blocked $Key without focus on $Label in test child"
+    }
+    [Windows.Forms.SendKeys]::SendWait($keys[$Key])
+    Start-Sleep -Milliseconds 180
+}
+function Test-CalculatorField([string]$Label, [string]$Expected, [switch]$Write) {
+    if ($Write) {
+        if ($Label -notin @($nameField, $cost, $offer)) { throw 'Unexpected input' }
+        $node = Wait-CalculatorNode $Label $edit $true
+        $node.SetFocus()
+        $field = $node.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        if ($field.Current.IsReadOnly) { throw "Read-only calculator field $Label" }
+        Assert-CalculatorChild
+        $field.SetValue($Expected)
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $node = Wait-CalculatorNode $Label $edit $true
+        $actual = $node.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if (($actual -replace '\s',' ') -ceq $Expected) { return }
+        Start-Sleep -Milliseconds 90
+    } while ($clock.ElapsedMilliseconds -lt 3500)
+    throw "Calculator input mismatch for $Label. Expected $Expected, received $actual"
+}
+function Assert-CalculatorText([string[]]$Expected) {
+    # Match the complete label and amount, even when WebView2 splits them across nodes.
+    $filter = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
+    $cache = [Windows.Automation.CacheRequest]::new()
+    $cache.Add([Windows.Automation.AutomationElement]::NameProperty)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-CalculatorChild
+        $active = $cache.Activate()
+        try { $nodes = $window.FindAll($scope, $filter) }
+        finally { $active.Dispose() }
+        $text = (($nodes | ForEach-Object { $_.Cached.Name }) -join '') -replace '\s','' -replace '−','-'
+        $missing = @($Expected | Where-Object { !$text.Contains(($_ -replace '\s','')) })
+        if (!$missing.Count) { return }
+        Start-Sleep -Milliseconds 110
+    } while ($timer.ElapsedMilliseconds -lt 4500)
+    throw "Calculator UI readback failed. Missing $($missing -join ', ')"
+}
+function Test-CalculatorEditor {
+    $null = Wait-CalculatorNode $save $button $true
+    Test-CalculatorField $nameField $title -Write
+    Send-CalculatorKey $cost SelectAll $edit -Focus
+    Send-CalculatorKey $cost Delete $edit
+    Test-CalculatorField $cost ''
+    Assert-CalculatorText @('Введите число.', 'Проверьте поля')
+    foreach ($label in @($save, 'Далее', 'Создать КП')) { $null = Wait-CalculatorNode $label $button $false }
+    Write-Host 'PASS calculator empty cost blocks save, next step and proposal'
+    Test-CalculatorField $cost '25 000,4' -Write
+    Send-CalculatorKey $cost Up $edit -Focus
+    Test-CalculatorField $cost '25 000,41'
+    Send-CalculatorKey $cost Down $edit
+    Test-CalculatorField $cost '25 000,4'
+    Send-CalculatorKey $cost Tab $edit
+    Send-CalculatorKey 'Цель' BackTab $combo
+    $field = Wait-CalculatorNode $cost $edit
+    if (!$field.Current.HasKeyboardFocus) { throw 'Focus did not return to cost' }
+    Test-CalculatorField 'Значение' '20'
+    # (25 000.40 + 45 000 + 30 000) / 0.8 = 125 000.50 net. VAT is 27 500.11.
+    Assert-CalculatorText @('Цена с НДС 152 500,61 ₽', 'Прибыль 25 000,10 ₽', 'Маржа 20,0%')
+    Test-CalculatorData draft
+    Send-CalculatorKey $save Enter -Focus
+    Assert-CalculatorText @('В базе')
+    $null = Wait-CalculatorNode $save $button $false
+    Test-CalculatorData created
+    Write-Host 'PASS calculator editor grouping, arrow keys, Tab, reverse Tab, 20% margin, 152500.61 gross, profit 25000.10, first save'
+    Send-CalculatorKey 'Проверить прибыль' Space -Focus
+    Test-CalculatorField $offer '183 000,61' -Write
+    Assert-CalculatorText @('Цена с НДС 183 000,61 ₽', 'Прибыль 50 000,10 ₽', 'Маржа 33,3%')
+    Send-CalculatorKey $save Enter -Focus
+    Assert-CalculatorText @('В базе')
+    $null = Wait-CalculatorNode $save $button $false
+    Test-CalculatorData updated
+    Write-Host 'PASS calculator editor Space, price reversal, 183000.61 gross, profit 50000.10, second save'
+}
+function Test-CalculatorRestart {
+    $null = Wait-CalculatorNode $save $button $true
+    Send-CalculatorKey 'Текущий расчёт' End $combo -Focus
+    Test-CalculatorField $nameField $title
+    Test-CalculatorField $cost '25 000,4'
+    Test-CalculatorField $offer '183 000,61'
+    $null = Wait-CalculatorNode $save $button $false
+    Send-CalculatorKey '5. Итог' Enter -Focus
+    Send-CalculatorKey 'НДС и состав затрат' Enter $null -Focus
+    Assert-CalculatorText @('Цена с НДС 183 000,61 ₽', 'Прибыль 50 000,10 ₽', 'Маржа 33,3%',
+        'Без НДС 150 000,50 ₽', 'Полные затраты 100 000,40 ₽', 'Выходной НДС 33 000,11 ₽',
+        'Прямые затраты 25 000,40 ₽', 'Доп. расходы 75 000 ₽')
+    Test-CalculatorData restart
+    Write-Host 'PASS calculator restart, selected persisted calculation, net 150000.50, VAT 33000.11, full costs 100000.40'
+    Invoke-CalculatorNode '1. Задача'
+    Invoke-CalculatorNode 'Настройки'
+    Invoke-CalculatorNode 'Перейти в режим просмотра'
+    $null = Wait-CalculatorNode $viewerChip
+    Invoke-CalculatorNode 'Калькулятор'
+    Test-CalculatorField $nameField $title
+    Test-CalculatorField $offer '183 000,61'
+    Test-CalculatorField $offer '61 000' -Write
+    Assert-CalculatorText @('Цена с НДС 61 000 ₽', 'Прибыль -50 000,40 ₽', 'Маржа -100,0%', 'Убыток.')
+    $null = Wait-CalculatorNode $save $button $false
+    Send-CalculatorKey '5. Итог' Space -Focus
+    Assert-CalculatorText @('Без НДС 50 000 ₽', 'Полные затраты 100 000,40 ₽', 'Прибыль -50 000,40 ₽')
+    $null = Wait-CalculatorNode $save $button $false
+    Test-CalculatorData viewer
+    Write-Host 'PASS calculator viewer recalculated loss -50000.40 and net 50000, warning and disabled save, no writes'
+}
+function Start-CalculatorSession([bool]$Restart) {
+    if (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) { throw 'Previous application still running' }
+    $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
+    $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
+    if (Test-Path -LiteralPath $marker) { throw 'Unexpected ready marker' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $app = Start-Process -FilePath $binary -PassThru
+    try {
+        do {
+            if ($app.HasExited) { throw 'Calculator app exited early' }
+            Start-Sleep -Milliseconds 150
+            $app.Refresh()
+        } while ((!(Test-Path -LiteralPath $marker) -or $app.MainWindowHandle -eq [IntPtr]::Zero) -and $timer.ElapsedMilliseconds -lt 30000)
+        $handle = $app.MainWindowHandle
+        if (!(Test-Path -LiteralPath $marker) -or $handle -eq [IntPtr]::Zero) { throw 'No ready calculator window' }
+        $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+        $ready = $timer.ElapsedMilliseconds
+        Invoke-CalculatorNode 'О программе'
+        Invoke-CalculatorNode 'Техническая справка о сборке'
+        $info = Wait-CalculatorNode 'Информация о сборке' $edit
+        if (!$info.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains($env:CANDIDATE_COMMIT)) {
+            throw 'Unexpected calculator build'
+        }
+        Write-Host "PASS calculator installed $env:CANDIDATE_COMMIT restart=$Restart ready=$ready ms"
+        $null = Wait-CalculatorNode $editorChip
+        Invoke-CalculatorNode 'Калькулятор'
+        if ($Restart) { Test-CalculatorRestart } else { Test-CalculatorEditor }
+    } finally {
+        $app.Refresh()
+        if (!$app.HasExited -and ($app.Path -ne $binary -or !$app.CloseMainWindow() -or !$app.WaitForExit(15000))) {
+            throw 'Calculator child did not close normally'
+        }
+        $app.Dispose()
+    }
+}
+
+$previous = @{}
+foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
+    $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+}
+$elapsed = [Diagnostics.Stopwatch]::StartNew()
+try {
+    $env:SBK_TOOLS_WORKSPACE = $workspace
+    $env:WEBVIEW2_USER_DATA_FOLDER = $profilePath
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
+    Test-CalculatorData prepare
+    Start-CalculatorSession $false
+    Start-CalculatorSession $true
+    Test-CalculatorData closed
+} finally {
+    foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }
+    if ((Get-FileHash -LiteralPath $original).Hash -ne $sourceHash) { throw 'Original upgraded calculator database was changed' }
+    Write-Host 'PASS calculator original database SHA256 unchanged'
+}
+Write-Host "PASS calculator installed UI finished in $($elapsed.ElapsedMilliseconds) ms"
