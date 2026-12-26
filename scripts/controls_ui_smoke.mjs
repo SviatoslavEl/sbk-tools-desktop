@@ -143,7 +143,7 @@ try {
           await panel.waitFor({state:"hidden"});
           assert.equal(await c.getAttribute("aria-expanded"),"false");
         });
-        const interval=page.getByLabel("Обновлять данные из общей папки",{exact:true});
+        const interval=page.locator("label:visible").filter({hasText:"Обновлять данные из общей папки"}).locator("select");
         await check(interval,"interval",async c=>{
           const initial=await c.inputValue();
           const values=await c.locator("option").evaluateAll(nodes=>nodes.map(e=>e.value));

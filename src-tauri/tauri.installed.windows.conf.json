@@ -9,8 +9,10 @@
         "title": "СБК Инструменты",
         "width": 1360,
         "height": 860,
-        "minWidth": 900,
-        "minHeight": 600
+        "center": true,
+        "preventOverflow": { "width": 24, "height": 24 },
+        "minWidth": 800,
+        "minHeight": 400
       }
     ]
   },

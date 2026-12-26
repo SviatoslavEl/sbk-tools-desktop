@@ -39,6 +39,12 @@ try {
         await page.evaluate(async()=>{ await document.fonts.ready; await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
         await page.waitForTimeout(240);
         const metrics=await page.evaluate(screen=>{
+          if (screen==="calculator" || screen==="dashboard") {
+            const field = document.querySelector(screen==="calculator" ? ".calc-inputs input" : ".dashboard-module");
+            const box = field?.getBoundingClientRect();
+            if (!box) throw new Error("Missing content for comparison");
+            return {fieldWidth:box.width, fieldHeight:box.height, pageOverflow:document.documentElement.scrollWidth-window.innerWidth};
+          }
           // A modal obscures the stages behind it. Count its results, not those rows.
           const table = document.querySelector(screen === "search" ? ".global-search-results" : ".pay-root table");
           if (!table) throw new Error("Missing visible table or search results");
@@ -164,6 +170,20 @@ try {
         await tooltip.waitFor({state:"hidden"});
         assert.ok(await folder.evaluate(el => document.activeElement === el));
       }
+      await page.setViewportSize({width,height});
+      const nav=label=>page.locator(".sidebar nav").getByRole("button",{name:label,exact:true});
+      await nav("Главная").click();
+      await page.locator(".dashboard-module").waitFor();
+      await shot("dashboard");
+      await nav("Калькулятор").click();
+      const calculator=page.locator(".calculator-session");
+      await calculator.locator(".calc-inputs input").first().fill("100000");
+      await calculator.locator(".calc-inputs input").nth(1).fill("20");
+      await calculator.getByRole("button",{name:"Экспертный режим",exact:true}).click();
+      await calculator.getByRole("button",{name:"Пошаговый расчёт",exact:true}).click();
+      await calculator.locator(".calculator-guide").waitFor();
+      await shot("calculator");
+      if (phase==="current") assert.ok(results.at(-1).fieldHeight>0 && results.at(-1).fieldWidth>0);
       await page.close();
     }
   }

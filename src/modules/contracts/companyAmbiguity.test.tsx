@@ -204,6 +204,29 @@ describe("company ambiguity in actual controls and persistence boundaries", () =
     expect(runtime.read).toHaveBeenCalledOnce(); expect(runtime.save).not.toHaveBeenCalled(); expect(runtime.batch).not.toHaveBeenCalled(); expect(runtime.update).not.toHaveBeenCalled();
   });
 
+  it.each(["removed", "duplicate", "changed", "replaced", "unchanged"])("сверяет договор с актуальным реестром перед записью: %s", async (change) => {
+    const source = { ...contract(), customerCompanyId: "company-A" };
+    const row = { id: "original", title: "QA", payload: source, archived: false, createdAt: "2026-10-10", updatedAt: "2026-10-15" };
+    const other = { ...row, id: "replacement" };
+    const records = change === "removed" ? [] : change === "duplicate" ? [row, other] : change === "replaced" ? [other]
+      : change === "changed" ? [{ ...row, updatedAt: "2026-10-16" }] : [row];
+    runtime.read.mockResolvedValue({ records, directory: { schemaVersion: 3, companies: runtime.fresh } });
+    const directory = render(() => useCompanyDirectory([]));
+    const update = directory.persistContractUpdatesThenDirectory([{
+      id: row.id, payload: { ...source, notes: "Обновление" }, preview: { source, updatedAt: row.updatedAt },
+    }]);
+    if (change === "unchanged") {
+      await expect(update).resolves.toBe(1);
+      expect(runtime.update).toHaveBeenCalledOnce();
+      expect(runtime.update.mock.calls[0][0]).toMatchObject([{ id: row.id, payload: { notes: "Обновление" } }]);
+      expect(runtime.update.mock.calls[0][0][0]).not.toHaveProperty("preview");
+    } else {
+      await expect(update).rejects.toThrow(change === "removed" ? /Договор не найден/ : change === "duplicate" ? /несколько договоров/ : /договор изменился/);
+      expect(runtime.update).not.toHaveBeenCalled();
+    }
+    expect(runtime.read).toHaveBeenCalledOnce();
+  });
+
   it("persists a chosen ID without guessing from the duplicate name", async () => {
     const directory = render(() => useCompanyDirectory([])); await directory.persistContractThenDirectory({ ...contract(), customerCompanyId: "company-B" });
     expect(runtime.save).toHaveBeenCalledOnce(); expect(runtime.save.mock.calls[0][1].customerCompanyId).toBe("company-B");

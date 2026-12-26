@@ -179,7 +179,8 @@ async function checkRegistry(page, editor, check) {
     const preview = dialog(page, "Проверка импорта договоров");
     await check(btn(toolbar, name), "открыть предварительный просмотр неполного CSV и отменить без записи", async () => {
       await preview.waitFor();
-      assert.ok(await btn(preview, "Импортировать 1 записей").isDisabled());
+      assert.ok(await btn(preview, "Импортировать (1)").isDisabled());
+      if (name === "Обновить из файла") assert.match(await preview.innerText(), /Договор не найден/i);
       await btn(preview,"Отмена").click();
       await hidden(preview);
       assert.deepEqual(await saved(page), rows);

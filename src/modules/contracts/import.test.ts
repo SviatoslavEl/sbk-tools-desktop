@@ -1,6 +1,32 @@
 import { describe, expect, it } from "vitest";
 import { mapContracts, mergeContractImportUpdate } from "./Contracts";
 import { emptyContract } from "./types";
+import { contractUpdateLookup } from "./importUpdates";
+
+describe("сопоставление договоров при обновлении", () => {
+  const row = (id: string, performingLegalEntity: string, customer: string, date: string) => ({
+    id, title: id, createdAt: date, updatedAt: date, archived: false,
+    payload: { ...emptyContract(), number: " Д-7 ", performingLegalEntity, customer, date },
+  });
+  const target = row("A", "СБК", "Заказчик", "2026-12-01");
+  const lookup = contractUpdateLookup([
+    target, { ...target, id: "archive", archived: true },
+    row("B", "СБК", "Заказчик", "2026-12-02"),
+    row("C", "СБК", "Другой", "2026-12-01"),
+    row("D", "Второй", "Заказчик", "2026-12-01"),
+  ]);
+  it("уточняет одинаковые номера по исполнителю, заказчику и дате, пропускает архив", () => {
+    const item = { ...target.payload, number: "д-7", performingLegalEntity: " сбк ", customer: " ЗАКАЗЧИК " };
+    expect(lookup(item)).toEqual({ record: target });
+    expect(lookup({ ...item, date: "" })).toMatchObject({ issue: expect.stringContaining("несколько договоров") });
+    expect(lookup({ ...item, performingLegalEntity: "Нет такого" })).toMatchObject({ issue: expect.stringContaining("не найден") });
+    expect(lookup({ ...item, number: "  " })).toMatchObject({ issue: expect.stringContaining("Номер договора") });
+  });
+  it("не отбрасывает единственную запись при изменении даты и заказчика", () => {
+    const match = contractUpdateLookup([target]);
+    expect(match({ ...target.payload, date: "2026-12-03", customer: "Новый заказчик" })).toEqual({ record: target });
+  });
+});
 
 describe("импорт предоставленного реестра договоров", () => {
   it("извлекает первую сумму, дату и период без склейки служебных цифр", () => {

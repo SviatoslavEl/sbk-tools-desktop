@@ -1,4 +1,5 @@
 import { preservePaymentFields } from "./paymentGuard";
+import { contractUpdateLookup, type ContractImportUpdate } from "./importUpdates";
 import { validateStaffEmail } from "../staff/emailValidation";
 import { visibleRegistration } from "./companies";
 import {eligibleLicense} from "./evidence";
@@ -96,7 +97,7 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
     const errors = validateCompanyDirectory(migration.directory.companies);
     if (errors.length) throw new Error(`Справочник требует исправления: ${errors.join(" ")}`);
     const updates = new Map(migration.updates.map((update) => [update.id, update]));
-    return { ...migration, records: fresh.records.map((record) => updates.has(record.id) ? { ...record, payload: updates.get(record.id)!.payload } : record) };
+    return { ...migration, sourceRecords: fresh.records, records: fresh.records.map((record) => updates.has(record.id) ? { ...record, payload: updates.get(record.id)!.payload } : record) };
   }, [directory]);
 
   const save = useCallback(
@@ -223,8 +224,17 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
     [prepareMutation],
   );
 
-  const persistContractUpdatesThenDirectory = useCallback(async (items: Array<{ id: string; payload: ContractData }>) => {
+  const persistContractUpdatesThenDirectory = useCallback(async (items: ContractImportUpdate[]) => {
     const fresh = await prepareMutation();
+    // Match the source names shown in the registry before directory migration normalizes them.
+    const resolve = contractUpdateLookup(fresh.sourceRecords);
+    for (const [index, item] of items.entries()) {
+      if (!item.preview) continue;
+      const match = resolve(item.preview.source);
+      if ("issue" in match) throw new Error("Строка " + (index + 2) + ": " + match.issue);
+      if (match.record.id !== item.id || match.record.updatedAt !== item.preview.updatedAt)
+        throw new Error("Строка " + (index + 2) + ": договор изменился после проверки. Обновите реестр и повторите импорт.");
+    }
     const selectionErrors = items.flatMap((item, index) => contractCompanySelectionErrors(item.payload, fresh.directory.companies).map((error) => `Строка ${index + 1}: ${error}`));
     if (selectionErrors.length) throw new Error(selectionErrors.join(" "));
     const merged = mergeCompaniesFromContracts(fresh.directory, items.map((item) => item.payload));

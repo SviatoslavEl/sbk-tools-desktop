@@ -69,6 +69,7 @@ import { compareContractAmount, amountSearchText, matchContract, type ContractSe
 import { CompanyNameField, useCompanyDirectory } from "./CompanyDirectory";
 import { contractCompanySelectionErrors, normalizeCompanyName, resolveCompanyReference, visibleRegistration, type CompanyCard } from "./companies";
 import { ContractReadCard } from "./RegistryReadCard";
+import { contractUpdateLookup, type ContractImportUpdate } from "./importUpdates";
 import { contractAmountText, currencyLabel, parseContractCurrency } from "./contractAmount";
 import { useRegistryColumnWidths } from "./RegistryColumnWidths";
 import { RegistryTableView, useRegistryColumns, type RegistryColumn } from "./RegistryTableView";
@@ -439,6 +440,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
     mapping: Record<ImportField, number>;
   } | null>(null);
   const [importReport, setImportReport] = useState<string | null>(null);
+  const [importSuccess, setImportSuccess] = useState("");
   const [importLegalEntity, setImportLegalEntity] = useState("");
   const [importLegalEntityId, setImportLegalEntityId] = useState("");
   const [selectionOpen, setSelectionOpen] = useState(false);
@@ -701,6 +703,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
       "docx",
     ]);
     if (!path) return;
+    setImportSuccess("");
     setImportMode(mode);
     const table = path.toLowerCase().endsWith(".docx")
       ? (await readDocxTable(path)).rows
@@ -761,13 +764,37 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
     value: ContractData[K],
   ) => updateContractImportRowPatch(index, { [key]: value });
 
-  const contractImportProblems =
-    importRows && importSource
+  const activeImport = importRows ? importMode : null;
+  const resolveUpdate = useMemo(() => activeImport === "update" ? contractUpdateLookup(store.records) : null,
+    [activeImport, store.records]);
+  const existingContracts = useMemo(() => activeImport === "add"
+    ? new Set(store.records.map(({ payload: c }) => JSON.stringify([c.number, c.customer, c.date, c.subject])))
+    : null, [activeImport, store.records]);
+  const { problems: contractImportProblems, updates } = useMemo(() => {
+    const updates: ContractImportUpdate[] = [];
+    const seen = new Set<string>();
+    const problems = importRows && importSource
       ? importProblemRows(importRows, (item, index) => {
-          const issues = (importMode === "add"
-            ? missingImportFields(item, requiredContractImportFields)
-            : item.number.trim() ? [] : [{ label: "Номер договора" }]
-          ).map((field) => `Не заполнено: ${field.label}`);
+          const issues: string[] = [];
+          let payload = item;
+          if (resolveUpdate) {
+            const match = resolveUpdate(item);
+            if ("issue" in match) return [match.issue];
+            const { id, updatedAt } = match.record;
+            if (seen.has(id)) issues.push("Договор повторяется в файле. Объедините изменения в одной строке.");
+            seen.add(id);
+            payload = mergeContractImportUpdate(match.record.payload, item, importSource.mapping);
+            updates.push({ id, payload, preview: { source: item, updatedAt } });
+          } else {
+            for (const field of missingImportFields(item, requiredContractImportFields))
+              issues.push("Не заполнено: " + field.label);
+            const key = JSON.stringify([item.number.trim().toLowerCase(), item.customer.trim().toLowerCase(),
+              item.date, item.subject.trim().toLowerCase()]);
+            if (seen.has(key)) issues.push("Договор повторяется внутри импортируемого файла");
+            seen.add(key);
+            if (existingContracts?.has(JSON.stringify([item.number, item.customer, item.date, item.subject])))
+              issues.push("Такой договор уже есть в реестре");
+          }
           issues.push(...contractCompanySelectionErrors(item, companyDirectory.companies));
           const raw = importSource.rows[index] || [];
           const rawValue = (key: ImportField) =>
@@ -793,36 +820,14 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             )
               issues.push(`Неизвестный статус актов «${rawValue("acts")}`);
           }
-          if (importMode === "add") issues.push(
-            ...contractChecks(item).filter((check) => check.severity === "error").map((check) => check.message),
-          );
-          const duplicateInFile = importRows.some(
-            (other, otherIndex) =>
-              otherIndex < index &&
-              other.number.trim().toLowerCase() ===
-                item.number.trim().toLowerCase() &&
-              other.customer.trim().toLowerCase() ===
-                item.customer.trim().toLowerCase() &&
-              other.date === item.date &&
-              other.subject.trim().toLowerCase() ===
-                item.subject.trim().toLowerCase(),
-          );
-          if (duplicateInFile)
-            issues.push("Договор повторяется внутри импортируемого файла");
-        if (
-          importMode === "add" &&
-          store.records.some(
-              (record) =>
-                record.payload.number === item.number &&
-                record.payload.customer === item.customer &&
-                record.payload.date === item.date &&
-                record.payload.subject === item.subject,
-            )
-          )
-            issues.push("Такой договор уже есть в реестре");
+          for (const check of contractChecks(payload)) {
+            if (check.severity === "error") issues.push(check.message);
+          }
           return issues;
         })
       : [];
+    return { problems, updates };
+  }, [importRows, importSource, importMode, importReviewedRows, companyDirectory.companies, resolveUpdate, existingContracts]);
   useEffect(() => {
     if (importRows && importReviewIndex === null && contractImportProblems[0])
       setImportReviewIndex(contractImportProblems[0].index);
@@ -839,89 +844,18 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
   })();
 
   const commitImport = async () => {
-    if (!importRows || !importSource) return;
-    const errors: string[] = [];
-    const keys = new Set<string>();
-    for (const [index, item] of importRows.entries()) {
-      if ((importMode === "add" && (!item.performingLegalEntity || !item.number || !item.customer || !item.subject)) || (importMode === "update" && !item.number)) {
-        errors.push(
-          importMode === "update" ? `Строка ${index + 2}: для обновления нужен номер договора` : `Строка ${index + 2}: нужны юрлицо-исполнитель, номер, заказчик и предмет`,
-        );
-        continue;
-      }
-      const raw = importSource.rows[index] || [];
-      const rawValue = (key: ImportField) =>
-        importSource.mapping[key] >= 0
-          ? (raw[importSource.mapping[key]] || "").trim()
-          : "";
-      if (!importReviewedRows.has(index)) {
-        if ((rawValue("currency")||rawValue("amount"))&&!item.currency&&(importMode==="add"||rawValue("currency")))
-          errors.push(`Строка ${index + 2}: уточните исходную валюту договора`);
-        if (
-          rawValue("stage") &&
-          !contractStages.includes(rawValue("stage") as never)
-        )
-          errors.push(
-            `Строка ${index + 2}: неизвестная стадия «${rawValue("stage")}» — откройте «Дополнить» и подтвердите корректное значение`,
-          );
-        if (
-          rawValue("payment") &&
-          !paymentStatuses.includes(rawValue("payment") as never)
-        )
-          errors.push(
-            `Строка ${index + 2}: неизвестный статус оплаты «${rawValue("payment")}» — откройте «Дополнить»`,
-          );
-        if (
-          rawValue("acts") &&
-          !actsStatuses.includes(rawValue("acts") as never)
-        )
-          errors.push(
-            `Строка ${index + 2}: неизвестный статус актов «${rawValue("acts")}» — откройте «Дополнить»`,
-          );
-      }
-      const key = `${item.number.trim().toLowerCase()}|${item.customer.trim().toLowerCase()}|${item.date}|${item.subject.trim().toLowerCase()}`;
-      if (keys.has(key))
-        errors.push(`Строка ${index + 2}: дубль внутри файла ${item.number}`);
-      keys.add(key);
-      const duplicate = store.records.some(
-        (record) =>
-          record.payload.number === item.number &&
-          record.payload.customer === item.customer &&
-          record.payload.date === item.date &&
-          record.payload.subject === item.subject,
-      );
-      if (duplicate && importMode === "add")
-        errors.push(
-          `Строка ${index + 2}: дубль существующего договора ${item.number}`,
-        );
-      if (importMode === "add") for (const check of contractChecks(item).filter((check) => check.severity === "error")) errors.push(`Строка ${index + 2}: ${check.message}`);
-    }
-    if (errors.length) {
-      setImportReport(
-        `Импорт отменён: исправьте ${errors.length} ошибок. Данные не изменены.\n${errors.slice(0, 12).join("\n")}`,
-      );
-      return;
-    }
+    if (!importRows?.length || !importSource || contractImportProblems.length) return;
     try {
       if (importMode === "update") {
-        const updates = importRows.map((item, index) => {
-          let candidates = store.records.filter((record) => record.payload.number.trim().toLocaleLowerCase("ru-RU") === item.number.trim().toLocaleLowerCase("ru-RU"));
-          if (item.performingLegalEntity.trim()) candidates = candidates.filter((record) => record.payload.performingLegalEntity.trim().toLocaleLowerCase("ru-RU") === item.performingLegalEntity.trim().toLocaleLowerCase("ru-RU"));
-          if (candidates.length > 1 && item.customer.trim()) candidates = candidates.filter((record) => record.payload.customer.trim().toLocaleLowerCase("ru-RU") === item.customer.trim().toLocaleLowerCase("ru-RU"));
-          if (candidates.length > 1 && item.date) candidates = candidates.filter((record) => record.payload.date === item.date);
-          if (candidates.length !== 1) throw new Error(`Строка ${index + 2}: ${candidates.length ? "найдено несколько договоров" : "договор не найден"}. Для обновления нужны номер и юрлицо-исполнитель.`);
-          const previous = candidates[0];
-          const payload = mergeContractImportUpdate(previous.payload, item, importSource.mapping);
-          const validationErrors = contractChecks(payload).filter((check) => check.severity === "error");
-          if (validationErrors.length) throw new Error(`Строка ${index + 2}: ${validationErrors.map((check) => check.message).join(" ")}`);
-          return { id: previous.id, payload };
-        });
         await companyDirectory.persistContractUpdatesThenDirectory(updates);
       } else {
         await companyDirectory.persistContractsThenDirectory(importRows);
       }
       await store.reload();
-      setImportReport(importMode === "update" ? `Обновлено договоров: ${importRows.length}. Предыдущие версии сохранены в истории. Для договоров с графиком сохранены стороны, условия и данные журнала оплат.` : `Пакет принят полностью: ${importRows.length} записей.`);
+      setImportReport(null);
+      setImportSuccess(importMode === "update"
+        ? `Обновлено договоров: ${updates.length}`
+        : `Пакет принят полностью. Добавлено договоров: ${importRows.length}`);
       setImportRows(null);
       setImportSource(null);
     } catch (reason) {
@@ -1039,6 +973,12 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
         </div>
       </div>
       <ExperienceFilters value={evidenceFilter} change={setEvidenceFilter} options={{industry:industries,serviceType:serviceTypes,contractRole:contractRoles}} onReset={resetRegistryFilters}/>
+      {importSuccess && !importRows && (
+        <div className="notice success" role="status">
+          <span>{importSuccess}</span>
+          <button type="button" className="icon-button" aria-label="Скрыть результат импорта" onClick={() => setImportSuccess("")}>×</button>
+        </div>
+      )}
       {adjacent.length>0&&<details className="experience-options"><summary>Смежные совпадения · {adjacent.length}</summary>{adjacent.map(({record,match})=><p key={record.id}>{record.payload.number} · {record.payload.subject} · {match.reason}</p>)}</details>}
       {store.error && (
         <div className="notice error">
@@ -1628,7 +1568,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
       {!readOnly && importRows && importSource && importEditingIndex === null && (
         <Dialog
           title="Проверка импорта договоров"
-          description="Показываем только строки, которые нужно дополнить. Готовые строки не перегружают список; пакет сохранится одной транзакцией."
+          description="Здесь показаны только строки с замечаниями. Все договоры сохранятся вместе после проверки."
           onClose={() => {
             setImportRows(null);
             setImportSource(null);
@@ -1641,7 +1581,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
           <div className="dialog-body">
             <CompanyNameField
               wide
-              label="Быстрый шаблон юрлица для пустых строк — необязательно"
+              label="Исполнитель для строк без юрлица (необязательно)"
               value={importLegalEntity}
               companyId={importLegalEntityId}
               companies={companyDirectory.companies}
@@ -1665,8 +1605,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
               }}
             />
             <small>
-              Индивидуально указанное юрлицо имеет приоритет и не будет
-              перезаписано.
+              Указанный в строке исполнитель не изменится.
             </small>
             <details>
               <summary>Настроить колонки</summary>
@@ -1711,13 +1650,14 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             <div className="import-summary">
               <strong>
                 Всего: {importRows.length} · готовы:{" "}
-                {importRows.length - contractImportProblems.length} · требуют
-                дополнения: {contractImportProblems.length}
+                {importRows.length - contractImportProblems.length} · с замечаниями: {contractImportProblems.length}
               </strong>
               <span>
-                {contractImportProblems.length
-                  ? "Заполните текущую строку и нажмите «Сохранить и перейти дальше»."
-                  : "Все строки проверены и готовы к атомарному импорту."}
+                {!importRows.length
+                  ? "В файле нет данных. Выберите файл со строками под заголовками."
+                  : contractImportProblems.length
+                    ? "Исправьте строку и нажмите «Сохранить и перейти дальше»."
+                    : "Все строки готовы к импорту."}
               </span>
             </div>
             {contractImportReview ? (
@@ -1734,21 +1674,21 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                         Строка {problem.index + 2}:{" "}
                         {item.number || item.customer || "договор без номера"}
                       </strong>
-                      <span className="status warning">
-                        Осталось {contractImportProblems.length}
-                      </span>
+                      {problem.issues.length > 0
+                        ? <span className="status warning">Осталось {contractImportProblems.length}</span>
+                        : <span className="status success">Строка исправлена</span>}
                     </div>
-                    <div className="notice warning">
+                    {problem.issues.length > 0 && <div className="notice warning">
                       {problem.issues.map((issue) => (
                         <span key={issue}>{issue}</span>
                       ))}
-                    </div>
+                    </div>}
                     <div className="form-grid">
                       {(missing.has("performingLegalEntity") || resolveCompanyReference(item.performingLegalEntityId, item.performingLegalEntity, companyDirectory.companies).ambiguous) && (
                         <CompanyNameField
                           wide
-                          required
-                          label="Юрлицо-исполнитель *"
+                          required={importMode === "add"}
+                          label={importMode === "add" ? "Юрлицо-исполнитель *" : "Юрлицо-исполнитель"}
                           value={item.performingLegalEntity}
                           companyId={item.performingLegalEntityId}
                           companies={companyDirectory.companies}
@@ -1776,11 +1716,17 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                           />
                         </label>
                       )}
+                      {importMode === "update" && (
+                        <label>
+                          Дата договора
+                          <input type="date" value={item.date} onChange={(event) => updateContractImportRow(problem.index, "date", event.target.value)} />
+                        </label>
+                      )}
                       {(missing.has("customer") || resolveCompanyReference(item.customerCompanyId, item.customer, companyDirectory.companies).ambiguous) && (
                         <CompanyNameField
                           wide
-                          required
-                          label="Заказчик *"
+                          required={importMode === "add"}
+                          label={importMode === "add" ? "Заказчик *" : "Заказчик"}
                           value={item.customer}
                           companyId={item.customerCompanyId}
                           companies={companyDirectory.companies}
@@ -1795,7 +1741,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                       )}
                       {missing.has("subject") && (
                         <label className="wide">
-                          Предмет договора *
+                          {importMode === "add" ? "Предмет договора *" : "Предмет договора"}
                           <textarea
                             rows={3}
                             value={item.subject}
@@ -1815,7 +1761,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                       type="button"
                       onClick={() => setImportEditingIndex(problem.index)}
                     >
-                      Открыть карточку для исправления остальных замечаний
+                      Исправить в карточке
                     </button>
                     <button
                       className="primary"
@@ -1835,14 +1781,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                   </section>
                 );
               })()
-            ) : (
-              <div className="notice success">
-                <strong>Проверка завершена</strong>
-                <span>
-                  Проблемных строк нет. Можно импортировать весь пакет.
-                </span>
-              </div>
-            )}
+            ) : null}
             {importReport && (
               <pre className="import-report">{importReport}</pre>
             )}
@@ -1863,11 +1802,11 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             </button>
             <button
               className="primary"
-              disabled={contractImportProblems.length > 0}
+              disabled={!importRows.length || contractImportProblems.length > 0}
               type="button"
               onClick={() => void commitImport()}
             >
-              Импортировать {importRows.length} записей
+              Импортировать ({importRows.length})
             </button>
           </footer>
         </Dialog>

@@ -172,6 +172,12 @@ async function run(editor) {
     await page.route("**/*", async route => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/src/lib/files.ts") {
+        const response = await route.fetch();
+        const body = (await response.text()).replace(/async function chooseOpenPath\([^)]*\)\s*\{/, header =>
+          header + 'window.qaPickerTitle=arguments[0]; return null;');
+        return route.fulfill({ response, body });
+      }
       if (editor || url.pathname !== "/src/lib/storage.ts") return route.continue();
       const response = await route.fetch();
       const body = (await response.text()).replace("editor: true,", "editor: false,");
@@ -361,6 +367,16 @@ async function run(editor) {
 
     // Check the exact command inventoried inside the initially closed menu.
     const menu = el(".calculator-record-actions");
+    const beforeCancel = await contents();
+    await menu.locator("summary").press("Enter");
+    await check(btn(menu,"Импорт"), "отмена выбора JSON сохраняет введённый расчёт", async () => {
+      await page.waitForFunction(() => window.qaPickerTitle === "Импорт расчёта");
+      await ready();
+      assert.equal(await menu.evaluate(e => e.open), false);
+      assert.equal(await nameInput.inputValue(), title);
+      assert.equal(number(await el(".result-panel .hero-number").innerText()), 1220);
+      assert.deepEqual(await contents(), beforeCancel);
+    });
     const exportNode = await menu.locator("button").filter({ hasText: /^Экспорт$/ }).elementHandle();
     assert.equal(await menu.evaluate(e => e.open), false);
     await download(exportNode, checkJson, async c => {
