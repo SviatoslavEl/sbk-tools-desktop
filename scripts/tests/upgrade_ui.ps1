@@ -84,11 +84,11 @@ if ($Phase -in @('original','update')) {
     Write-Host "PASS $Phase viewer route to $screen"
   }
   Use-Control 'Открыть сотрудника Учебная карточка обновления'
-  $null = Find-Control 'Закрыть карточку сотрудника'
+  $null = Find-Control 'Закрыть просмотр'
   $save = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Сохранить карточку')
   $command = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $save)
   if ($command -and $command.Current.IsEnabled) { throw 'Save available to viewer' }
-  Use-Control 'Закрыть карточку сотрудника'
+  Use-Control 'Закрыть просмотр'
   Use-Control 'Настройки'
   Use-Control 'Войти в режим редактирования'
   $null = Find-Control 'Перейти в режим просмотра'
