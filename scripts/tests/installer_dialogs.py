@@ -238,8 +238,12 @@ def regression():
         try:
             yield Wizard(child, api), log
             require(child.poll() is not None, "Wizard still open")
-            require(not any(base.glob(".sbk-tools-fast-*")) and not (target / ".sbk-tools-fast-update-pending").exists(),
-                    "Unfinished installation transaction")
+            # transaction.rs keeps a stable file for the OS lock across installations.
+            pending = [p.name for p in base.glob(".sbk-tools-fast-*")
+                       if not (re.fullmatch(r"\.sbk-tools-fast-installer-lock-[a-f0-9]{64}", p.name)
+                               and p.is_file() and not p.is_symlink() and p.stat().st_size == 0)]
+            require(not pending and not (target / ".sbk-tools-fast-update-pending").exists(),
+                    f"Unfinished installation transaction: {pending}")
             entry["passed"] = True
             print(f"PASS {label}", flush=True)
         finally:
