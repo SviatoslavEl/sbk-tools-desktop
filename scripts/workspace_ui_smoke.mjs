@@ -1,3 +1,4 @@
+import { collectInteractions } from "./interaction_probe.mjs";
 // Run against an isolated localhost Vite preview. Never uses the installed app's profile.
 import { createRequire } from "node:module";
 import { readFileSync, mkdirSync } from "node:fs";
@@ -14,6 +15,7 @@ const page = await browser.newPage({
   locale: "ru-RU",
   timezoneId: "Europe/Moscow",
 });
+await collectInteractions(page);
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
 page.on("console", (e) => {

@@ -538,7 +538,7 @@ export function ContractPayments({
             {!meeting && row.assignment && <small>{row.assignment}</small>}
           </td>
           <td className="pc-num">{fmt(row.amount)}</td>
-          <td>{dateText(row.end)}</td>
+          <td className="pc-date">{dateText(row.end)}</td>
           <td className="pc-num">
             {write ? (
               <button
@@ -556,7 +556,7 @@ export function ContractPayments({
           <td className="pc-num">{fmt(c.acceptedPct === null && !row.accepted ? null : row.accepted)}</td>
           <td className="pc-num">{fmt(c.paidPct === null && !row.paid ? null : row.paid)}</td>
           <td className="pc-num">{fmt(c.paidPct === null && !row.paid ? null : row.remaining)}</td>
-          <td>{dateText(row.due)}</td>
+          <td className="pc-date">{dateText(row.due)}</td>
           <td className={"pc-num " + (row.overdue ? "danger" : "")}>
             {row.overdue ? fmt(row.overdue) : c.paidPct === null ? "На сверку" : "—"}
             {row.overdue > 0 && <small>{Math.max(...related.map((l) => l.daysLate))} дн.</small>}

@@ -471,6 +471,13 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
   const [sort, setSort] = useViewState<{ key: ContractSortKey; direction: SortDirection } | null>("contracts.sort", null);
 
   const [evidenceFilter,setEvidenceFilter]=useViewState("contracts.evidence",initialFilters);
+  function resetRegistryFilters() {
+    setSearch("");
+    setStageFilter("");
+    setPaymentFilter("");
+    setLegalEntityFilter("");
+    setEvidenceFilter(initialFilters);
+  }
   const [unit,setUnit]=useState<ExperienceUnit>("contract");
   const [totalThreshold,setTotalThreshold]=useState("");
   const [strictTotal,setStrictTotal]=useState(false);
@@ -931,7 +938,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
           <strong>Режим просмотра</strong>
           <span>
             {companyDirectory.accessMessage ||
-              "Изменения выполняются пользователем, который сейчас владеет доступом редактора к общей базе. Поиск и выгрузка доступны."}
+              "Доступны поиск и просмотр договоров. Для изменения и выгрузки нужен режим редактора."}
           </span>
         </div>
       )}
@@ -1002,9 +1009,10 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             {!readOnly && <button className="secondary" type="button" onClick={() => void openImport("add")}>Добавить из файла</button>}
             {!readOnly && <button className="secondary" type="button" onClick={() => void openImport("update")}>Обновить из файла</button>}
             <RegistryExportMenu module="contract-experience" records={selectedRegistryContracts.size ? selectedExportRecords([...selectedRegistryContracts]) : []} readOnly={readOnly}>
-              <button className="secondary" type="button" disabled={selectedRegistryContracts.size === 0} title="В экспорт попадут только отмеченные договоры" onClick={() => void exportArchive([...selectedRegistryContracts]).catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Документы и сведения (ZIP)</button>
-              <button className="secondary" type="button" disabled={selectedRegistryContracts.size === 0} onClick={() => void exportSelection([...selectedRegistryContracts]).catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Таблица CSV</button>
-              <button className="secondary" type="button" disabled={selectedRegistryContracts.size === 0} onClick={() => void exportXlsx([...selectedRegistryContracts]).catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Таблица XLSX</button>
+              {readOnly && <small>Для выгрузки договоров включите режим редактора.</small>}
+              <button className="secondary" type="button" disabled={readOnly || selectedRegistryContracts.size === 0} title="В экспорт попадут только отмеченные договоры" onClick={() => void exportArchive([...selectedRegistryContracts]).catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Документы и сведения (ZIP)</button>
+              <button className="secondary" type="button" disabled={readOnly || selectedRegistryContracts.size === 0} onClick={() => void exportSelection([...selectedRegistryContracts]).catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Таблица CSV</button>
+              <button className="secondary" type="button" disabled={readOnly || selectedRegistryContracts.size === 0} onClick={() => void exportXlsx([...selectedRegistryContracts]).catch((reason) => window.alert(`Экспорт не выполнен: ${String(reason)}`))}>Таблица XLSX</button>
             </RegistryExportMenu>
           </div>
           <button
@@ -1030,7 +1038,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
           )}
         </div>
       </div>
-      <ExperienceFilters value={evidenceFilter} change={setEvidenceFilter} options={{industry:industries,serviceType:serviceTypes,contractRole:contractRoles}} onReset={()=>{setEvidenceFilter(initialFilters);setSearch("");setPaymentFilter("");setStageFilter("");setLegalEntityFilter("");}}/>
+      <ExperienceFilters value={evidenceFilter} change={setEvidenceFilter} options={{industry:industries,serviceType:serviceTypes,contractRole:contractRoles}} onReset={resetRegistryFilters}/>
       {adjacent.length>0&&<details className="experience-options"><summary>Смежные совпадения · {adjacent.length}</summary>{adjacent.map(({record,match})=><p key={record.id}>{record.payload.number} · {record.payload.subject} · {match.reason}</p>)}</details>}
       {store.error && (
         <div className="notice error">
@@ -1065,7 +1073,8 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                 return (
                   <tr
                     key={record.id}
-                    onDoubleClick={() => {
+                    onDoubleClick={(event) => {
+                      if ((event.target as Element).closest("button, input, summary, a, .selection-cell")) return;
                       setEditing(record);
                     }}
                   >
@@ -1137,7 +1146,8 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                         <button
                           className="secondary small"
                           type="button"
-                          aria-label={`${readOnly ? "Открыть" : "Редактировать"} договор ${item.number}`}
+                          aria-label={`Открыть договор ${item.number}`}
+                          title={readOnly ? "Открыть для просмотра" : "Открыть для редактирования"}
                           onClick={() => setEditing(record)}
                         >
                           Открыть
@@ -1175,7 +1185,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                 ? "Измените поиск или фильтры."
                 : "Стадия, оплата и акты будут видны одновременно."}
             </p>
-            {store.records.length > 0 && <button className="secondary" type="button" onClick={() => { setSearch(""); setStageFilter(""); setPaymentFilter(""); setLegalEntityFilter(""); }}>Сбросить фильтры</button>}
+            {store.records.length > 0 && <button className="secondary" type="button" onClick={resetRegistryFilters}>Сбросить фильтры</button>}
             {!store.records.length && !readOnly && (
               <button
                 className="primary"

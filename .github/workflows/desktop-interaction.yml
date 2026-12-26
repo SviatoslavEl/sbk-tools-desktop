@@ -6,6 +6,7 @@ on:
     paths:
       - "src/**"
       - "scripts/*_ui_smoke.mjs"
+      - "scripts/interaction_probe.mjs"
       - ".github/workflows/desktop-interaction.yml"
 permissions:
   contents: read
@@ -30,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [workspace, payment, staff, contract, archive, intelligence, visual]
+        suite: [workspace, payment, staff, contract, archive, intelligence, visual, inventory, acceptance]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -71,4 +72,12 @@ jobs:
         with:
           name: SBK-UI-comparison
           path: ${{ runner.temp }}/ui
+          retention-days: 14
+
+      - name: Save independent synthetic acceptance evidence
+        if: matrix.suite == 'acceptance' && always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SBK-Acceptance
+          path: tmp/check/acceptance-ui
           retention-days: 14

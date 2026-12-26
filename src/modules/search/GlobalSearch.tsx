@@ -144,7 +144,7 @@ export function GlobalSearch({ onClose, onNavigate, initialQuery = "", initialRe
         const excerpt = onUseExcerpt && chatExcerpt(hit);
         const summary = <>
           <span className="search-result-kind">{searchLabels[hit.tool]}{hit.archived ? " · Архив — открыть архив" : ""}</span>
-          <strong>{hit.title}</strong><span>{hit.snippet}</span>
+          <strong>{hit.title}</strong>{hit.snippet.trim() !== hit.title.trim() && <span>{hit.snippet}</span>}
           <span className="search-result-kind">{hit.matchReason ?? "Совпадение по выбранному полю"}{hit.restricted ? " · Только для внутренней работы" : ""}</span>
         </>;
         return <div key={`${hit.tool}:${hit.id}`} className="search-result-row">

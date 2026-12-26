@@ -35,7 +35,9 @@ describe("workflow integration guards", () => {
     }
     const history = source("./components/VersionHistory.tsx");
     expect(history).toContain("<ConfirmDialog");
-    expect(history).toContain("!access.editor || !entry?.snapshot || busy");
-    expect(history).toContain("historyChanges(entry.snapshot, payload)");
+    expect(history).toContain("!access.editor || !entry?.snapshot || !changes.length || busy");
+    expect(history).toContain("restorableCompany(entry.snapshot");
+    expect(history).toContain("historyChanges(snapshot, payload)");
+    expect(history).toContain("await onRestore(snapshot)");
   });
 });

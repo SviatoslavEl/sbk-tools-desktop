@@ -35,7 +35,7 @@ describe("compact registry overview without losing access to details", () => {
     state.records["contract-experience"] = [record("contract", data)];
     const html = renderToStaticMarkup(<ContractsRegistry />);
     expect(html).toContain('aria-label="Выбрать договор QA-16"');
-    expect(html).toContain('aria-label="Редактировать договор QA-16"');
+    expect(html).toContain('aria-label="Открыть договор QA-16"');
     expect(html).toContain('aria-label="Архивировать QA-16"');
     expect(html).toContain("Столбцы (4)");
     expect(html).toContain('aria-describedby="contracts-scroll-hint" tabindex="0"');

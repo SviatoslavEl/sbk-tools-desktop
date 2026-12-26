@@ -520,6 +520,7 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
             {quickLabels.map((q) => (
               <button
                 key={q}
+                aria-label={q}
                 aria-pressed={filter.quick.includes(q)}
                 onClick={() =>
                   apply({

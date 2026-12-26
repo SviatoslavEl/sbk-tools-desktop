@@ -61,6 +61,15 @@ try {
       await shot("registry");
       await page.locator(".pay-root tbody tr").filter({hasText:"00042"}).first().locator("button").first().click();
       await page.locator(".pc-detail-view").waitFor();
+      if (phase==="current") {
+        const dates = page.locator(".pc-stages .pc-date");
+        assert.ok(await dates.count()>=4);
+        assert.ok(await dates.evaluateAll(items=>items.every(td=>{
+          const range=document.createRange();
+          range.selectNodeContents(td);
+          return range.getClientRects().length===1;
+        })), "A date wraps across lines");
+      }
       await shot("card");
       await button("Глобальный поиск").click();
       await page.locator(".global-search input").first().fill("00042");

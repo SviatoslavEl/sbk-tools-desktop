@@ -1,3 +1,4 @@
+import { collectInteractions } from "./interaction_probe.mjs";
 // Isolated Vite preview only. A new Chromium profile never uses the installed workspace.
 import { createRequire } from "node:module";
 import { strict as assert } from "node:assert";
@@ -8,6 +9,7 @@ const reports = process.env.SBK_UI_REPORTS || "test-results/archive";
 mkdirSync(reports, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
 const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, locale: "ru-RU", timezoneId: "Europe/Moscow" });
+await collectInteractions(page);
 page.setDefaultTimeout(12000);
 const errors = [];
 page.on("pageerror", e => errors.push(e.message));

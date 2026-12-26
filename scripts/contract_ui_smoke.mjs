@@ -1,3 +1,4 @@
+import { collectInteractions } from "./interaction_probe.mjs";
 // Synthetic contracts only. Exercise a suspended list read without pausing browser input.
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
@@ -14,6 +15,7 @@ const key = "sbk-tools:records:contract-experience";
 try {
   for (const editor of [false, true]) {
     const page = await browser.newPage({ viewport: { width: 1220, height: 760 }, timezoneId: "Europe/Moscow" });
+await collectInteractions(page);
     page.setDefaultTimeout(11000);
     const errors = [];
     page.on("pageerror", e => errors.push(String(e)));

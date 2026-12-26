@@ -1,3 +1,4 @@
+import { collectInteractions } from "./interaction_probe.mjs";
 // Synthetic Vite preview. Never start a native worker, make model requests or use a persistent browser profile.
 import { strict as assert } from "node:assert";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -9,6 +10,7 @@ const dir = join(process.env.SBK_UI_REPORTS || "test-results", "intelligence");
 mkdirSync(dir, { recursive: true });
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
 const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, locale: "ru-RU", timezoneId: "Europe/Moscow" });
+await collectInteractions(page);
 page.setDefaultTimeout(12000);
 const errors = [], measurements = [];
 page.on("pageerror", e => errors.push(e.message));

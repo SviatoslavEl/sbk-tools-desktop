@@ -1,9 +1,11 @@
+import { collectInteractions } from "./interaction_probe.mjs";
 // Run only against the isolated Vite development server. Synthetic browser storage only.
 import { createRequire } from "node:module";
 import { strict as assert } from "node:assert";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
 const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, locale: "ru-RU", timezoneId: "Europe/Moscow" });
+await collectInteractions(page);
 page.setDefaultTimeout(12000);
 const errors = [];
 page.on("pageerror", e => errors.push(String(e)));

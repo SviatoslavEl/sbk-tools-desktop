@@ -1,6 +1,11 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ContractsRegistry } from "./Contracts";
+import { ContractEditor, ContractsRegistry } from "./Contracts";
+import { ContractReadCard } from "./RegistryReadCard";
+import { ExperienceFilters, initialFilters } from "./ExperienceControls";
+import { RegistryExportMenu } from "./RegistryExportMenu";
+import { ConfirmDialog } from "../../components/Dialog";
+import { VersionHistory } from "../../components/VersionHistory";
 import { ProcurementRegistry, ProcurementEditor } from "../procurement/Procurement";
 import { emptyProcurement } from "../procurement/types";
 import { StaffRegistry } from "../staff/Staff";
@@ -9,17 +14,17 @@ import { SortableHeader } from "../../components/SortableHeader";
 import { emptyContract } from "./types";
 import { emptyStaff } from "../staff/types";
 
-const state = vi.hoisted(() => ({ cursor: 0, slots: [] as unknown[], storage: new Map<string, string>(), filters:new Map<string,unknown>(), records: {} as Record<string, unknown[]> }));
+const state = vi.hoisted(() => ({ cursor: 0, editor: true, archive: vi.fn(), slots: [] as unknown[], storage: new Map<string, string>(), filters:new Map<string,unknown>(), records: {} as Record<string, unknown[]> }));
 vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(),
   useState: (initial: unknown) => { const i = state.cursor++; if (!(i in state.slots)) state.slots[i] = typeof initial === "function" ? initial() : initial; return [state.slots[i], (value: unknown) => { state.slots[i] = typeof value === "function" ? value(state.slots[i]) : value; }]; },
   useRef: (initial: unknown) => { const i = state.cursor++; if (!(i in state.slots)) state.slots[i] = { current: initial }; return state.slots[i]; },
   useMemo: (factory: () => unknown) => factory(), useEffect: () => undefined,
 }));
-vi.mock("../../hooks/useRecords", () => ({ useRecords: (module: string) => ({ records: state.records[module] || [], loading: false, error: null, reload: vi.fn() }) }));
-vi.mock("../../hooks/useViewState", () => ({ useViewState: (key: string, initial: unknown) => [state.filters.get(key)??initial, (value:unknown)=>state.filters.set(key,value)] }));
+vi.mock("../../hooks/useRecords", () => ({ useRecords: (module: string) => ({ records: state.records[module] || [], archive: state.archive, loading: false, error: null, reload: vi.fn() }) }));
+vi.mock("../../hooks/useViewState", () => ({ useViewState: (key: string, initial: unknown) => [state.filters.get(key)??initial, (value:unknown)=>state.filters.set(key,typeof value === "function" ? value(state.filters.get(key) ?? initial) : value)] }));
 vi.mock("../../hooks/useUnsavedChanges", () => ({ useUnsavedChanges: () => undefined }));
-vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: true, message: "QA" }) }));
-vi.mock("./CompanyDirectory", async (original) => ({ ...await original<typeof import("./CompanyDirectory")>(), useCompanyDirectory: () => ({ companies: [], editor: true, loading: false, accessMessage: "QA" }) }));
+vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: state.editor, message: "QA" }) }));
+vi.mock("./CompanyDirectory", async (original) => ({ ...await original<typeof import("./CompanyDirectory")>(), useCompanyDirectory: () => ({ companies: [], editor: state.editor, loading: false, accessMessage: "QA" }) }));
 
 type Node = ReactElement<Record<string, unknown> & { children?: ReactNode }>;
 let tree: ReactNode;
@@ -30,7 +35,7 @@ const table = () => nodes().find((entry) => entry.type === "table" && String(ent
 const headings = () => nodes(table()).filter((entry) => entry.type === SortableHeader).map((entry) => entry.props.label);
 const press = (label: string) => { const node = nodes().find((entry) => entry.type === "button" && text(entry) === label)!; (node.props.onClick as () => void)(); };
 const fixture = <T,>(payload: T) => ({ id: "qa-record", title: "QA", payload, archived: false, createdAt: "2026-10-16", updatedAt: "2026-10-16" });
-beforeEach(() => { state.cursor = 0; state.slots = []; state.storage.clear(); state.filters.clear(); state.records = {}; vi.stubGlobal("localStorage", { getItem: (key: string) => state.storage.get(key) ?? null, setItem: (key: string, value: string) => state.storage.set(key, value) }); });
+beforeEach(() => { state.editor = true; state.archive.mockReset(); state.cursor = 0; state.slots = []; state.storage.clear(); state.filters.clear(); state.records = {}; vi.stubGlobal("localStorage", { getItem: (key: string) => state.storage.get(key) ?? null, setItem: (key: string, value: string) => state.storage.set(key, value) }); });
 
 describe("registry column choices render actual cells without inline style injection", () => {
   it("contracts: compact → detailed → custom checkbox → remount keeps headers/cells/count in sync", () => {
@@ -116,5 +121,127 @@ describe("Procurement list interactions",()=>{
     press("Сбросить все");render(ProcurementRegistry);
     expect(state.filters.get("procurement:search")).toBe("");
     expect(nodes().some(node=>node.type===ProcurementEditor)).toBe(false);
+  });
+});
+
+describe.each([false, true])("Договоры в реестре, редактор %s", (editor) => {
+  const rows = [4, 2, 1, 7, 5, 6, 3].map(n => ({
+    ...fixture({
+      ...emptyContract(), number: "QA-" + n, customer: "Компания " + n,
+      industry: n % 2 ? "Производство" : "Связь",
+    }),
+    id: "contract-" + n, title: "Тест " + n,
+  }));
+  const onPayments = vi.fn();
+  const refresh = () => {
+    state.cursor = 0;
+    tree = ContractsRegistry({ onPayments });
+  };
+  const renderedRows = () => nodes(table()).filter(node => node.type === "tr" && node.props.onDoubleClick);
+  const component = (type: unknown) => nodes().find(node => node.type === type);
+  const selectRows = () => (component(RegistryExportMenu)!.props.records as typeof rows).map(r => r.id);
+  const action = (node: Node, name = "onClick", ...args: unknown[]) =>
+    (node.props[name] as (...args: unknown[]) => unknown)(...args);
+  const card = editor ? ContractEditor : ContractReadCard;
+  beforeEach(() => {
+    state.records["contract-experience"] = rows;
+    state.editor = editor;
+    onPayments.mockReset();
+  });
+
+  it.each(["Сбросить все", "Сбросить фильтры"])("%s очищает все ограничения без сброса сортировки", label => {
+    for (const key of ["search", "legalEntityFilter", "stageFilter", "paymentFilter"])
+      state.filters.set("contracts." + key, "нет такого значения");
+    state.filters.set("contracts.evidence", { ...initialFilters, industry: "Транспорт", review: "yes", min: "1000" });
+    state.filters.set("contracts.sort", { key: "number", direction: "desc" });
+    refresh();
+    expect(renderedRows()).toHaveLength(0);
+    if (label === "Сбросить все") {
+      const filters = ExperienceFilters(component(ExperienceFilters)!.props as Parameters<typeof ExperienceFilters>[0]);
+      action(nodes(filters).find(n => n.type === "button" && text(n) === label)!);
+    } else press(label);
+    refresh();
+    expect(state.filters.get("contracts.evidence")).toEqual(initialFilters);
+    expect(renderedRows().map(r => r.key)).toEqual([7, 6, 5, 4, 3, 2, 1].map(n => "contract-" + n));
+  });
+
+  it.each(["до отбора", "после отбора и сортировки"])("%s проверяет первую, среднюю и последнюю строки", async stage => {
+    refresh();
+    const filtered = stage !== "до отбора";
+    if (filtered) {
+      action(component(ExperienceFilters)!, "change", { ...initialFilters, industry: "Производство" });
+      for (let i = 0; i < 2; i++) {
+        refresh();
+        const header = nodes(table()).find(n => n.type === SortableHeader && n.props.column === "number")!;
+        action(header, "onSort", header.props.column);
+      }
+      refresh();
+    }
+    const order = filtered ? [7, 5, 3, 1] : [4, 2, 1, 7, 5, 6, 3];
+    expect(renderedRows().map(r => r.key)).toEqual(order.map(n => "contract-" + n));
+    for (const index of [0, Math.floor(order.length / 2), order.length - 1]) {
+      const expected = rows.find(row => row.id === "contract-" + order[index])!;
+      const number = expected.payload.number;
+      const row = () => renderedRows()[index];
+      const byName = (name: string) => nodes(row()).find(n => n.props["aria-label"] === name + number);
+      const checkbox = () => byName("Выбрать договор ")!;
+      action(checkbox(), "onChange", { target: { checked: true } });
+      refresh();
+      expect(selectRows()).toEqual([expected.id]);
+      expect(checkbox().props.checked).toBe(true);
+      const formats = nodes(component(RegistryExportMenu)).filter(n => n.type === "button");
+      expect(formats).toHaveLength(3);
+      expect(formats.every(n => n.props.disabled === !editor)).toBe(true);
+      action(checkbox(), "onChange", { target: { checked: false } });
+      refresh();
+      expect(selectRows()).toEqual([]);
+      expect(nodes(row()).find(n => n.type === VersionHistory)?.props).toMatchObject({
+        id: expected.id, title: expected.title, payload: expected.payload,
+      });
+      action(byName("Этапы и оплаты по договору ")!);
+      expect(onPayments).toHaveBeenLastCalledWith(expected.id);
+      const open = byName("Открыть договор ")!;
+      expect(text(open)).toBe("Открыть");
+      for (const openCard of [
+        () => action(open),
+        () => action(nodes(row()).find(n => n.type === "button" && text(n).startsWith(number))!),
+        () => action(row(), "onDoubleClick", { target: { closest: () => null } }),
+      ]) {
+        openCard();
+        refresh();
+        expect(component(card)?.props.record).toMatchObject({ id: expected.id });
+        expect(component(editor ? ContractReadCard : ContractEditor)).toBeUndefined();
+        action(component(card)!, "onClose");
+        refresh();
+        expect(component(card)).toBeUndefined();
+        expect(row().key).toBe(expected.id);
+      }
+      const archive = byName("Архивировать ");
+      if (!editor) expect(archive).toBeUndefined();
+      else {
+        action(archive!);
+        refresh();
+        expect(component(ConfirmDialog)?.props.message).toContain(number);
+        action(component(ConfirmDialog)!, "onClose");
+        refresh();
+        expect(state.archive).not.toHaveBeenCalled();
+        action(byName("Архивировать ")!);
+        refresh();
+        await action(component(ConfirmDialog)!, "onConfirm");
+        expect(state.archive).toHaveBeenCalledExactlyOnceWith(expected.id);
+        state.archive.mockClear();
+        refresh();
+        expect(component(ConfirmDialog)).toBeUndefined();
+      }
+    }
+  });
+
+  it("двойной щелчок по флажку или команде не открывает другую карточку", () => {
+    refresh();
+    for (const tag of ["button", "input", "summary"]) {
+      action(renderedRows()[0], "onDoubleClick", { target: { closest: (selector:string) => selector.includes(tag) } });
+      refresh();
+      expect(component(card)).toBeUndefined();
+    }
   });
 });
