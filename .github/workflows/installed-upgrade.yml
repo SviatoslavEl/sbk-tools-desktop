@@ -68,3 +68,37 @@ jobs:
           if (!$worker -or !$manifest) { throw 'Installed scanner runtime is missing' }
           python scripts/check_proposal_price_chain.py --worker $worker.FullName --runtime $manifest.Directory.Parent.FullName
           if ($LASTEXITCODE -ne 0) { throw 'DOCX/PDF comparison failed' }
+
+  clean:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Испытать установщик')
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Download the exact candidate from the successful packaging job
+        if: env.CANDIDATE_RUN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CANDIDATE_RUN" | ConvertFrom-Json
+          if ($run.head_sha -ne $env:CANDIDATE_COMMIT -or $run.head_branch -ne $env:GITHUB_REF_NAME -or
+              $run.path -ne '.github/workflows/release.yml' -or $run.conclusion -ne 'success' -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Unexpected packaging run' }
+          gh run download $env:CANDIDATE_RUN -n 'SBK-Tools-Windows-x64-Installed' -D "$env:RUNNER_TEMP\candidate"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer is unavailable' }
+      - name: Cancel, install visibly, verify the launched application and restart
+        shell: pwsh
+        run: ./scripts/tests/upgrade_clean.ps1
+      - name: Save diagnostic logs from the synthetic profile
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SBK-clean-wizard
+          path: ${{ runner.temp }}/sbk-clean-logs
+          retention-days: 7
