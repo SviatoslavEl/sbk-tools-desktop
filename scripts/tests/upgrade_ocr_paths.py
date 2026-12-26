@@ -48,6 +48,18 @@ def main():
                                     if item.lower().encode() in result.stderr.lower()])
                     if relative:
                         assert result.returncode == 0 and (n == 2 or numbers)
+                # Same invocation as the application on Windows. The packed executable
+                # is used unmodified and only sees a synthetic page via stdin.
+                with name.open("rb") as source_stream:
+                    result = subprocess.run(
+                        [str(exe), "stdin", "stdout", "-l", "rus+eng", "--psm", "3", "-c", "tessedit_create_tsv=1"],
+                        cwd=ocr / "tessdata", env={**env, "TESSDATA_PREFIX": "."},
+                        stdin=source_stream, capture_output=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                numbers = all(word in result.stdout for word in (b"4826", b"7350"))
+                print("OCR stream", "ascii" if location.isascii() else "unicode", "page", n,
+                      "exit", result.returncode, "numbers", numbers)
+                assert result.returncode == 0 and (n == 2 or numbers)
 
 
 if __name__ == "__main__":
