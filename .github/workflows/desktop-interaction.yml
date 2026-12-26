@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   frontend:
-    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Тесты справочника')
+    if: github.event_name != 'push' || (!startsWith(github.event.head_commit.message, 'Тесты справочника') && !startsWith(github.event.head_commit.message, 'Проверка геометрии'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(startsWith(github.event.head_commit.message, 'Тесты справочника') && '["companies"]' || '["workspace", "payment", "staff", "contract", "archive", "intelligence", "visual", "inventory", "acceptance", "navigation", "proposals", "controls", "scanner", "dashboard", "calculator", "companies", "procurement"]') }}
+        suite: ${{ fromJSON(startsWith(github.event.head_commit.message, 'Тесты справочника') && '["companies"]' || startsWith(github.event.head_commit.message, 'Проверка геометрии') && '["geometry"]' || '["geometry", "workspace", "payment", "staff", "contract", "archive", "intelligence", "visual", "inventory", "acceptance", "navigation", "proposals", "controls", "scanner", "dashboard", "calculator", "companies", "procurement"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -74,6 +74,14 @@ jobs:
           name: SBK-UI-comparison
           path: ${{ runner.temp }}/ui
           retention-days: 14
+
+      - name: Save synthetic form and clipboard evidence
+        if: matrix.suite == 'geometry' && always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SBK-Geometric-checks
+          path: ${{ runner.temp }}/ui
+          retention-days: 7
 
       - name: Save independent synthetic acceptance evidence
         if: matrix.suite == 'acceptance' && always()
