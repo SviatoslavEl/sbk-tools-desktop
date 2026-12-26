@@ -139,9 +139,11 @@ try {
           await c.click();
           await panel.waitFor();
           assert.equal(await c.getAttribute("aria-expanded"),"true");
-          await c.press("Space");
-          await panel.waitFor({state:"hidden"});
-          assert.equal(await c.getAttribute("aria-expanded"),"false");
+          await check(c, "admin-collapse", async expanded => {
+            await expanded.press("Space");
+            await panel.waitFor({state:"hidden"});
+            assert.equal(await expanded.getAttribute("aria-expanded"),"false");
+          });
         });
         const interval=page.locator("label:visible").filter({hasText:"Обновлять данные из общей папки"}).locator("select");
         await check(interval,"interval",async c=>{
@@ -194,14 +196,24 @@ try {
           await check(field,"input-limits",async c=>{
             assert.equal(await c.getAttribute("type"),"password");
             for(const [length,valid] of [[5,false],[6,true],[128,true],[129,false],[12,true]]){
+              const before = await c.evaluate(e=>window.qaTarget(e));
               await c.fill("я".repeat(length));
               assert.equal(await c.getAttribute("aria-invalid"),String(!valid));
               assert.equal(await setup.isEnabled(),valid);
+              if (valid && before[4].includes("Пароль должен")) {
+                assert.equal(await c.inputValue(), "я".repeat(length));
+                assert.equal(await c.evaluate(e=>window.qaTarget(e)[4]),"Новый пароль рабочей папки");
+                results.push([...before,"input-correct",1366,768]);
+              }
             }
             await c.fill("  пробел");
             assert.ok(await setup.isDisabled());
-            await c.fill("");
-            assert.ok(await setup.isDisabled());
+            await check(c,"input-clear",async invalid=>{
+              assert.match(await invalid.evaluate(e=>window.qaTarget(e)[4]),/Уберите пробелы/);
+              await invalid.fill("");
+              assert.equal(await invalid.inputValue(),"");
+              assert.ok(await setup.isDisabled());
+            });
           });
           await check(setup,"empty-denied",tryDisabled);
         }

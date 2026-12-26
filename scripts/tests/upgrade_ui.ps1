@@ -126,6 +126,7 @@ if ($Phase -ne 'initialize') {
   Use-Control 'Закрыть карточку сотрудника'
   Write-Host "PASS $Phase staff field value after reopening"
   Test-PaymentCard 'editor'
+  if ($Phase -eq 'update') { & (Join-Path $PSScriptRoot 'upgrade_contract.ps1') -Child $Child -Revision $Revision -Mode editor }
 }
 
 # Exercise both UI modes before and after the upgrade, with a disposable unlocked folder.
@@ -152,6 +153,7 @@ if ($Phase -in @('original','update')) {
     Write-Warning $_
   }
   Test-PaymentCard 'viewer'
+  if ($Phase -eq 'update') { & (Join-Path $PSScriptRoot 'upgrade_contract.ps1') -Child $Child -Revision $Revision -Mode viewer }
   Use-Control 'Настройки'
   Use-Control 'Войти в режим редактирования'
   $null = Find-Control 'Перейти в режим просмотра'

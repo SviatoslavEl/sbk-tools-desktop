@@ -181,9 +181,10 @@ async function checkRegistry(page, editor, check) {
       await preview.waitFor();
       assert.ok(await btn(preview, "Импортировать (1)").isDisabled());
       if (name === "Обновить из файла") assert.match(await preview.innerText(), /Договор не найден/i);
-      await btn(preview,"Отмена").click();
-      await hidden(preview);
-      assert.deepEqual(await saved(page), rows);
+      await check(btn(preview,"Отмена"), "закрыть предварительный просмотр, сверить исходный реестр", async () => {
+        await hidden(preview);
+        assert.deepEqual(await saved(page), rows);
+      });
     });
   }
   await search("Полигон", all.slice(1));
@@ -310,6 +311,14 @@ async function checkContractActions({page, editor, check, rows, table, toolbar, 
     assert.equal(await page.locator(".detail-drawer").count(), 0);
   }, c => c.press("Space"));
   await preview([]);
+  for (const number of [sorted[0], sorted[Math.floor(sorted.length / 2)], sorted.at(-1)]) {
+    await check(selected(number), "дважды щёлкнуть по флажку, не открывая карточку", async () => {
+      await btn(toolbar, "Экспорт (0)").waitFor();
+      assert.equal(await table.locator("tbody input:checked").count(), 0);
+      assert.equal(await page.locator(".detail-drawer, [role=dialog]:visible").count(), 0);
+      await expectRows(sorted);
+    }, c => c.dblclick());
+  }
   await select(selected("00042"), ["00042"]);
   await preview(["00042"]);
   await select(selected("00042"), []);

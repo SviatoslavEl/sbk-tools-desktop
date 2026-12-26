@@ -16,6 +16,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Inspect the supported Windows display modes without changing the display
+        shell: pwsh
+        run: ./scripts/tests/upgrade_displays.ps1 -Inspect
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 22
