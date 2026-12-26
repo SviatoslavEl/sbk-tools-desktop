@@ -305,7 +305,8 @@ try {
   writeFileSync(join(dir,"geometry.json"),JSON.stringify(runs,null,2));
   emitQa("QA_VERIFIED",verified);
   assert.deepEqual(runs.filter(r => !r.passed).map(r => r.name), []);
-  for (const [w,h] of [[800,400],[1920,1080]]) await testBackupActivity(browser,w,h);
+  // Narrow window, laptop and desktop. The preview adapter only delays synthetic operations.
+  for (const [w,h] of [[800,400],[1280,720],[1920,1080]]) await testBackupActivity(browser,w,h);
 } finally {
   await browser.close();
 }
