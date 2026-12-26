@@ -62,17 +62,28 @@ function Wait-ContractNode([string]$Name, $Kind = $null, [switch]$Gone) {
 function Invoke-ContractButton([string]$Name) {
     $node = Wait-ContractNode $Name ([Windows.Automation.ControlType]::Button)
     if (!$node.Current.IsEnabled) { throw "Disabled command: $Name" }
-    $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $pattern = $null
+    if (!$node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        throw "Command does not support Invoke: $Name"
+    }
+    $pattern.Invoke()
 }
 
-function Set-ContractDisclosure([string]$Name, [bool]$Expanded) {
-    $node = Wait-ContractNode $Name
+function Set-ContractDisclosure([string]$Name, [bool]$Expanded, $Kind = $null) {
+    $node = Wait-ContractNode $Name $Kind
+    if (!$node.Current.IsEnabled) { throw "Disabled disclosure: $Name" }
     $pattern = $null
     if ($node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
         if ($Expanded) { $pattern.Expand() } else { $pattern.Collapse() }
+    } elseif ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+    } elseif ($node.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Toggle()
     } else {
-        $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $available = $node.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }
+        throw "Unsupported disclosure: $Name ($($node.Current.ControlType.ProgrammaticName), $($available -join ', '))"
     }
+    Write-Host "UIA $Mode $Name expanded=$Expanded via $($pattern.GetType().Name)"
 }
 
 function Assert-ContractList([int]$Selected) {
@@ -135,7 +146,8 @@ function Switch-ContractSelection([int]$Expected) {
 }
 
 function Test-ContractExport([int]$Count) {
-    Invoke-ContractButton "Экспорт ($Count)"
+    # WebView2 can expose the aria-expanded dialog button as ExpandCollapse instead of Invoke.
+    Set-ContractDisclosure "Экспорт ($Count)" $true ([Windows.Automation.ControlType]::Button)
     $null = Wait-ContractNode $closeExport
     $enabled = $isEditor -and $Count -eq 1
     foreach ($format in $formats) {

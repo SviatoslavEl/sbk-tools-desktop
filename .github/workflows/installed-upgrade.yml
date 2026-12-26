@@ -143,6 +143,10 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: python -I scripts/tests/upgrade_proposals.py
+      - name: Verify the uninstall cancellation, relaunch and long directory selection
+        env:
+          PYTHONUTF8: '1'
+        run: python -I -u scripts/tests/installer_clean_followup.py
       - name: Save synthetic proposal checks
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
