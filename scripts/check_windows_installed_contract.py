@@ -330,6 +330,9 @@ def main() -> None:
             raise SystemExit(f"Installed smoke timeout protection is missing: {required}")
 
     installer_regressions = (ROOT / "scripts/test_windows_installer_regressions.ps1").read_text(encoding="utf-8")
+    if "tests/InstallerRegressionShortcuts.cs" not in installer_regressions:
+        raise SystemExit("Missing Unicode shortcut reader in installer regression test")
+    installer_regressions += (ROOT / "scripts/tests/InstallerRegressionShortcuts.cs").read_text(encoding="utf-8")
     for required in (
         "gui-subsystems-and-live-installer-progress",
         "tests/installer_progress_probe.py",

@@ -79,11 +79,19 @@ function Assert-Installation {
         $entry.QuietUninstallString -ne ('"' + $uninstallExe + '" /S')) {
         throw 'Incorrect installation registration'
     }
+    # Read the stored Unicode paths without resolving, executing or repairing the .lnk.
+    Add-Type -Path (Join-Path $PSScriptRoot 'InstallerRegressionShortcuts.cs')
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in @($shortcut, "$menu\$name.lnk", "$menu\Удалить $name.lnk")) {
         $target = if ($link -eq "$menu\Удалить $name.lnk") { $uninstallExe } else { $appExe }
-        if (!(Test-Path -LiteralPath $link -PathType Leaf) -or
-            $shell.CreateShortcut($link).TargetPath -ne $target) { throw "Invalid shortcut: $link" }
+        if (!(Test-Path -LiteralPath $link -PathType Leaf)) { throw "Shortcut absent: $link" }
+        $info = [InstallerRegressionShortcuts]::Read($link)
+        $legacyTarget = try { $shell.CreateShortcut($link).TargetPath } catch { 'unavailable' }
+        Write-Host "Shortcut $link native=$($info.TargetPath) directory=$($info.WorkingDirectory) automation=$legacyTarget"
+        if ($info.TargetPath -ne $target -or $info.WorkingDirectory -ne $install -or
+            $info.Arguments -or !(Test-Path -LiteralPath $info.TargetPath -PathType Leaf)) {
+            throw "Incorrect target, working directory or arguments: $link"
+        }
     }
     foreach ($path in @($appExe, $uninstallExe, "$install\.sbk-tools-fast-installation",
                         "$install\sbk-scanner-worker.exe", "$install\scanner-runtime\resources\resource-manifest.json",

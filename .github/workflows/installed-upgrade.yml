@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/installed-upgrade.yml"
       - "scripts/tests/upgrade_*"
+      - "scripts/tests/InstallerRegressionShortcuts.cs"
 permissions:
   actions: read
   contents: read
