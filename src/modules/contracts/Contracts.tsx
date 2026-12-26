@@ -160,6 +160,43 @@ type ImportField = (typeof importFields)[number][0];
 type CurrencyColumn="currency"|"fxRate"|"fxUnits"|"fxDate"|"fxSource";
 type ImportMapping=Record<Exclude<ImportField,CurrencyColumn>,number> & Partial<Record<CurrencyColumn,number>>;
 
+const hasContractData = (row: string[]) => row.some(cell => Boolean(cell?.trim()));
+const importStatuses = [
+  ["stage", "stage", contractStages, "Неизвестная стадия"],
+  ["payment", "paymentStatus", paymentStatuses, "Неизвестный статус оплаты"],
+  ["acts", "actsStatus", actsStatuses, "Неизвестный статус актов"],
+] as const;
+type ImportStatus = (typeof importStatuses)[number][1];
+type StatusCorrections = Partial<Pick<ContractData, ImportStatus>>;
+
+function importColumnKeys(field: ImportField): (keyof ContractData)[] {
+  switch (field) {
+    case "performingLegalEntity": return ["performingLegalEntity", "performingLegalEntityId"];
+    case "customer": return ["customer", "customerCompanyId"];
+    case "period": return ["startDate", "endDate"];
+    case "start": return ["startDate"];
+    case "end": return ["endDate"];
+    case "ourShare": return ["ourShareAmount"];
+    case "payment": return ["paymentStatus"];
+    case "acts": return ["actsStatus"];
+    case "paid": return ["paidAmount"];
+    case "paymentPlanned": return ["paymentPlannedDate"];
+    case "paymentActual": return ["paymentActualDate"];
+    case "important": return ["nextImportantDate"];
+    case "review": return ["reviewAvailable"];
+    case "disclosure": return ["disclosureAllowed"];
+    default: return [field];
+  }
+}
+
+function invalidImportStatuses(row: string[], mapping: ImportMapping, corrections?: StatusCorrections) {
+  return importStatuses.flatMap(([field, key, options, message]) => {
+    const raw = row[mapping[field]]?.trim();
+    if (!raw || options.includes((corrections?.[key] ?? raw) as never)) return [];
+    return [{ key, message: message + " «" + raw + "»" }];
+  });
+}
+
 const requiredContractImportFields: ImportRequiredField<ContractData>[] = [
   {
     key: "performingLegalEntity",
@@ -218,7 +255,7 @@ export function mapContracts(
   let previousCustomer = "";
   let previousContractNumber = "";
   return rows
-    .filter((row) => row.some(Boolean))
+    .filter(hasContractData)
     .map((row) => {
       const period = value(row, "period");
       const [periodStart = "", periodEnd = ""] = period
@@ -411,13 +448,12 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
   );
   const [importRows, setImportRows] = useState<ContractData[] | null>(null);
   const [importMode, setImportMode] = useState<"add" | "update">("add");
-  const [importEditingIndex, setImportEditingIndex] = useState<number | null>(
-    null,
-  );
+  const [importEditing, setImportEditing] = useState<{
+    index: number;
+    initial: ContractData;
+    invalidStatuses: ReturnType<typeof invalidImportStatuses>;
+  } | null>(null);
   const [importReviewIndex, setImportReviewIndex] = useState<number | null>(null);
-  const [importReviewedRows, setImportReviewedRows] = useState<Set<number>>(
-    new Set(),
-  );
   const [importOverrides, setImportOverrides] = useState<
     Map<number, ImportReviewOverride<ContractData>>
   >(new Map());
@@ -425,6 +461,8 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
     headers: string[];
     rows: string[][];
     mapping: Record<ImportField, number>;
+    companies: readonly CompanyCard[];
+    records: readonly StoredRecord<ContractData>[];
   } | null>(null);
   const [importReport, setImportReport] = useState<string | null>(null);
   const [importSuccess, setImportSuccess] = useState("");
@@ -701,7 +739,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
         : parseCsv(await readTextFile(path));
     const [headers = [], ...body] = table;
     // Keep source cells and their previews at the same indices in sparse Excel tables.
-    const rows = body.filter((row) => row.some((cell) => cell.trim()));
+    const rows = body.filter(hasContractData);
     const mapping = Object.fromEntries(
       importFields.map(([key, , aliases]) => [
         key,
@@ -711,21 +749,13 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
       ]),
     ) as Record<ImportField, number>;
     const parsed = mapContracts(rows, mapping, importLegalEntity, importLegalEntityId, headers, mode);
-    setImportSource({ headers, rows, mapping });
+    // Keep the reviewed identities and versions even if the registry refreshes during correction.
+    const records = mode === "update" ? store.records.map(record => ({ ...record })) : [];
+    setImportSource({ headers, rows, mapping, companies: companyDirectory.companies, records });
     setImportRows(parsed);
     setImportReviewIndex(null);
-    setImportReviewedRows(new Set());
     setImportOverrides(new Map());
     setImportReport(null);
-  };
-
-  const reparseContractImport = (
-    mapping = importSource?.mapping,
-    legalEntity = importLegalEntity,
-    legalEntityId = importLegalEntityId,
-  ) => {
-    if (!importSource || !mapping) return [];
-    return mapContracts(importSource.rows, mapping, legalEntity, legalEntityId, importSource.headers, importMode);
   };
 
   const updateContractImportRowPatch = (
@@ -733,19 +763,10 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
     patch: Partial<ContractData>,
   ) => {
     setImportReviewIndex(index);
-    setImportRows((current) => {
-      if (!current?.[index]) return current;
-      const edited = { ...current[index], ...patch };
-      const baseline = reparseContractImport()[index] || current[index];
-      const override = buildImportReviewOverride(baseline, edited);
-      setImportOverrides((existing) => {
-        const next = new Map(existing);
-        if (Object.keys(override).length) next.set(index, override);
-        else next.delete(index);
-        return next;
-      });
-      return replaceImportReviewRow(current, index, edited);
-    });
+    setImportRows(current => current?.[index]
+      ? replaceImportReviewRow(current, index, { ...current[index], ...patch })
+      : current);
+    setImportOverrides(existing => new Map(existing).set(index, { ...existing.get(index), ...patch }));
     setImportReport(null);
   };
 
@@ -756,8 +777,11 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
   ) => updateContractImportRowPatch(index, { [key]: value });
 
   const activeImport = importRows ? importMode : null;
-  const resolveUpdate = useMemo(() => activeImport === "update" ? contractUpdateLookup(store.records) : null,
-    [activeImport, store.records]);
+  const resolveUpdate = useMemo(() => activeImport === "update" && importSource ? contractUpdateLookup(importSource.records) : null,
+    [activeImport, importSource?.records]);
+  const currentVersions = useMemo(() => activeImport === "update"
+    ? new Map(store.records.filter(record => !record.archived).map(record => [record.id, record.updatedAt]))
+    : null, [activeImport, store.records]);
   const existingContracts = useMemo(() => activeImport === "add"
     ? new Set(store.records.filter(r => !r.archived).map(({ payload }) => contractImportKey(payload)))
     : null, [activeImport, store.records]);
@@ -772,6 +796,8 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             const match = resolveUpdate(item);
             if ("issue" in match) return [match.issue];
             const { id, updatedAt } = match.record;
+            if (currentVersions?.get(id) !== updatedAt)
+              return ["Договор изменился после проверки. Обновите реестр и повторите импорт."];
             if (seen.has(id)) issues.push("Договор повторяется в файле. Объедините изменения в одной строке.");
             seen.add(id);
             payload = mergeContractImportUpdate(
@@ -794,23 +820,8 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
               ? (raw[importSource.mapping[key]] || "").trim()
               : "";
           issues.push(...contractImportIssues(rawValue, item, importMode));
-          if (!importReviewedRows.has(index)) {
-            if (
-              rawValue("stage") &&
-              !contractStages.includes(rawValue("stage") as never)
-            )
-              issues.push(`Неизвестная стадия «${rawValue("stage")}`);
-            if (
-              rawValue("payment") &&
-              !paymentStatuses.includes(rawValue("payment") as never)
-            )
-              issues.push(`Неизвестный статус оплаты «${rawValue("payment")}`);
-            if (
-              rawValue("acts") &&
-              !actsStatuses.includes(rawValue("acts") as never)
-            )
-              issues.push(`Неизвестный статус актов «${rawValue("acts")}`);
-          }
+          for (const status of invalidImportStatuses(raw, importSource.mapping, importOverrides.get(index)))
+            issues.push(status.message);
           for (const check of contractChecks(payload)) {
             if (check.severity === "error") issues.push(check.message);
           }
@@ -818,7 +829,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
         })
       : [];
     return { problems, updates };
-  }, [importRows, importSource, importMode, importReviewedRows, importOverrides, companyDirectory.companies, resolveUpdate, existingContracts]);
+  }, [importRows, importSource, importMode, currentVersions, importOverrides, companyDirectory.companies, resolveUpdate, existingContracts]);
   useEffect(() => {
     if (importRows && importReviewIndex === null && contractImportProblems[0])
       setImportReviewIndex(contractImportProblems[0].index);
@@ -841,9 +852,9 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
     setImportReport(null);
     try {
       if (importMode === "update") {
-        await companyDirectory.persistContractUpdatesThenDirectory(updates);
+        await companyDirectory.persistContractUpdatesThenDirectory(updates, importSource.companies);
       } else {
-        await companyDirectory.persistContractsThenDirectory(importRows);
+        await companyDirectory.persistContractsThenDirectory(importRows, importSource.companies);
       }
       setImportSuccess(importMode === "update"
         ? `Обновлено договоров: ${updates.length}`
@@ -1561,7 +1572,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
           </footer>
         </Dialog>
       )}
-      {!readOnly && importRows && importSource && importEditingIndex === null && (
+      {!readOnly && importRows && importSource && !importEditing && (
         <Dialog
           title="Проверка импорта договоров"
           closeDisabled={importSaving}
@@ -1570,7 +1581,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
             if (importPending.current) return;
             setImportRows(null);
             setImportSource(null);
-            setImportEditingIndex(null);
+            setImportEditing(null);
             setImportReviewIndex(null);
             setImportOverrides(new Map());
           }}
@@ -1620,6 +1631,17 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                           ...importSource.mapping,
                           [key]: Number(event.target.value),
                         };
+                        // Manual corrections apply to one source column only.
+                        const keys = importColumnKeys(key);
+                        const overrides = new Map(importOverrides);
+                        for (const [index, correction] of overrides) {
+                          if (!keys.some(field => field in correction)) continue;
+                          const next = { ...correction };
+                          for (const field of keys) delete next[field];
+                          if (Object.keys(next).length) overrides.set(index, next);
+                          else overrides.delete(index);
+                        }
+                        setImportOverrides(overrides);
                         setImportSource({ ...importSource, mapping });
                         setImportRows(
                           applyImportReviewOverrides(
@@ -1631,7 +1653,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                               importSource.headers,
                               importMode,
                             ),
-                            importOverrides,
+                            overrides,
                           ),
                         );
                         setImportReport(null);
@@ -1760,7 +1782,14 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                     <button
                       className="secondary"
                       type="button"
-                      onClick={() => setImportEditingIndex(problem.index)}
+                      onClick={() => {
+                        const update = updates.find(entry => entry.preview?.source === item);
+                        setImportEditing({
+                          index: problem.index,
+                          initial: normalizeContractData(update?.payload ?? item),
+                          invalidStatuses: invalidImportStatuses(importSource.rows[problem.index], importSource.mapping, importOverrides.get(problem.index)),
+                        });
+                      }}
                     >
                       Исправить в карточке
                     </button>
@@ -1797,7 +1826,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                 if (importPending.current) return;
                 setImportRows(null);
                 setImportSource(null);
-                setImportEditingIndex(null);
+                setImportEditing(null);
                 setImportReviewIndex(null);
                 setImportOverrides(new Map());
               }}
@@ -1815,40 +1844,23 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
           </footer>
         </Dialog>
       )}
-      {importRows &&
-        importEditingIndex !== null &&
-        importRows[importEditingIndex] && (
-          <ContractEditor
-            companies={companyDirectory.companies}
-            initialValue={importRows[importEditingIndex]}
-            importMode
-            onClose={() => setImportEditingIndex(null)}
-            onSave={async (item) => {
-              const reviewedIndex = importEditingIndex;
-              const baseline =
-                reparseContractImport()[reviewedIndex] ||
-                importRows[reviewedIndex];
-              const override = buildImportReviewOverride(baseline, item);
-              setImportRows((current) =>
-                current
-                  ? replaceImportReviewRow(current, reviewedIndex, item)
-                  : null,
-              );
-              setImportReviewedRows((current) =>
-                new Set(current).add(reviewedIndex),
-              );
-              setImportOverrides((current) => {
-                const next = new Map(current);
-                if (Object.keys(override).length)
-                  next.set(reviewedIndex, override);
-                else next.delete(reviewedIndex);
-                return next;
-              });
-              setImportReport(null);
-              setImportEditingIndex(null);
-            }}
-          />
-        )}
+      {!readOnly && importRows && importEditing && (
+        <ContractEditor
+          companies={companyDirectory.companies}
+          initialValue={importEditing.initial}
+          invalidStatuses={importEditing.invalidStatuses}
+          importMode
+          onClose={() => setImportEditing(null)}
+          onSave={async (item, _id, selectedStatuses) => {
+            // Fields inherited from the matched contract are context, not imported corrections.
+            updateContractImportRowPatch(importEditing.index, {
+              ...buildImportReviewOverride(importEditing.initial, item),
+              ...selectedStatuses,
+            });
+            setImportEditing(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -1857,6 +1869,7 @@ export function ContractEditor({
   onPayments,record,ledger,onRestored,
   initialValue,
   importMode = false,
+  invalidStatuses = [],
   companies,
   onSave,
   onClose,
@@ -1867,12 +1880,16 @@ export function ContractEditor({
   onRestored?: (record:StoredRecord<ContractData>)=>Promise<void>;
   initialValue?: ContractData;
   importMode?: boolean;
+  invalidStatuses?: ReturnType<typeof invalidImportStatuses>;
   companies: CompanyCard[];
-  onSave: (item: ContractData, id?: string) => Promise<void>;
+  onSave: (item: ContractData, id?: string, selectedStatuses?: StatusCorrections) => Promise<void>;
   onClose: () => void;
 }) {
   const editorAccess = useWorkspaceAccess();
-  const locked = (key:keyof ContractData) => paymentFieldLocked(record?.payload,key);
+  const locked = (key:keyof ContractData) => paymentFieldLocked(record?.payload ?? (importMode ? initialValue : undefined), key);
+  const [selectedStatuses, setSelectedStatuses] = useState<StatusCorrections>({});
+  const unresolved = (key: ImportStatus) => !selectedStatuses[key] && invalidStatuses.some(status => status.key === key);
+  const moneyValue = (text: string) => text === "" ? Number.NaN : Number(text);
   const links = linkedDocuments(record,ledger);
   const paymentDay = record?.payload.payments ? todayIso(ledger?.timeZone) : undefined;
   const [recordId] = useState(() => record?.id || crypto.randomUUID());
@@ -1880,7 +1897,7 @@ export function ContractEditor({
     record
       ? normalizeContractData(structuredClone(record.payload))
       : initialValue
-        ? normalizeContractData(structuredClone(newContractSeed(initialValue)))
+        ? normalizeContractData(structuredClone(importMode ? initialValue : newContractSeed(initialValue)))
         : emptyContract(),
   );
   const [savedSnapshot, setSavedSnapshot] = useState(() => initialValue && !record && !importMode ? "" : JSON.stringify(item));
@@ -1903,10 +1920,14 @@ export function ContractEditor({
   const update = <K extends keyof ContractData>(
     key: K,
     value: ContractData[K],
-  ) => setItem((current) => ({ ...current, [key]: value,
-    ...(key==="currency"&&value!==current.currency?{fxRate:undefined,fxDate:undefined,fxSource:undefined,fxUnits:undefined,fxDirection:undefined}:{}),
-    ...(["amount","adjustedAmount","currency","taxBase","fxRate","fxDate","fxSource","fxUnits","fxDirection"].includes(key)&&value!==current[key]?{checkedAmount:false}:{})
-  }));
+  ) => {
+    if (invalidStatuses.some(status => status.key === key))
+      setSelectedStatuses(current => ({ ...current, [key]: value }));
+    setItem((current) => ({ ...current, [key]: value,
+      ...(key==="currency"&&value!==current.currency?{fxRate:undefined,fxDate:undefined,fxSource:undefined,fxUnits:undefined,fxDirection:undefined}:{}),
+      ...(["amount","adjustedAmount","currency","taxBase","fxRate","fxDate","fxSource","fxUnits","fxDirection"].includes(key)&&value!==current[key]?{checkedAmount:false}:{})
+    }));
+  };
   const { requestClose: confirmClose, confirmation: discardConfirmation } = useUnsavedChanges(!saving && JSON.stringify(item) !== savedSnapshot, async () => {
     if (saveInFlight.current) return;
     await discardStagedAttachments("contract-experience", recordId).catch(
@@ -1932,6 +1953,10 @@ export function ContractEditor({
     const blocking = contractChecks(item,paymentDay).filter(
       (check) => check.severity === "error",
     );
+    if (Number.isNaN(item.ourShareAmount)) {
+      setError("Укажите стоимость нашей части. Если её нет, введите 0.");
+      return;
+    }
     const selectionErrors = contractCompanySelectionErrors(item, companies);
     if (selectionErrors.length) { setError(selectionErrors.join(" ")); return; }
     if (blocking.length) {
@@ -1941,7 +1966,8 @@ export function ContractEditor({
     saveInFlight.current = true;
     setSaving(true); setError("");
     try {
-      await onSave(item, recordId);
+      if (importMode) await onSave(item, recordId, selectedStatuses);
+      else await onSave(item, recordId);
       setSavedSnapshot(JSON.stringify(item));
     } catch (reason) {
       setError(`Договор не сохранён. Введённые данные остались в форме. Проверьте доступность рабочей папки и повторите сохранение. ${String(reason)}`);
@@ -2113,7 +2139,7 @@ export function ContractEditor({
               min="0"
               value={item.amount}
               disabled={locked("amount")}
-              onValueChange={(numberText) => update("amount", Number(numberText))}
+              onValueChange={(numberText) => update("amount", moneyValue(numberText))}
             />
           </label>
           <label>
@@ -2123,7 +2149,7 @@ export function ContractEditor({
               value={item.ourShareAmount}
               disabled={locked("ourShareAmount")}
               onValueChange={(numberText) =>
-                update("ourShareAmount", Number(numberText))
+                update("ourShareAmount", moneyValue(numberText))
               }
             />
           </label>
@@ -2156,11 +2182,12 @@ export function ContractEditor({
           <label>
             Стадия
             <select
-              value={item.stage}
+              value={unresolved("stage") ? "" : item.stage}
               onChange={(event) =>
                 update("stage", event.target.value as ContractData["stage"])
               }
             >
+              {unresolved("stage") && <option value="" disabled>Выберите значение</option>}
               {contractStages.map((value) => (
                 <option key={value}>{value}</option>
               ))}
@@ -2193,7 +2220,7 @@ export function ContractEditor({
           <label>
             Статус оплаты
             <select
-              value={item.paymentStatus}
+              value={unresolved("paymentStatus") ? "" : item.paymentStatus}
               onChange={(event) =>
                 update(
                   "paymentStatus",
@@ -2201,6 +2228,7 @@ export function ContractEditor({
                 )
               }
             >
+              {unresolved("paymentStatus") && <option value="" disabled>Выберите значение</option>}
               {paymentStatuses.map((value) => (
                 <option key={value}>{value}</option>
               ))}
@@ -2209,7 +2237,7 @@ export function ContractEditor({
           <label>
             Статус актов
             <select
-              value={item.actsStatus}
+              value={unresolved("actsStatus") ? "" : item.actsStatus}
               onChange={(event) =>
                 update(
                   "actsStatus",
@@ -2217,6 +2245,7 @@ export function ContractEditor({
                 )
               }
             >
+              {unresolved("actsStatus") && <option value="" disabled>Выберите значение</option>}
               {actsStatuses.map((value) => (
                 <option key={value}>{value}</option>
               ))}
@@ -2228,7 +2257,7 @@ export function ContractEditor({
               min="0"
               value={item.paidAmount}
               onValueChange={(numberText) =>
-                update("paidAmount", Number(numberText))
+                update("paidAmount", moneyValue(numberText))
               }
             />
           </label>

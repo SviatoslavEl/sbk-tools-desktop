@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { importContractsWithCompanyDirectoryAtomic, importRecordsAtomic, listRecords,
+import { saveContractWithCompanyDirectoryAtomic, updateContractsAndCompanyDirectoryAtomic, importContractsWithCompanyDirectoryAtomic, importRecordsAtomic, listRecords,
   readContractWorkspace, saveDraft, saveRecord } from "./storage";
 
 describe("Preview storage integrity", () => {
@@ -31,6 +31,49 @@ describe("Preview storage integrity", () => {
     await expect(importRecordsAtomic("staff",[row])).rejects.toThrow();
     expect(await listRecords("staff")).toHaveLength(1);
   });
+  it("откатывает весь пакет при новом изменении второго договора после предпросмотра", async () => {
+    const directory = { companies: [] };
+    const rows = [row, {...row, id:"second"}];
+    await importContractsWithCompanyDirectoryAtomic(rows, directory);
+    const current = await listRecords("contract-experience");
+    const before = new Map(values);
+    const updated = rows.map((r,i) => ({...r,title:"Обновление", expectedUpdatedAt:current[i].updatedAt}));
+    await expect(updateContractsAndCompanyDirectoryAtomic(
+      [updated[0],{...updated[1],expectedUpdatedAt:"v1"}],directory
+    )).rejects.toThrow("изменился");
+    expect(values).toEqual(before);
+    await expect(updateContractsAndCompanyDirectoryAtomic(updated,directory)).resolves.toBe(2);
+  });
+  it.each(["save","import"])("связывает прежние карточки вместе с новой записью или откатывает всё при отказе справочника (%s)", async mode => {
+    const directory = { companies: [] };
+    await importContractsWithCompanyDirectoryAtomic([row],directory);
+    const [existing] = await listRecords("contract-experience");
+    const before = new Map(values);
+    const link = { ...row, expectedUpdatedAt:existing.updatedAt, payload:{count:2} };
+    const next = { ...row, id:"new" };
+    const apply = () => mode === "save"
+      ? saveContractWithCompanyDirectoryAtomic(next.title, next.payload, directory, next.id, "", [link])
+      : importContractsWithCompanyDirectoryAtomic([next],directory,[link]);
+    const original = localStorage.setItem;
+    let reject = true;
+    const spy = vi.spyOn(localStorage, "setItem").mockImplementation((key,value) => {
+      if (reject && key.endsWith(":company-directory-v1")) {
+        reject = false;
+        throw new Error("Сбой справочника");
+      }
+      original(key,value);
+    });
+    try {
+      await expect(apply()).rejects.toThrow("Сбой справочника");
+      expect(values).toEqual(before);
+      await apply();
+      const saved = await listRecords("contract-experience");
+      expect(saved).toHaveLength(2);
+      expect(saved.find(r => r.id===row.id)?.payload).toEqual({count:2});
+      expect(saved.find(r => r.id===next.id)?.payload).toEqual({count:1});
+    } finally { spy.mockRestore(); }
+  });
+
   it("keeps revisions distinct at equal times or after the clock moves back", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-04T00:00:00Z"));

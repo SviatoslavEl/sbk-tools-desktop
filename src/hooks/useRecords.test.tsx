@@ -50,6 +50,15 @@ beforeEach(() => {
       current.records = current.records.map((item) => ({ ...item, payload: patch.records.find((change) => change.id === item.id)?.payload || item.payload }));
       return patch.records.length;
     }
+    if (command === "save_contract_with_company_directory_atomic" || command === "import_contracts_with_company_directory_atomic") {
+      const {linkUpdates=[]} = args as {linkUpdates?:Array<{id:string;payload:ContractData;expectedUpdatedAt:string}>};
+      current.records=current.records.map(item=>{
+        const link=linkUpdates.find(change=>change.id===item.id);
+        if (!link) return item;
+        expect(link.expectedUpdatedAt).toBe(item.updatedAt);
+        return {...item,payload:link.payload};
+      });
+    }
     if (command === "save_contract_with_company_directory_atomic") {
       const patch = args as { payload: ContractData; directory: CompanyDirectoryData };
       current.directory = patch.directory;
@@ -162,7 +171,10 @@ describe("shared UI registry snapshots", () => {
       expect(current.directory!.companies.some((company) => company.id === item.payload.customerCompanyId)).toBe(true);
     }
     const command = kind === "save" ? "save_contract_with_company_directory_atomic" : "import_contracts_with_company_directory_atomic";
-    expect(commands().indexOf("update_contracts_and_company_directory_atomic")).toBeLessThan(commands().indexOf(command));
+    expect(commands().filter(c => c===command)).toHaveLength(1);
+    expect(commands()).not.toContain("update_contracts_and_company_directory_atomic");
+    expect(current.records).toHaveLength(2);
+    expect(current.records.find(r=>r.id==="old")?.payload.subject).toBe("Исходная работа");
   });
   it("uses the editor attachment session and refuses to overwrite a newer company file list", async () => {
     const company = { ...emptyCompany("2026-10-02", "client"), name: "Компания" };

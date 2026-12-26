@@ -260,6 +260,9 @@ describe("company ambiguity in actual controls and persistence boundaries", () =
     const payload = { ...contract(), customerCompanyId: branch.id };
     await expect(directory.persistContractsThenDirectory([payload])).rejects.toThrow("изменилась или недоступна");
     await expect(directory.persistContractUpdatesThenDirectory([{ id: "D", payload }])).rejects.toThrow("изменилась или недоступна");
+    runtime.displayed = runtime.fresh;
+    const refreshed = render(() => useCompanyDirectory([]));
+    await expect(refreshed.persistContractsThenDirectory([payload], directory.companies)).rejects.toThrow("изменилась или недоступна");
     expect(runtime.batch).not.toHaveBeenCalled();
     expect(runtime.update).not.toHaveBeenCalled();
   });

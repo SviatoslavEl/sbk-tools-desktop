@@ -84,6 +84,7 @@ mod tests {
         let directory = json!({"schemaVersion": 3, "companies": companies});
         let contract_id = Uuid::new_v4().to_string();
         let contract = |title: &str| ImportRecord {
+            expected_updated_at: None,
             id: contract_id.clone(),
             title: title.into(),
             payload: json!({
@@ -92,9 +93,16 @@ mod tests {
                 "performingLegalEntityId":companies[0]["id"]
             }),
         };
-        let count =
-            import_contract_bundle_transaction(&mut open(), vec![contract("Исходный")], &directory)
-                .unwrap();
+        let count = import_contract_bundle_transaction(
+            &mut open(),
+            vec![contract("Исходный")],
+            &directory,
+            crate::CompanyLinkChanges {
+                records: vec![],
+                history_limit: 100,
+            },
+        )
+        .unwrap();
         assert_eq!(count, 1);
         assert_eq!(stored_company_directory(&open()).unwrap(), directory);
         let mut conflict = directory.clone();

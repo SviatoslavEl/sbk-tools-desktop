@@ -590,6 +590,7 @@ struct StoredRecord {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportRecord {
+    expected_updated_at: Option<String>,
     id: String,
     title: String,
     payload: Value,
@@ -2884,6 +2885,7 @@ fn import_contract_bundle_transaction(
     connection: &mut rusqlite::Connection,
     records: Vec<ImportRecord>,
     directory: &Value,
+    links: CompanyLinkChanges,
 ) -> Result<usize, String> {
     if records.is_empty() || records.len() > 10_000 {
         return Err("Пакет должен содержать от 1 до 10 000 договоров".to_string());
@@ -2902,6 +2904,7 @@ fn import_contract_bundle_transaction(
         .transaction()
         .map_err(|error| error.to_string())?;
     let now = Utc::now().to_rfc3339();
+    links.apply(&transaction, directory, &now)?;
     for record in records {
         let payload = serde_json::to_string(&record.payload).map_err(|error| error.to_string())?;
         transaction
@@ -2931,6 +2934,7 @@ fn import_contracts_with_company_directory_atomic(
     state: State<'_, AppState>,
     records: Vec<ImportRecord>,
     directory: Value,
+    link_updates: Option<Vec<ImportRecord>>,
 ) -> Result<usize, String> {
     let _maintenance = state
         .maintenance
@@ -2939,14 +2943,48 @@ fn import_contracts_with_company_directory_atomic(
     state.workspace.require_editor()?;
     backup_checks::checkpoint(&state.workspace)?;
     let mut connection = open_database(&state.workspace.root, "contract-experience")?;
-    import_contract_bundle_transaction(&mut connection, records, &directory)
+    import_contract_bundle_transaction(
+        &mut connection,
+        records,
+        &directory,
+        CompanyLinkChanges {
+            records: link_updates.unwrap_or_default(),
+            history_limit: configured_history_limit(&state.workspace.root),
+        },
+    )
 }
 
-fn update_contract_bundle_transaction(
-    connection: &mut rusqlite::Connection,
+// A legacy link repair is part of the user operation. If either part fails,
+// the SQLite transaction must leave records, history and directory unchanged.
+struct CompanyLinkChanges {
+    records: Vec<ImportRecord>,
+    history_limit: i64,
+}
+
+impl CompanyLinkChanges {
+    fn apply(
+        self,
+        tx: &rusqlite::Transaction<'_>,
+        directory: &Value,
+        now: &str,
+    ) -> Result<(), String> {
+        if self.records.is_empty() {
+            return Ok(());
+        }
+        if self.records.iter().any(|r| r.expected_updated_at.is_none()) {
+            return Err("Для восстановления связей требуется версия договора.".into());
+        }
+        update_contract_rows(tx, self.records, directory, self.history_limit, now)?;
+        Ok(())
+    }
+}
+
+fn update_contract_rows(
+    transaction: &rusqlite::Transaction<'_>,
     records: Vec<ImportRecord>,
     directory: &Value,
     history_limit: i64,
+    now: &str,
 ) -> Result<usize, String> {
     if records.len() > 10_000 {
         return Err("За одно изменение можно обновить не более 10 000 договоров".to_string());
@@ -2961,23 +2999,26 @@ fn update_contract_bundle_transaction(
             "Изменение содержит пустое название или повторяющийся идентификатор".to_string(),
         );
     }
-    validate_company_directory_payload(directory)?;
     validate_contract_company_references(&records, directory)?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    let now = Utc::now().to_rfc3339();
     for record in records {
-        let previous: Option<String> = transaction
+        let current: Option<(String, String)> = transaction
             .query_row(
-                "SELECT payload FROM records WHERE id = ?1 AND archived = 0",
+                "SELECT payload, updated_at FROM records WHERE id = ?1 AND archived = 0",
                 [&record.id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|error| error.to_string())?;
-        let previous =
-            previous.ok_or_else(|| format!("Связанный договор {} не найден", record.id))?;
+        let (previous, revision) =
+            current.ok_or_else(|| format!("Связанный договор {} не найден", record.id))?;
+        if record
+            .expected_updated_at
+            .is_some_and(|expected| expected != revision)
+        {
+            return Err(
+                "Договор изменился после проверки. Обновите реестр и повторите импорт.".into(),
+            );
+        }
         let payload = payment_store::protected_text(
             "contract-experience",
             Some(&previous),
@@ -3004,8 +3045,22 @@ fn update_contract_bundle_transaction(
             )
             .map_err(|error| error.to_string())?;
     }
+    Ok(ids.len())
+}
+
+fn update_contract_bundle_transaction(
+    connection: &mut rusqlite::Connection,
+    records: Vec<ImportRecord>,
+    directory: &Value,
+    history_limit: i64,
+) -> Result<usize, String> {
+    validate_company_directory_payload(directory)?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
+    let now = Utc::now().to_rfc3339();
+    let count = update_contract_rows(&transaction, records, directory, history_limit, &now)?;
     write_company_directory(&transaction, directory, &now)?;
-    let count = ids.len();
     transaction
         .commit()
         .map_err(|error| format!("Изменение компаний и договоров отменено: {error}"))?;
@@ -3158,7 +3213,7 @@ fn save_contract_bundle_transaction(
     title: &str,
     payload: &Value,
     directory: &Value,
-    history_limit: i64,
+    links: CompanyLinkChanges,
     expected_updated_at: Option<&str>,
 ) -> Result<(), String> {
     if title.trim().is_empty() {
@@ -3167,6 +3222,7 @@ fn save_contract_bundle_transaction(
     validate_company_directory_payload(directory)?;
     validate_contract_company_references(
         &[ImportRecord {
+            expected_updated_at: None,
             id: record_id.to_string(),
             title: title.to_string(),
             payload: payload.clone(),
@@ -3177,6 +3233,11 @@ fn save_contract_bundle_transaction(
     let transaction = connection
         .transaction()
         .map_err(|error| error.to_string())?;
+    if links.records.iter().any(|r| r.id == record_id) {
+        return Err("Сохраняемый договор повторяется в списке связей.".into());
+    }
+    let history_limit = links.history_limit;
+    links.apply(&transaction, directory, &now)?;
     if let Some(expected) = expected_updated_at {
         let version: Option<(String, bool)> = transaction
             .query_row(
@@ -3249,6 +3310,7 @@ fn save_contract_with_company_directory_atomic(
     mut payload: Value,
     directory: Value,
     expected_updated_at: Option<String>,
+    link_updates: Option<Vec<ImportRecord>>,
 ) -> Result<StoredRecord, String> {
     let _maintenance = state
         .maintenance
@@ -3257,6 +3319,10 @@ fn save_contract_with_company_directory_atomic(
     state.workspace.require_editor()?;
     let record_id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let history_limit = configured_history_limit(&state.workspace.root);
+    let records = link_updates.unwrap_or_default();
+    if !records.is_empty() {
+        backup_checks::checkpoint(&state.workspace)?;
+    }
     let mut attachment_moves = Vec::new();
     let mut connection = open_database(&state.workspace.root, "contract-experience")?;
     if let Err(error) = finalize_staged_attachments(
@@ -3275,7 +3341,10 @@ fn save_contract_with_company_directory_atomic(
         &title,
         &payload,
         &directory,
-        history_limit,
+        CompanyLinkChanges {
+            records,
+            history_limit,
+        },
         expected_updated_at.as_deref(),
     );
     if let Err(error) = result {
@@ -7218,6 +7287,7 @@ mod tests {
             { "id": company_id, "name": "Внешняя", "scope": "external" }
         ] });
         let records = vec![ImportRecord {
+            expected_updated_at: None,
             id: record_id,
             title: "Договор".to_string(),
             payload: serde_json::json!({
@@ -7244,23 +7314,51 @@ mod tests {
         ).expect("seed");
         let first = Uuid::new_v4().to_string();
         let company_id = Uuid::new_v4().to_string();
+        let links = || CompanyLinkChanges {
+            records: vec![ImportRecord {
+                expected_updated_at: Some("now".into()),
+                id: collision.clone(),
+                title: "existing".into(),
+                payload: serde_json::json!({"customerCompanyId":company_id}),
+            }],
+            history_limit: 100,
+        };
         let result = import_contract_bundle_transaction(
             &mut connection,
             vec![
                 ImportRecord {
+                    expected_updated_at: None,
                     id: first.clone(),
                     title: "first".into(),
                     payload: serde_json::json!({"number":"1"}),
                 },
                 ImportRecord {
-                    id: collision,
+                    expected_updated_at: None,
+                    id: collision.clone(),
                     title: "collision".into(),
                     payload: serde_json::json!({"number":"2"}),
                 },
             ],
             &company_directory_value(&company_id, "ООО Тест"),
+            links(),
         );
         assert!(result.is_err());
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT payload FROM records WHERE id = ?1",
+                    [&collision],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "{}"
+        );
+        assert_eq!(
+            connection
+                .query_row("SELECT COUNT(*) FROM history", [], |r| r.get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
         assert_eq!(
             connection
                 .query_row(
@@ -7287,14 +7385,27 @@ mod tests {
             import_contract_bundle_transaction(
                 &mut connection,
                 vec![ImportRecord {
+                    expected_updated_at: None,
                     id: successful.clone(),
                     title: "success".into(),
                     payload: serde_json::json!({"number":"3"})
                 }],
                 &company_directory_value(&company_id, "ООО Тест"),
+                links(),
             )
             .expect("atomic import"),
             1
+        );
+        let updated: String = connection
+            .query_row(
+                "SELECT payload FROM records WHERE id = ?1",
+                [&collision],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&updated).unwrap()["customerCompanyId"],
+            company_id
         );
         assert_eq!(
             connection
@@ -7315,6 +7426,58 @@ mod tests {
                 )
                 .unwrap(),
             1
+        );
+        drop(connection);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn contract_batch_checks_each_reviewed_revision_inside_the_transaction() {
+        let root = std::env::temp_dir().join(format!("sbk-batch-version-{}", Uuid::new_v4()));
+        ensure_workspace(&root).expect("workspace");
+        let mut connection = open_database(&root, "contract-experience").expect("database");
+        let a = Uuid::new_v4().to_string();
+        let b = Uuid::new_v4().to_string();
+        let directory = company_directory_value(&Uuid::new_v4().to_string(), "Тест");
+        for id in [&a, &b] {
+            connection.execute(
+                "INSERT INTO records(id,title,payload,archived,created_at,updated_at) VALUES (?1,'old','{}',0,'v1','v2')",
+                [id],
+            ).unwrap();
+        }
+        let row = |id: &str, version: &str| {
+            serde_json::from_value::<ImportRecord>(serde_json::json!({
+            "id": id, "title": "updated", "payload": {"number":"test"}, "expectedUpdatedAt": version
+        })).unwrap()
+        };
+        let failed = update_contract_bundle_transaction(
+            &mut connection,
+            vec![row(&a, "v2"), row(&b, "v1")],
+            &directory,
+            100,
+        );
+        assert!(failed.unwrap_err().contains("изменился"));
+        for query in [
+            "SELECT count(*) FROM records WHERE title != 'old' OR updated_at != 'v2'",
+            "SELECT count(*) FROM history",
+            "SELECT count(*) FROM drafts",
+        ] {
+            assert_eq!(
+                connection
+                    .query_row(query, [], |r| r.get::<_, usize>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        assert_eq!(
+            update_contract_bundle_transaction(
+                &mut connection,
+                vec![row(&a, "v2"), row(&b, "v2")],
+                &directory,
+                100
+            )
+            .unwrap(),
+            2
         );
         drop(connection);
         let _ = fs::remove_dir_all(root);
@@ -7345,11 +7508,13 @@ mod tests {
             &mut connection,
             vec![
                 ImportRecord {
+                    expected_updated_at: None,
                     id: existing.clone(),
                     title: "new".into(),
                     payload: serde_json::json!({"customer":"new"}),
                 },
                 ImportRecord {
+                    expected_updated_at: None,
                     id: missing,
                     title: "missing".into(),
                     payload: serde_json::json!({}),
@@ -7415,7 +7580,10 @@ mod tests {
             "new",
             &serde_json::json!({"number":"new", "customerCompanyId": company_id}),
             &company_directory_value(&company_id, "Новое"),
-            100,
+            CompanyLinkChanges {
+                records: vec![],
+                history_limit: 100,
+            },
             None,
         );
         assert!(result.is_err());

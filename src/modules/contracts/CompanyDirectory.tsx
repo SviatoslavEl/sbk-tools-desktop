@@ -83,7 +83,10 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
   const editor = access.editor && !networkAccessIsPaused();
   const accessMessage = networkAccessIsPaused() ? networkPausedMessage : access.message;
 
-  const prepareMutation = useCallback(async (contracts: readonly ContractData[] = []) => {
+  const prepareMutation = useCallback(async (
+    contracts: readonly ContractData[] = [],
+    previewCompanies: readonly CompanyCard[] = directory.companies,
+  ) => {
     // A cached display is not a validation snapshot. Re-read before every
     // company cascade/import/save so unrelated fresh companies are preserved.
     const fresh = await readContractWorkspace<ContractData, CompanyDirectoryData>();
@@ -98,7 +101,8 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
     if (errors.length) throw new Error(`Справочник требует исправления: ${errors.join(" ")}`);
     if (contracts.length) {
       // Do not let name-based migration recreate a vanished selection or pick its namesake.
-      const displayed = new Map(directory.companies.map(c => [c.id, c]));
+      // A background refresh must not replace the identity the editor reviewed.
+      const displayed = new Map(previewCompanies.map(c => [c.id, c]));
       const persisted = new Set(snapshot.data?.directory?.companies.map(c => c.id));
       const available = new Set(fresh.directory?.companies.map(c => c.id));
       const actual = new Map(migration.directory.companies.map(c => [c.id, c]));
@@ -214,7 +218,8 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
         linked,
         merged.directory,
         id,
-        ...(expectedUpdatedAt===undefined?[]:[expectedUpdatedAt]),
+        expectedUpdatedAt,
+        fresh.updates.filter(update => update.id !== id),
       );
       return saved;
     },
@@ -222,15 +227,15 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
   );
 
   const persistContractsThenDirectory = useCallback(
-    async (items: ContractData[]) => {
-      const fresh = await prepareMutation(items);
+    async (items: ContractData[], previewCompanies?: readonly CompanyCard[]) => {
+      const fresh = await prepareMutation(items, previewCompanies);
       const selectionErrors = items.flatMap((item, index) => contractCompanySelectionErrors(item, fresh.directory.companies).map((error) => `Строка ${index + 1}: ${error}`));
       if (selectionErrors.length) throw new Error(selectionErrors.join(" "));
       const merged = mergeCompaniesFromContracts(fresh.directory, items);
       const linked = items.map((item) =>
         linkContractToDirectory(item, merged.directory.companies),
       );
-      // A new row may have appeared since preview. Do not write migrations for unrelated records.
+      // A new row may have appeared since preview. Link repairs must share the same commit as the new records.
       const existing = new Set(fresh.sourceRecords.filter(r => !r.archived).map(r => contractImportKey(r.payload)));
       const seen = new Set<string>();
       for (const [index, item] of linked.entries()) {
@@ -247,14 +252,15 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
           payload: item,
         })),
         merged.directory,
+        fresh.updates,
       );
       return linked;
     },
     [prepareMutation],
   );
 
-  const persistContractUpdatesThenDirectory = useCallback(async (items: ContractImportUpdate[]) => {
-    const fresh = await prepareMutation(items.map(item => item.payload));
+  const persistContractUpdatesThenDirectory = useCallback(async (items: ContractImportUpdate[], previewCompanies?: readonly CompanyCard[]) => {
+    const fresh = await prepareMutation(items.map(item => item.payload), previewCompanies);
     // Match the source names shown in the registry before directory migration normalizes them.
     const resolve = contractUpdateLookup(fresh.sourceRecords);
     for (const [index, item] of items.entries()) {
@@ -270,7 +276,7 @@ export function useCompanyDirectory(_contracts: StoredRecord<ContractData>[]) {
     const previous = new Map(fresh.records.map(row=>[row.id,row.payload]));
     const updates = items.map((item) => {
       const payload = preservePaymentFields(previous.get(item.id),linkContractToDirectory(item.payload, merged.directory.companies));
-      return { id: item.id, title: `${payload.number} — ${payload.customer}`, payload };
+      return { id: item.id, expectedUpdatedAt: item.preview?.updatedAt, title: `${payload.number} — ${payload.customer}`, payload };
     });
     await updateContractsAndCompanyDirectoryAtomic(updates, merged.directory);
     return updates.length;

@@ -458,7 +458,7 @@ export function buildCompanyDirectoryMigration(directory: CompanyDirectoryData, 
       || record.payload.performingLegalEntity !== payload.performingLegalEntity
       || record.payload.customer !== payload.customer
     )
-    .map(({ record, payload }) => ({ id: record.id, title: `${payload.number} — ${payload.customer}`, payload }));
+    .map(({ record, payload }) => ({ id: record.id, expectedUpdatedAt: record.updatedAt, title: record.title?.trim() ? record.title : `${payload.number} — ${payload.customer}`, payload }));
   return { directory: merged.directory, directoryChanged: merged.changed, updates };
 }
 

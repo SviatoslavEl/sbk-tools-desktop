@@ -6,6 +6,7 @@ import { ContractReadCard } from "./RegistryReadCard";
 import { ExperienceFilters, initialFilters } from "./ExperienceControls";
 import { RegistryExportMenu } from "./RegistryExportMenu";
 import { ConfirmDialog } from "../../components/Dialog";
+import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { VersionHistory } from "../../components/VersionHistory";
 import { ProcurementRegistry, ProcurementEditor } from "../procurement/Procurement";
 import { emptyProcurement } from "../procurement/types";
@@ -23,7 +24,7 @@ vi.mock("react", async (original) => ({ ...await original<typeof import("react")
 }));
 vi.mock("../../hooks/useRecords", () => ({ useRecords: (module: string) => ({ records: state.records[module] || [], archive: state.archive, loading: false, error: null, reload: vi.fn() }) }));
 vi.mock("../../hooks/useViewState", () => ({ useViewState: (key: string, initial: unknown) => [state.filters.get(key)??initial, (value:unknown)=>state.filters.set(key,typeof value === "function" ? value(state.filters.get(key) ?? initial) : value)] }));
-vi.mock("../../hooks/useUnsavedChanges", () => ({ useUnsavedChanges: () => undefined }));
+vi.mock("../../hooks/useUnsavedChanges", () => ({ useUnsavedChanges: () => ({ requestClose: vi.fn(), confirmation: null }) }));
 vi.mock("../../lib/workspaceAccess", () => ({ useWorkspaceAccess: () => ({ editor: state.editor, message: "QA" }) }));
 const csv = vi.hoisted(() => ({ text: "", save: vi.fn(), add: vi.fn() }));
 vi.mock("../../lib/files", async (original) => ({ ...await original<typeof import("../../lib/files")>(), chooseOpenPath: async () => "sample.csv" }));
@@ -209,6 +210,100 @@ describe("Проверка обновления из CSV", () => {
     expect(nodes().find(n => n.type === "button" && text(n) === "Импортируем…")?.props.disabled).toBe(true);
     done();
     await success("Пакет принят полностью. Добавлено договоров: 1");
+  });
+  const choose = (label: string, value: string) => {
+    const field = nodes().reverse().find(n => n.type === "label" && text(n).startsWith(label)
+      && nodes(n).some(child => child.type === "select"))!;
+    const select = nodes(field).find(child => child.type === "select")!;
+    (select.props.onChange as (event: unknown) => void)({ target: { value } });
+  };
+  function editImport() {
+    press("Исправить в карточке");
+    render(ContractsRegistry);
+    const props = nodes().find(n => n.type === ContractEditor)!.props as Parameters<typeof ContractEditor>[0];
+    expect(props.importMode).toBe(true);
+    // Keep parent and child hooks in separate slots while dispatching both callbacks.
+    const start = state.cursor;
+    state.slots.length = start;
+    const refresh = () => { state.cursor = start; tree = ContractEditor(props); };
+    refresh();
+    return {
+      initial: props.initialValue!,
+      price(value: string) {
+        refresh();
+        const price = nodes().find(n => n.type === GroupedNumberInput)!;
+        (price.props.onValueChange as (value: string) => void)(value);
+        refresh();
+      },
+      date(value: string) {
+        const field = nodes().find(n => n.type === "input" && n.props.type === "date")!;
+        (field.props.onChange as (event: unknown) => void)({ target: { value } });
+        refresh();
+      },
+      select(label: string, value: string) { choose(label, value); refresh(); },
+      save() { press("Сохранить договор"); render(ContractsRegistry); },
+    };
+  }
+  it("подставляет найденный договор в карточку, отличает очищенную цену от явного нуля", async () => {
+    await preview("Номер;Сумма;Дата\n24-П;ошибка;31.02.2025", [fixture({
+      ...contract, number: "24-П", amount: 200000, currency: "RUB", customerCompanyId: "d", stage: "Исполняется",
+    })]);
+    const edit = editImport();
+    expect(edit.initial).toMatchObject({ customer: "Клиент", customerCompanyId: "d", performingLegalEntity: "СБК", subject: contract.subject });
+    expect(edit.initial.amount).toBeNaN();
+    edit.date("2025-02-28");
+    edit.price("226000");
+    edit.price("");
+    edit.save();
+    expect(nodes().some(n => n.type === ContractEditor)).toBe(true);
+    expect(csv.save).not.toHaveBeenCalled();
+    edit.price("0.00");
+    edit.save();
+    expect(submit().props.disabled).toBe(false);
+    press("Импортировать (1)");
+    expect(csv.save.mock.calls[0][0]).toMatchObject([{ payload: {
+      amount: 0, date: "2025-02-28", stage: "Исполняется", customerCompanyId: "d", subject: contract.subject,
+    } }]);
+    await success("Обновлено договоров: 1");
+  });
+  it.each([
+    ["Стадия", "Стадия", "stage", "Выполнен", "Неизвестная стадия"],
+    ["Оплата", "Статус оплаты", "paymentStatus", "Не указано", "Неизвестный статус оплаты"],
+    ["Акты", "Статус актов", "actsStatus", "Не указано", "Неизвестный статус актов"],
+  ] as const)("перепроверяет поле %s после исправления суммы и переназначения колонки", async (label, editorLabel, key, valid, issue) => {
+    await preview("Номер;Сумма;" + label + ";Ещё один статус\nД-1;абв;Ошибка;Несуществующий", [
+      fixture({ ...contract, stage: "Исполняется", paymentStatus: "Ожидается", actsStatus: "Подготовлены" }),
+    ]);
+    const edit = editImport();
+    edit.price("222000.90");
+    edit.save();
+    expect(submit().props.disabled).toBe(true);
+    expect(text(tree)).toContain(issue);
+    const fix = editImport();
+    fix.select(editorLabel, valid);
+    fix.save();
+    expect(submit().props.disabled).toBe(false);
+    choose(label, "3");
+    render(ContractsRegistry);
+    expect(submit().props.disabled).toBe(true);
+    expect(text(tree)).toContain(issue + " «Несуществующий»");
+    expect(csv.save).not.toHaveBeenCalled();
+    const verify = editImport();
+    verify.select(editorLabel, valid);
+    verify.save();
+    press("Импортировать (1)");
+    expect(csv.save.mock.calls[0][0]).toMatchObject([{ payload: { amount: 222000.90, [key]: valid } }]);
+    await success("Обновлено договоров: 1");
+  });
+  it("не принимает обновлённую в фоне версию за ту, которую проверил редактор", async () => {
+    await preview("Номер;Ответственный\nД-1;Новый отдел");
+    expect(submit().props.disabled).toBe(false);
+    state.records["contract-experience"] = [{ ...fixture({ ...contract, subject: "Новый предмет" }), updatedAt: "2026-10-17" }];
+    render(ContractsRegistry);
+    expect(submit().props.disabled).toBe(true);
+    expect(text(tree)).toContain("Договор изменился после проверки");
+    press("Импортировать (1)");
+    expect(csv.save).not.toHaveBeenCalled();
   });
   it("не объявляет пустой файл готовым", async () => {
     await preview("Номер;Сумма");

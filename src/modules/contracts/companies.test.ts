@@ -223,6 +223,10 @@ describe("справочник компаний", () => {
     // Production uses random UUIDs; this assertion verifies that both denormalized
     // text fields receive durable references in the same update batch.
     expect(migration.updates).toHaveLength(1);
+    const custom = { ...record, title: "Прежний заголовок учётной карточки" };
+    expect(buildCompanyDirectoryMigration(emptyCompanyDirectory(), [custom]).updates[0]).toMatchObject({
+      title: custom.title, expectedUpdatedAt: custom.updatedAt,
+    });
     expect(migration.updates[0].payload.performingLegalEntityId).not.toBe("");
     expect(migration.updates[0].payload.customerCompanyId).not.toBe("");
     expect(migration.directory.companies).toHaveLength(2);

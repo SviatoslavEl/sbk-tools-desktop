@@ -452,14 +452,33 @@ export interface RecordMutation<T> {
   payload: T;
 }
 
+type CompanyLinkUpdate<T> = RecordMutation<T> & { expectedUpdatedAt: string };
+
+function applyCompanyLinks<T>(records: StoredRecord<T>[], links: CompanyLinkUpdate<T>[], now: string) {
+  if (!links.length) return records;
+  checkRecordIds(links);
+  const changes = new Map(links.map(link => [link.id, link]));
+  const updated = records.map(record => {
+    const link = changes.get(record.id);
+    if (!link) return record;
+    if (record.archived || link.expectedUpdatedAt !== record.updatedAt)
+      throw new Error("Связанный договор изменился. Обновите реестр и повторите операцию.");
+    changes.delete(record.id);
+    return { ...record, payload: link.payload, title: link.title, updatedAt: nextStamp(now, record.updatedAt) };
+  });
+  if (changes.size) throw new Error("Связанный договор не найден.");
+  return updated;
+}
+
 export async function importContractsWithCompanyDirectoryAtomic<T, D>(
   records: RecordMutation<T>[],
   directory: D,
+  linkUpdates: CompanyLinkUpdate<T>[] = [],
 ): Promise<number> {
   if (isTauri())
     return invokeMutation<number>(
       "import_contracts_with_company_directory_atomic",
-      { records, directory },
+      { records, directory, linkUpdates },
     );
   const recordsKey = fallbackKey("contract-experience");
   const draftKey = "sbk-tools:draft:contract-experience:company-directory-v1";
@@ -478,7 +497,7 @@ export async function importContractsWithCompanyDirectoryAtomic<T, D>(
         createdAt: now,
         updatedAt: now,
       })),
-      ...existing,
+      ...applyCompanyLinks(existing, linkUpdates, now),
     ]);
     localStorage.setItem(
       draftKey,
@@ -495,7 +514,7 @@ export async function importContractsWithCompanyDirectoryAtomic<T, D>(
 }
 
 export async function updateContractsAndCompanyDirectoryAtomic<T, D>(
-  records: RecordMutation<T>[],
+  records: (RecordMutation<T> & { expectedUpdatedAt?: string })[],
   directory: D,
   options: { attachmentSessionId?: string; restoreCompanyId?: string } = {},
 ): Promise<number> {
@@ -521,6 +540,11 @@ export async function updateContractsAndCompanyDirectoryAtomic<T, D>(
       )
     )
       throw new Error("Связанный договор не найден");
+    for (const previous of existing) {
+      const expected = byId.get(previous.id)?.expectedUpdatedAt;
+      if (expected !== undefined && expected !== previous.updatedAt)
+        throw new Error("Договор изменился после проверки. Обновите реестр и повторите импорт.");
+    }
     const now = new Date().toISOString();
     writeFallback(
       "contract-experience",
@@ -556,11 +580,12 @@ export async function saveContractWithCompanyDirectoryAtomic<T, D>(
   directory: D,
   id?: string,
   expectedUpdatedAt?: string,
+  linkUpdates: CompanyLinkUpdate<T>[] = [],
 ): Promise<StoredRecord<T>> {
   if (isTauri())
     return invokeMutation<StoredRecord<T>>(
       "save_contract_with_company_directory_atomic",
-      { id: id || null, title, payload, directory, expectedUpdatedAt: expectedUpdatedAt??null },
+      { id: id || null, title, payload, directory, linkUpdates, expectedUpdatedAt: expectedUpdatedAt??null },
     );
   const recordsKey = fallbackKey("contract-experience");
   const draftKey = "sbk-tools:draft:contract-experience:company-directory-v1";
@@ -584,7 +609,7 @@ export async function saveContractWithCompanyDirectoryAtomic<T, D>(
     };
     writeFallback("contract-experience", [
       saved,
-      ...records.filter((record) => record.id !== recordId),
+      ...applyCompanyLinks(records.filter((record) => record.id !== recordId), linkUpdates, now),
     ]);
     localStorage.setItem(
       draftKey,
