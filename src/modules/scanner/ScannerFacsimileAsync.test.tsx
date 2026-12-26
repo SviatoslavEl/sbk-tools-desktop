@@ -361,3 +361,36 @@ describe("facsimile asynchronous asset ownership", () => {
     expect(button("Офисный сканЕстественный офисный вид").props.className).toBe("selected");
   });
 });
+
+describe("scanner history shortcuts", () => {
+  const contrast = () => button("КонтрастныйВыраженный текст");
+  const original = () => button("Офисный сканЕстественный офисный вид");
+  async function press(patch: Record<string, unknown> = {}) {
+    const event = { ctrlKey: true, metaKey: false, key: "z", code: "KeyZ", shiftKey: false, target: null, preventDefault: vi.fn(), ...patch };
+    (tree as ReactElement<{ onKeyDown: (event: unknown) => void }>).props.onKeyDown(event); await flush();
+    return event.preventDefault;
+  }
+  it.each([
+    { key: "я" }, { key: "Я", metaKey: true, ctrlKey: false },
+    { key: "я", code: "" }, { key: "z" }, { key: "z", metaKey: true, ctrlKey: false },
+  ])("undoes and redoes a real preset change %j", async keys => {
+    contrast().props.onClick!(); await flush();
+    expect(contrast().props.className).toBe("selected");
+    expect(await press(keys)).toHaveBeenCalledOnce();
+    expect(original().props.className).toBe("selected");
+    expect(await press({ ...keys, key: keys.key.toUpperCase(), shiftKey: true })).toHaveBeenCalledOnce();
+    expect(contrast().props.className).toBe("selected");
+  });
+  it.each([{ altKey: true }, { repeat: true }, { defaultPrevented: true }, { nativeEvent: { isComposing: true } },
+    { ctrlKey: false }, { key: "л", code: "KeyK" }])("leaves the document alone for %j", async patch => {
+    contrast().props.onClick!(); await flush();
+    expect(await press(patch)).not.toHaveBeenCalled();
+    expect(contrast().props.className).toBe("selected");
+  });
+  it("respects a dialog above the scanner", async () => {
+    contrast().props.onClick!(); await flush();
+    vi.stubGlobal("document", { querySelector: () => ({}) });
+    expect(await press()).not.toHaveBeenCalled();
+    expect(contrast().props.className).toBe("selected");
+  });
+});

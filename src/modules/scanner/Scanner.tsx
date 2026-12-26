@@ -3,6 +3,7 @@ import { printablePdfs, ScannerPrintButton } from "./ScannerPrintButton";
 import { ScannerArtwork, ScannerSymbol } from "./ScannerArtwork";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { invoke as tauriInvoke, networkAccessIsPaused, useNetworkAccess } from "../../lib/networkDiagnostics";
+import { matchesWorkspaceShortcut } from "../../lib/workspaceShortcuts";
 import { trackedOperation } from "../../lib/activity";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -1490,7 +1491,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
   };
   return <div className={`scanner-layout ${hasWorkingFiles && workspaceMode !== "convert" ? "" : "scanner-empty-layout"}`} onKeyDown={(event) => {
     if (workspaceMode !== "document" || anonymizationOpen) return;
-    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z" || (event.target instanceof HTMLElement && event.target.closest("input,textarea,[contenteditable=true]"))) return;
+    if (!matchesWorkspaceShortcut(event, "KeyZ")) return;
     event.preventDefault(); undoEdits(event.shiftKey);
   }}>
     {ocrLoadConfirmation && <Dialog title="Загрузить документ из окна ИИ для OCR?" onClose={() => { if (!intelligenceOcrBusy.current) setOcrLoadConfirmation(null); }} closeDisabled={intelligenceOcrOpening} width="560px"><div className="dialog-body"><p><strong>{ocrLoadConfirmation.inputPath.split(/[\\/]/).pop()}</strong></p><p>Текущий документ и его несохранённые настройки в сканере будут заменены. Уже сохранённые PDF и исходные файлы не изменятся. Список объединения останется доступен.</p><p>Будет включён поиск текста OCR. Проверьте язык и все страницы, затем сохраните новый полный PDF. Возврат в ИИ выполняется отдельной кнопкой.</p>{intelligenceOcrError && <p className="notice error" role="alert">{intelligenceOcrError}</p>}</div><footer className="dialog-actions"><button className="secondary" type="button" disabled={intelligenceOcrOpening} onClick={() => setOcrLoadConfirmation(null)}>Отмена</button><button className="primary" type="button" disabled={intelligenceOcrOpening} onClick={() => void loadIntelligenceOcr(ocrLoadConfirmation)}>{intelligenceOcrOpening ? "Загружаем документ…" : "Загрузить и включить OCR"}</button></footer></Dialog>}

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import "./App.css";
+import { matchesWorkspaceShortcut } from "./lib/workspaceShortcuts";
 import { CollaborationProvider, SessionStrip } from "./modules/collaboration/Collaboration";
 import { Dialog } from "./components/Dialog";
 import { NetworkDiagnosticsPanel, NetworkOfflineNotice } from "./modules/settings/NetworkDiagnosticsPanel";
@@ -384,7 +385,9 @@ function App() {
   useEffect(() => { setChatDocked(false); setNarrowPane("tool"); setOpenRecord(null); setShowSearch(false); setProposalHandoff(undefined); setIntelligenceHandoff(undefined); setTaskPane((current) => reduceTaskPaneState(current, { type: "workspace-changed", workspaceRoot: workspace?.root || null })); clearActivities(); setViewStateWorkspace(workspace?.root || ""); }, [workspace?.root]);
   useEffect(() => {
     const openSearch = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !document.querySelector('[role="dialog"]')) { event.preventDefault(); setShowSearch(true); }
+      if (!matchesWorkspaceShortcut(event, "KeyK")) return;
+      event.preventDefault();
+      setShowSearch(true);
     };
     window.addEventListener("keydown", openSearch);
     return () => window.removeEventListener("keydown", openSearch);

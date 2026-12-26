@@ -77,10 +77,25 @@ try {
         assert.equal(await active(),id);
       }
     }
+    // Playwright's physical keys use a US layout. Check Russian event values
+    // separately before running the original physical shortcut routes.
+    const russianSearch = (target, metaKey) => target.evaluate((element, metaKey) => {
+      const event = new KeyboardEvent("keydown", { key:"л", code:"KeyK", ctrlKey:!metaKey, metaKey, bubbles:true, cancelable:true });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
+    },metaKey);
     for (const i of [1,2,3]){
-      await nav("Главная").click();
-      await page.keyboard.press("Control+k");
+      const home = nav("Главная");
+      await home.click();
       const search=page.locator(".global-search");
+      if (i!==1) {
+        assert.equal(await russianSearch(home,i===3),true);
+        await search.waitFor();
+        await page.keyboard.press("Escape");
+        await search.waitFor({state:"hidden"});
+        await home.focus();
+      }
+      await page.keyboard.press("Control+k");
       const term=search.locator("input").first();
       const scope=search.locator("select").first();
       const termKey=await term.evaluate(e=>window.qaTarget(e));
@@ -103,7 +118,10 @@ try {
         await page.locator(".procurement-drawer").waitFor();
         assert.equal(await page.locator(".bid-heading h2").innerText(),title);
         assert.equal(await page.locator(".procurement-fields").evaluate(e=>e.disabled),!editor);
-        await page.getByRole("button",{name:"Закрыть карточку закупки"}).click();
+        const closeCard=page.getByRole("button",{name:"Закрыть карточку закупки"});
+        assert.equal(await russianSearch(closeCard,i===3),false);
+        assert.equal(await search.count(),0);
+        await closeCard.click();
         await page.locator(".procurement-drawer").waitFor({state:"hidden"});
         assert.equal(await active(),"procurement");
       });

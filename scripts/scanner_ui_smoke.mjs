@@ -317,6 +317,24 @@ async function documentSettings({tool,button,check,pick,click,select,page,calls,
     await ready(1); assert.equal(await tool.locator(".page-strip button").count(),3);
     assert.equal(await tool.locator(".scanner-error").count(),0);
   });
+  // Synthetic layout events exercise the React handler, not a physical OS layout.
+  const historyKey = (control, shiftKey=false) => control.evaluate((element, {shiftKey, metaKey}) => {
+    const event = new KeyboardEvent("keydown", {key:shiftKey?"Я":"я",code:"KeyZ",ctrlKey:!metaKey,metaKey,shiftKey,bubbles:true,cancelable:true});
+    element.dispatchEvent(event);
+    return event.defaultPrevented;
+  },{shiftKey,metaKey:editor});
+  const contrast=tool.locator(".preset-grid button").filter({hasText:"Контрастный"});
+  const selectedPreset=async text=>{
+    await tool.locator(".preset-grid button.selected strong").filter({hasText:text}).waitFor();
+    await ready(1);
+  };
+  await click(contrast,"Смена пресета перед отменой",()=>selectedPreset("Контрастный"));
+  for (const redo of [false,true,false]) {
+    const label=(editor?"Cmd":"Ctrl")+(redo?"+Shift":"")+"+Я";
+    await check(contrast,label,"История пресетов. "+label,async control=>{
+      assert.equal(await historyKey(control,redo),true);
+    },()=>selectedPreset(redo?"Контрастный":"Офисный скан"));
+  }
   const header=tool.locator(".scanner-workspace-header");
   await click(button("Показать оригинал"),"Оригинал блокирует инструменты",async()=>{
     await ready(1,"Оригинал"); assert.ok(await button("Маркер").isDisabled());
@@ -346,6 +364,8 @@ async function documentSettings({tool,button,check,pick,click,select,page,calls,
     assert.ok(await ocr.isChecked()); assert.equal(await language.inputValue(),"rus+eng");
   });
   await select(language,"rus","Выбор русского языка",async()=>assert.ok(await ocr.isChecked()));
+  assert.equal(await historyKey(language),false);
+  assert.equal(await language.inputValue(),"rus");
   await click(ocr,"Выключение OCR убирает язык",async()=>{
     assert.equal(await language.count(),0); assert.ok(!await ocr.isChecked());
   });

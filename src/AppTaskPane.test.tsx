@@ -1,3 +1,4 @@
+import { GlobalSearch } from "./modules/search/GlobalSearch";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -326,5 +327,39 @@ describe("App task document routing", () => {
     await navigate("Настройки"); child<Parameters<typeof Settings>[0]>(Settings).props.onWorkspaceChange(workspace("/other/ProductData")); await flush();
     late(accepted(request)); await flush(); await navigate("ИИ-помощник");
     expect(workbench().props.taskDocumentSessions).toEqual([]); expect(proposal().props.active).toBe(false); expect(proposal().props.handoff).toBeUndefined();
+  });
+});
+
+describe("global search shortcuts", () => {
+  function press(patch: Partial<KeyboardEvent> = {}, prevented = false) {
+    const event = Object.assign(new Event("keydown", { cancelable: true }), {
+      ctrlKey: true, metaKey: false, key: "k", code: "KeyK", ...patch,
+    });
+    if (prevented) event.preventDefault();
+    window.dispatchEvent(event);
+    return event;
+  }
+  it.each([
+    { key: "k" }, { key: "л" }, { key: "Л", ctrlKey: false, metaKey: true },
+    { key: "л", code: "" }, { key: "K", ctrlKey: false, metaKey: true },
+  ])("opens search with Ctrl or Command on either layout %j", async keys => {
+    render(); await flush();
+    const event = press(keys); await flush();
+    expect(event.defaultPrevented).toBe(true);
+    expect(nodes().filter(node => node.type === GlobalSearch)).toHaveLength(1);
+  });
+  it.each([{ altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true },
+    { ctrlKey: false }, { key: "я", code: "KeyZ" }])("ignores unrelated input %j", async keys => {
+    render(); await flush();
+    expect(press(keys).defaultPrevented).toBe(false); await flush();
+    expect(nodes().some(node => node.type === GlobalSearch)).toBe(false);
+  });
+  it("respects earlier handlers and dialogs", async () => {
+    render(); await flush();
+    press({}, true); await flush();
+    expect(nodes().some(node => node.type === GlobalSearch)).toBe(false);
+    vi.stubGlobal("document", { querySelector: () => ({}) });
+    expect(press().defaultPrevented).toBe(false); await flush();
+    expect(nodes().some(node => node.type === GlobalSearch)).toBe(false);
   });
 });
