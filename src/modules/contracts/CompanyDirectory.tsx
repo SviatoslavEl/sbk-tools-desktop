@@ -1,3 +1,4 @@
+import { activateCell } from "../../components/selectableCell";
 import { preservePaymentFields } from "./paymentGuard";
 import { contractImportKey, contractUpdateLookup, type ContractImportUpdate } from "./importUpdates";
 import { validateStaffEmail } from "../staff/emailValidation";
@@ -561,7 +562,7 @@ export function CompanyDirectoryDialog({
                             <button
                               className="link-button"
                               type="button"
-                              onClick={() => setEditing(company)}
+                              onClick={activateCell(() => setEditing(company))}
                             >
                               <strong>
                                 {company.shortName || company.name}

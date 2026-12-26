@@ -1,3 +1,4 @@
+import { activateCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -1009,7 +1010,7 @@ export function StaffRegistry({ openRecordId, onRecordOpened, intelligenceHandof
                           <button
                             className="link-button"
                             type="button"
-                            onClick={() => setEditing(record)}
+                            onClick={activateCell(() => setEditing(record))}
                           >
                             <span className="person-initials" aria-hidden="true">{(item.fullName || "").trim().split(/\s+/).slice(0, 2).map(part => part.charAt(0)).join("").toUpperCase()}</span>
                             <span>

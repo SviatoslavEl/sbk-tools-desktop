@@ -1,3 +1,5 @@
+import { useDrawerError } from "../../hooks/useDrawerError";
+import { activateCell } from "../../components/selectableCell";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import {todayIso} from "../payments/calendar";
 import {formatMoney,parseMoney} from "../payments/money";
@@ -1031,7 +1033,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                         <button
                           className="link-button"
                           type="button"
-                          onClick={() => setEditing(record)}
+                          onClick={activateCell(() => setEditing(record))}
                         >
                           <strong>{item.number}</strong>
                           <small>{date(item.date)}</small>
@@ -1901,14 +1903,14 @@ export function ContractEditor({
         : emptyContract(),
   );
   const [savedSnapshot, setSavedSnapshot] = useState(() => initialValue && !record && !importMode ? "" : JSON.stringify(item));
-  const [error, setError] = useState("");
+  const [error, setError, errorPanel] = useDrawerError();
   const [saving, setSaving] = useState(false);
   const saveInFlight = useRef(false);
   const [workspacePath, setWorkspacePath] = useState("");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   useEffect(() => {
     if (record)
-      void recordHistory("contract-experience", record.id).then(setHistory).catch((reason) => setError(`Не удалось загрузить историю: ${String(reason)}`));
+      void recordHistory("contract-experience", record.id).then(setHistory).catch((reason) => setError(`Не удалось загрузить историю: ${String(reason)}`, false));
     void getWorkspaceInfo().then((workspace) => setWorkspacePath(workspace.root)).catch(() => undefined);
   }, [record]);
   useEffect(
@@ -2011,7 +2013,7 @@ export function ContractEditor({
         </button>
       </header>
       <div className="drawer-body">
-        {error && <div className="notice error" role="alert">{error}</div>}
+        {error && <div className="notice error" role="alert" ref={errorPanel} tabIndex={-1}>{error}</div>}
         {companySelectionErrors.length > 0 && <div className="notice warning" role="status">{companySelectionErrors.join(" ")}</div>}
         {!editorAccess.editor && <p className="notice warning" role="status">Редактирование недоступно. Введённые данные сохранены в открытой форме; не закрывайте её, если хотите продолжить после возврата доступа.</p>}
         <p className="registry-save-status" role="status">{saving ? "Сохраняем договор… Не закрывайте программу." : JSON.stringify(item) !== savedSnapshot ? "Есть несохранённые изменения" : "Карточка без несохранённых изменений"}{workspacePath && <><br />Рабочая папка: {workspacePath}</>}</p>

@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert";
 import { createRequire } from "node:module";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setupRegistry, testRegistry } from "./geometry_registry.mjs";
 import { collectInteractions, emitQa } from "./interaction_probe.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -18,7 +19,7 @@ const btn = (root, name) => root.getByRole("button", { name, exact: true });
 const dialog = (root, name) => root.getByRole("dialog", { name, exact: true });
 const hidden = loc => loc.waitFor({ state: "hidden" });
 const digest = page => page.evaluate(k =>
-  [k, "sbk-tools:draft:contract-experience:company-directory-v1", "sbk-tools:draft:contract-experience:payments-ledger-v1"]
+  [k, "sbk-tools:records:staff", "sbk-tools:records:procurement", "sbk-tools:draft:contract-experience:company-directory-v1", "sbk-tools:draft:contract-experience:payments-ledger-v1"]
     .map(name => localStorage.getItem(name)), key);
 const settle = page => page.evaluate(async () => {
   await document.fonts.ready;
@@ -26,6 +27,11 @@ const settle = page => page.evaluate(async () => {
 });
 const networkError = "QA-IO. Общая папка недоступна. Сетевой путь к хранилищу договоров не найден. " +
   "Восстановите соединение с файловым сервером и повторите сохранение. ".repeat(3);
+
+const neighbor = {...demo, id:"adjacent", title:"Соседний договор", payload:{
+  ...demo.payload, payments:undefined, number:"00089", customer:"АО «Соседняя строка»", paidAmount:0,
+  amount:350000, currency:"RUB", paymentStatus:"Не оплачено", paymentActualDate:"", paymentPlannedDate:"2027-01-21",
+}};
 
 async function scenario(kind, editor, width, height, exercise) {
   const name = [kind, editor ? "editor" : "viewer", width].join("-");
@@ -53,24 +59,26 @@ async function scenario(kind, editor, width, height, exercise) {
       await route.fulfill({ response, body });
     });
     const record = structuredClone(demo);
-    if (!form) {
+    const registry = exercise === testRegistry;
+    if (!form && !registry) {
       record.payload.number = "СБК-00/" + "1234567890".repeat(7) + "-К";
       record.payload.customer = "АО «Учебный заказчик по проектированию и сопровождению строительства объектов»";
     }
-    await page.addInitScript(({key, record, ledger, companies, tool}) => {
+    if (registry) await setupRegistry(page,kind);
+    else await page.addInitScript(({key, records, ledger, companies, tool}) => {
       if (location.origin !== "http://127.0.0.1:1428" || localStorage.getItem(key)) return;
       localStorage.setItem("sbk-tools:last-tool", tool);
-      localStorage.setItem(key, JSON.stringify([record]));
+      localStorage.setItem(key, JSON.stringify(records));
       for (const [part, value] of [["company-directory-v1", companies], ["payments-ledger-v1", ledger]]) {
         localStorage.setItem("sbk-tools:draft:contract-experience:" + part, JSON.stringify({value, savedAt:new Date().toISOString()}));
       }
-    }, {key, record, ledger, companies, tool: form ? "contracts" : "payments"});
+    }, {key, records:form?[record]:[record,neighbor], ledger, companies, tool: form ? "contracts" : "payments"});
     await page.goto(origin);
-    await page.locator(form ? ".registry-contracts-table tbody tr" : ".pay-top").first().waitFor();
+    if (!registry) await page.locator(form ? ".registry-contracts-table tbody tr" : ".pay-top").first().waitFor();
     assert.equal(await page.locator(".workspace-access-chip strong").innerText(), editor ? "Режим редактора" : "Режим просмотра");
     if (form || !editor) assert.equal(result.adapterChanged, true, "Preview adapter did not match");
     const before = await digest(page);
-    const checks = await exercise({page, result, record, shot, kind});
+    const checks = await exercise({page, result, record, shot, kind, drag:dragText, visible});
     assert.deepEqual(await digest(page), before, "The original fixture changed");
     assert.deepEqual(errors, []);
     verified.push(...checks.map(([target, action]) => [...target, action, width, height]));
@@ -82,6 +90,35 @@ async function scenario(kind, editor, width, height, exercise) {
     console.log("QA_GEOMETRY", JSON.stringify(result));
     await context.close();
   }
+}
+
+async function dragText(field, result = {}) {
+  const page = field.page();
+  await field.scrollIntoViewIfNeeded();
+  await settle(page);
+  // Ranges supply glyph coordinates only. The actual selection must come from the mouse.
+  const drag = await field.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const lines = [...range.getClientRects()].filter(r => r.width > 0);
+    const point = (r, x) => ({x, y:r.top+r.height/2});
+    const start = point(lines[0], lines[0].left+0.7);
+    const end = point(lines.at(-1), lines.at(-1).right-0.7);
+    return {start, end, lines:lines.length, onTarget:[start,end].every(p => el.contains(document.elementFromPoint(p.x,p.y)))};
+  });
+  result.lines = drag.lines;
+
+  assert.ok(drag.onTarget, "Text is clipped or covered");
+
+  await page.mouse.move(drag.start.x,drag.start.y);
+  await page.mouse.down();
+  await page.mouse.move(drag.end.x,drag.end.y,{steps:24});
+  result.selectedBeforeRelease = await page.evaluate(() => String(getSelection()).length);
+  await page.mouse.up();
+  await settle(page);
+  const selected = await page.evaluate(() => String(getSelection()));
+  result.selectedAfterRelease = selected.length;
+  return selected;
 }
 
 async function copy({page, result, record, shot, kind}) {
@@ -104,29 +141,9 @@ async function copy({page, result, record, shot, kind}) {
   assert.equal(await out.inputValue(), "");
   await sink.evaluate(() => document.addEventListener("paste", e => { window.qaPasted = e.isTrusted; }));
   await page.bringToFront();
-  await field.scrollIntoViewIfNeeded();
-  await settle(page);
-  // Ranges supply glyph coordinates only. The actual selection must come from the mouse.
-  const drag = await field.evaluate(el => {
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const lines = [...range.getClientRects()].filter(r => r.width > 0);
-    const point = (r, x) => ({x, y:r.top+r.height/2});
-    const start = point(lines[0], lines[0].left+0.7);
-    const end = point(lines.at(-1), lines.at(-1).right-0.7);
-    return {start, end, lines:lines.length, onTarget:[start,end].every(p => el.contains(document.elementFromPoint(p.x,p.y)))};
-  });
-  result.lines = drag.lines;
+  const selected = await dragText(field,result);
   result.characters = expected.length;
-  assert.ok(drag.onTarget, "Text is clipped or covered");
-  assert.ok(drag.lines > 1, "The fixture must exercise wrapped text");
-  await page.mouse.move(drag.start.x,drag.start.y);
-  await page.mouse.down();
-  await page.mouse.move(drag.end.x,drag.end.y,{steps:24});
-  result.selectedBeforeRelease = await page.evaluate(() => String(getSelection()).length);
-  await page.mouse.up();
-  await settle(page);
-  result.selectedAfterRelease = await page.evaluate(() => String(getSelection()).length);
+  assert.ok(result.lines > 1, "The fixture must exercise wrapped text");
   result.cardOpened = await page.locator(".pc-detail-view").isVisible();
   await page.keyboard.press("Control+c");
   await shot("selection");
@@ -137,7 +154,52 @@ async function copy({page, result, record, shot, kind}) {
   result.pastedExactly = await out.inputValue() === expected;
   assert.ok(!result.cardOpened && await button.isVisible(), "Dragging the text opened a contract");
   assert.ok(result.trustedPaste && result.pastedExactly, "Paste did not reproduce the entire original value");
-  return [[target, "Выделить мышью и вставить через Ctrl+C и Ctrl+V, " + (kind === "number" ? "номер" : "заказчик")]];
+  assert.equal(selected,expected);
+  await page.bringToFront();
+  const next = page.locator(".pay-contract-register .pay-register-name").nth(1);
+  const nextField = next.locator("span").first();
+  const expectCard = async number => {
+    const title = page.locator(".pc-detail-view h2").first();
+    await title.waitFor();
+    assert.ok((await title.innerText()).includes("№ " + number), "Wrong contract activated");
+  };
+  const back = async () => {
+    await btn(page,"← К списку").click();
+    await button.waitFor();
+  };
+  const activation = kind === "number" ? "Enter" : "Space";
+  assert.equal(await page.evaluate(() => String(getSelection())), expected);
+  await button.press(activation);
+  await expectCard(record.payload.number);
+  result.keyboardActivation = activation;
+
+  // A stage is another selectable button. Dragging must not toggle the row.
+  const stage = page.locator(".pc-stages tbody .pc-pin button").first();
+  const stageText = await stage.innerText();
+  const expanded = await stage.getAttribute("aria-expanded");
+  assert.equal(await dragText(stage), stageText);
+  assert.equal(await stage.getAttribute("aria-expanded"), expanded);
+  await stage.press(activation);
+  assert.equal(await stage.getAttribute("aria-expanded"), String(expanded !== "true"));
+  result.stage = true;
+  await back();
+
+  assert.equal(await dragText(field), expected);
+  assert.equal(await dragText(nextField), neighbor.payload.number);
+  assert.ok(await button.isVisible() && await next.isVisible());
+  result.reselected = true;
+  // Click exactly inside the existing selection, then outside a fresh selection.
+  await nextField.click({position:{x:6,y:6}});
+  await expectCard(neighbor.payload.number);
+  result.clickInSelection = true;
+  await back();
+  assert.equal(await dragText(nextField), neighbor.payload.number);
+  await field.click({position:{x:6,y:6}});
+  await expectCard(record.payload.number);
+  result.clickOtherRow = true;
+  return [[target, "Выделить мышью и вставить через Ctrl+C и Ctrl+V, " + (kind === "number" ? "номер" : "заказчик")],
+    [target, "Открыть клавишей " + activation + " после выделения"],
+    [target, "Перевыделить соседнюю строку, щёлкнуть внутри и вне выделения"]];
 }
 
 // Test actual hit targets, not just non-zero DOM boxes behind a sticky header or footer.
@@ -161,7 +223,11 @@ async function tabTo(page, control, direction = "Tab") {
 async function drawer({page, result, record, shot}) {
   const row = page.locator(".registry-contracts-table tbody tr").first();
   const open = row.locator(".sticky-cell button").first();
-  await open.click();
+  const number = open.locator("strong");
+  assert.equal(await dragText(number),record.payload.number);
+  assert.ok(!await page.locator(".detail-drawer").isVisible());
+  await open.press("Enter");
+  result.registrySelection = true;
   const card = dialog(page, "Карточка договора");
   const owner = card.getByRole("textbox", { name:"Ответственный", exact:true });
   const save = btn(card, "Сохранить договор");
@@ -179,11 +245,19 @@ async function drawer({page, result, record, shot}) {
   assert.ok((await alert.innerText()).includes(networkError.trim()), "The simulated write error was not shown");
   await settle(page);
   result.errorVisibleImmediately = await visible(alert);
+  result.errorFocused = await alert.evaluate(el => document.activeElement === el);
   await shot("after-save");
+  assert.ok(result.errorVisibleImmediately && result.errorFocused, "Error outside the visible area or unfocused");
   const body = card.locator(".drawer-body");
   const bounds = await body.boundingBox();
   await page.mouse.move(bounds.x + bounds.width/2, bounds.y + bounds.height/2);
-  await page.mouse.wheel(0,-10000);
+  await page.mouse.wheel(0,10000);
+  await page.waitForFunction(() => document.querySelector(".detail-drawer .drawer-body")?.scrollTop > 0);
+  assert.ok(await visible(cancel) && await visible(save));
+  await save.click();
+  await settle(page);
+  assert.ok(await visible(alert) && await alert.evaluate(el=>document.activeElement===el), "Repeated save error is hidden");
+  result.repeatVisible = true;
   await page.waitForFunction(() => document.querySelector(".detail-drawer .drawer-body")?.scrollTop === 0);
   await settle(page);
   result.layout = await card.evaluate(el => {
@@ -226,6 +300,7 @@ try {
     await scenario("number",editor,1280,720,copy);
     await scenario("customer",editor,1280,720,copy);
   }
+  for (const kind of ["staff","company","procurement"]) await scenario(kind,true,800,400,testRegistry);
   writeFileSync(join(dir,"geometry.json"),JSON.stringify(runs,null,2));
   emitQa("QA_VERIFIED",verified);
   assert.deepEqual(runs.filter(r => !r.passed).map(r => r.name), []);
