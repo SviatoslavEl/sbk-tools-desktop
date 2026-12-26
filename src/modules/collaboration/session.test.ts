@@ -195,3 +195,72 @@ it("never puts a path, password, invite or token into the server address", () =>
   }
   expect(relayOrigin("https://RELAY.example.org:443/")).toBe("https://relay.example.org");
 });
+
+it("matches the desktop origin rules and never writes an invalid address", async () => {
+  const invoke = vi.mocked(nativeInvoke);
+  for (const invalid of ["https://localhost", "https://127.1", "https://host.local", "https://10.1.1.1", "https://a..org", "https://bad-.org"]) {
+    await expect(Session.invite("Иван", invalid)).rejects.toThrow("публичный адрес");
+  }
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("recovers both participants' 24 most recent posts without mixing or repeating simultaneous writes", async () => {
+  const { host, guest, values } = await accepted();
+  const send = (member: Session, prefix: string) => Promise.all(Array.from({ length: 28 }, (_, index) =>
+    member.send({ kind: "message", text: prefix + index })));
+  await Promise.all([send(host, "А"), send(guest, "Б")]);
+  const [a, b] = await Promise.all([host.tick(), guest.tick()]);
+  for (const [member, other, prefix] of [[a, b, "А"], [b, a, "Б"]] as const) {
+    expect(member.mine).toHaveLength(24);
+    expect(member.mine).toEqual(other.theirs);
+    expect(member.mine.map(p => "text" in p && p.text)).toEqual(Array.from({ length: 24 }, (_, i) => prefix + (i + 4)));
+  }
+  await Promise.all([host.close(), guest.close()]);
+  expect(values.size).toBe(0);
+});
+
+it("rejects an empty invitation, an absent host, a clock mismatch and the exact expiry boundary", async () => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  const { exchange, values } = workspace();
+  const host = await Session.invite("Иван", undefined, exchange);
+  const join = () => Session.join("Проверка", host.view().code, undefined, exchange);
+  await expect(Session.join("Проверка", "  ", undefined, exchange)).rejects.toThrow("целиком");
+  vi.setSystemTime(now - 60_001);
+  await expect(join()).rejects.toThrow("время");
+  vi.setSystemTime(now + inviteLifetime);
+  await expect(join()).rejects.toThrow("истёк");
+  expect(values.size).toBe(1);
+  const code = host.view().code;
+  await host.close();
+  await expect(Session.join("Проверка", code, undefined, exchange)).rejects.toThrow("не найдено");
+  expect(values.size).toBe(0);
+});
+
+it("rejects empty or oversized messages and self-completion without breaking an accepted session", async () => {
+  const { host, guest } = await accepted();
+  for (const text of ["", " ", "а".repeat(501), "тест\u0007"]) {
+    await expect(host.send({ kind: "message", text })).rejects.toThrow();
+  }
+  expect((await guest.tick()).theirs).toHaveLength(0);
+  const task = { kind: "task", text: "С".repeat(495) + "\n«&»!" } as const;
+  const [item] = (await host.send(task)).mine;
+  await expect(host.complete(item.seq)).rejects.toThrow();
+  expect((await guest.tick()).theirs).toEqual([expect.objectContaining(task)]);
+  await guest.complete(item.seq);
+  expect((await host.tick()).peerDone).toEqual([item.seq]);
+});
+
+it("refreshes idle sessions after 15 seconds and stops at two hours", async () => {
+  vi.useFakeTimers();
+  const { host, guest, values } = await accepted();
+  const before = [...values.values()];
+  vi.advanceTimersByTime(14_999);
+  await Promise.all([host.tick(), guest.tick()]);
+  expect([...values.values()]).toEqual(before);
+  vi.advanceTimersByTime(1);
+  await Promise.all([host.tick(), guest.tick()]);
+  for (const envelope of before) expect([...values.values()]).not.toContain(envelope);
+  vi.advanceTimersByTime(2 * 60 * 60_000 - 15_000);
+  await expect(host.tick()).rejects.toThrow("два часа");
+});

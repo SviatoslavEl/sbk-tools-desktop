@@ -191,7 +191,7 @@ describe("Saved RustDesk computer", () => {
     for (const id of ["", "12345", "0123456", "12345678901234567", "123-456", "1\t23456", "１２３４５６", "123456@host"]) {
       expect(() => saveComputer(profile, computer.name, id)).toThrow("ID RustDesk");
     }
-    for (const name of ["  ", "П".repeat(49), "a\0b"]) {
+    for (const name of ["  ", "П".repeat(49), "a\0b", "ПК\u202edoc", "ПК\u2067abc"]) {
       expect(() => saveComputer(profile, name, "123456")).toThrow("название");
     }
     const invalid = { ...profile, host: "" };

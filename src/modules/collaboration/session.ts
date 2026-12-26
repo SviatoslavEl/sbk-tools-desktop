@@ -1,4 +1,5 @@
 import { invoke } from "../../lib/networkDiagnostics";
+import { meshOrigin } from "../devices/meshCentralPortal";
 import type { SearchTool } from "../search";
 
 type Slot = "host" | "guest";
@@ -35,10 +36,10 @@ const originSetting = "sbk-tools:cowork:origin-v1";
 
 export async function savedOrigin() {
   try {
-    const saved = window.localStorage.getItem(originSetting);
+    const saved = meshOrigin(window.localStorage.getItem(originSetting) ?? "");
     if (saved) return saved;
   } catch { /* The address can also be supplied for one session. */ }
-  return (await invoke<string | null>("collaboration_web_origin")) ?? "";
+  return meshOrigin((await invoke<string | null>("collaboration_web_origin")) ?? "") ?? "";
 }
 
 export function rememberOrigin(address: string) {
@@ -47,11 +48,9 @@ export function rememberOrigin(address: string) {
 }
 
 export function relayOrigin(address: string) {
-  const value = address.trim();
-  if (!/^https:\/\/[a-zA-Z0-9.-]+(?::443)?\/?$/i.test(value))
-    throw new Error("Укажите адрес сервера в формате https://example.org без пути, параметров и пароля.");
-  const url = new URL(value);
-  return url.origin;
+  const origin = meshOrigin(address);
+  if (!origin) throw new Error("Укажите публичный адрес сервера в формате https://example.org без пути, параметров и пароля.");
+  return origin;
 }
 
 function internet(origin: string, token: string): Exchange {
@@ -183,17 +182,28 @@ async function channel(raw: string, remote = false) {
   };
 }
 
+export function nameError(name: string): string {
+  if (typeof name !== "string" || !name.trim() || name.trim().length > 40) return "Укажите имя до 40 символов.";
+  return /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(name)
+    ? "Удалите управляющие символы из имени." : "";
+}
+
 function displayName(name: string) {
-  if (typeof name !== "string" || !name.trim() || name.trim().length > 40 || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(name))
-    throw new Error("Укажите имя до 40 символов.");
+  const error = nameError(name);
+  if (error) throw new Error(error);
   return name.trim();
+}
+
+export function messageError(text: string): string {
+  if (typeof text !== "string" || !text.trim() || text.length > 500) return "Введите сообщение до 500 символов.";
+  return /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(text) ? "Удалите управляющие символы из сообщения." : "";
 }
 
 // Only these references may cross the boundary. Never send titles, fields, file paths or URLs.
 export function contentOf(value: Content): Content {
   if (value.kind === "message" || value.kind === "task") {
-    if (typeof value.text !== "string" || !value.text.trim() || value.text.length > 500 || /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(value.text))
-      throw new Error("Введите сообщение до 500 символов.");
+    const error = messageError(value.text);
+    if (error) throw new Error(error);
     return { kind: value.kind, text: value.text.trim() };
   }
   requireValid("tool" in value && isSection(value.tool));

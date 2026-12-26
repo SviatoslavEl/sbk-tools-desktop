@@ -64,3 +64,7 @@
 .co-discussion .co-task { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
 .co-discussion .co-task input { padding: 0; min-height: 0; width: 16px; height: 16px; accent-color: var(--primary); }
 .co-task span { overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; }
+.co-strip.is-notice details { min-width: 0; max-width: 100%; font-size: 12px; }
+.co-strip.is-notice summary { cursor: pointer; }
+.co-strip.is-notice label { display: grid; gap: 4px; margin-top: 6px; }
+.co-strip.is-notice textarea { min-width: 0; width: 100%; resize: none; }

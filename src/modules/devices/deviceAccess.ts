@@ -49,8 +49,8 @@ export function readSavedComputer(profile: ServerProfile | null) {
 export function saveComputer(profile: ServerProfile, name: string, peerId: string) {
   const label = name.trim();
   const id = peerId.replace(/[ \u00a0\u2009\u202f]/g, "");
-  if (!label || [...label].length > 48 || /[\u0000-\u001f\u007f-\u009f]/.test(label)) {
-    throw new Error("Укажите название ПК от 1 до 48 символов.");
+  if (!label || [...label].length > 48 || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(label)) {
+    throw new Error("Укажите название ПК от 1 до 48 символов без управляющих знаков.");
   }
   if (!/^[1-9][0-9]{5,15}$/.test(id)) {
     throw new Error("Введите ID RustDesk из 6–16 цифр. Первая цифра не может быть нулём.");

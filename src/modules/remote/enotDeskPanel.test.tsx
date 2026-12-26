@@ -273,3 +273,32 @@ describe("EnotDesk one-time assistance", () => {
     expect(invoke.mock.calls).toEqual([["enotdesk_status"], ["enotdesk_status"], ["enotdesk_close_operator"]]);
   });
 });
+
+it("can still stop the local helper if returning to the panel fails to read its status", async () => {
+  invoke.mockRejectedValueOnce("Статус недоступен");
+  controller = watchEnotDesk(change => { view = change; });
+  await tick();
+  network("disconnected");
+  expect(html(true)).toContain("Повторить");
+  expect(html(true)).not.toContain("Клиент помощи запущен");
+  expect(html(true)).toContain("Закрыть клиент помощи");
+  invoke.mockResolvedValueOnce(win);
+  await Promise.all([controller.act("closeHelp"), controller.act("closeHelp")]);
+  expect(invoke.mock.calls).toEqual([["enotdesk_status"], ["enotdesk_close_help"]]);
+  expect(html(true)).not.toContain("Закрыть клиент помощи");
+});
+
+it("recovers from a failed check and allows only an explicit operator return on the same origin", async () => {
+  await start(win);
+  invoke.mockRejectedValueOnce("failed");
+  await controller.refresh();
+  await controller.act("help", origin);
+  expect(html()).toContain("Повторить");
+  invoke.mockResolvedValueOnce({ ...opened, platform: "windows" });
+  await controller.refresh();
+  expect(html()).toContain("Вернуться в консоль");
+  await controller.act("operator", "https://another.example.org");
+  invoke.mockResolvedValueOnce({ ...opened, platform: "windows" });
+  await Promise.all([controller.act("operator", origin), controller.act("operator", origin)]);
+  expect(invoke.mock.calls.slice(3)).toEqual([["enotdesk_open_operator", { address: origin }]]);
+});

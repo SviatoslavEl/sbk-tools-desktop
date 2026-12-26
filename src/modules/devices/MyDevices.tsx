@@ -39,11 +39,12 @@ export function MyDevices() {
   const desktop = isDesktopRuntime();
   const paused = useNetworkAccess().phase !== "connected";
   const [status, setStatus] = useState<DeviceStatus | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const statusCheck = useRef<{ request: number; latest: DeviceStatus | null }>({ request: 0, latest: null });
   const [busy, setBusy] = useState<Operation | null>(null);
   const pending = useRef(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [loadError, setLoadError] = useState(false);
   const [retry, setRetry] = useState(0);
   const [server, setServer] = useState<ServerState | null>(null);
   const [editing, setEditing] = useState(false);
@@ -77,19 +78,30 @@ export function MyDevices() {
     return () => { active = false; };
   }, [server]);
 
+  function acceptStatus(next: DeviceStatus, request?: number) {
+    const check = statusCheck.current;
+    // Keep newer native revisions even when events and focus checks arrive out of order.
+    if (latestStatus(check.latest, next) !== next) return;
+    if (request !== undefined && request !== check.request && (!check.latest || next.revision === check.latest.revision)) return;
+    if (request === undefined) ++check.request;
+    check.latest = next;
+    setStatus(next);
+    setLoadError(false);
+  }
+
   useEffect(() => {
     if (!desktop) return;
     let active = true;
-    const accept = (next: DeviceStatus) => {
-      if (!active) return;
-      setStatus((previous) => latestStatus(previous, next));
-      setLoadError(false);
-    };
     const refresh = () => {
-      void readDeviceStatus().then(accept).catch(() => { if (active) setLoadError(true); });
+      if (!active) return;
+      const request = ++statusCheck.current.request;
+      void readDeviceStatus().then(
+        next => { if (active) acceptStatus(next, request); },
+        () => { if (active && request === statusCheck.current.request) setLoadError(true); },
+      );
     };
     // A window can be closed from the title bar while another tool is visible.
-    const subscription = listen<DeviceStatus>("device-access-changed", ({ payload }) => accept(payload));
+    const subscription = listen<DeviceStatus>("device-access-changed", ({ payload }) => { if (active) acceptStatus(payload); });
     void subscription.then(refresh, refresh);
     window.addEventListener("focus", refresh);
     return () => {
@@ -110,7 +122,8 @@ export function MyDevices() {
   const mac = status.platform === "macos";
   const host = status.platform === "windows";
   const windowOpen = status.window !== null;
-  const unavailable = paused || busy !== null;
+  const stale = mac && loadError;
+  const unavailable = paused || busy !== null || stale;
   const profile = mac && server?.kind === "saved" ? server.profile : null;
   const serverBlocked = mac && (editing || (server?.kind !== "public" && server?.kind !== "saved"));
   // Never reuse a previous server's match while the new address/key is being checked.
@@ -120,7 +133,7 @@ export function MyDevices() {
   const canTransfer = Boolean(showComputer && profile && saved.computer?.matches && saved.computer.suffix);
 
   async function act(action: Operation, draft?: { name: string; peerId: string }) {
-    if (pending.current || (paused && action !== "close" && action !== "save" && action !== "forget")) return;
+    if (pending.current || (stale && action !== "close") || (paused && action !== "close" && action !== "save" && action !== "forget")) return;
     if (action === "operator" && serverBlocked && !windowOpen) return;
     pending.current = true;
     setBusy(action);
@@ -150,7 +163,7 @@ export function MyDevices() {
       } else {
         next = await deviceAction(action, profile);
       }
-      setStatus((previous) => latestStatus(previous, next));
+      acceptStatus(next);
       if (action === "browser") setMessage("RustDesk открыт в браузере. Скачанные файлы будут в загрузках браузера.");
       if (action === "client") setMessage("Страница загрузки открыта в браузере. Запустите клиент вручную и проверьте, кто запрашивает доступ.");
     } catch (reason) {
@@ -172,13 +185,13 @@ export function MyDevices() {
               {saved.computer ? "Сохранено на этом Mac" : "Только на этом Mac"}
             </span>}
             {host ? <WindowsClient paused={unavailable} onDownload={() => void act("client")} /> : showComputer ? (
-              <SavedComputer computer={saved.computer} paused={paused} busy={busy !== null}
+              <SavedComputer computer={saved.computer} paused={paused} busy={busy !== null || stale}
                 onSave={(name, peerId) => void act("save", { name, peerId })}
                 onConnect={() => void act("saved")} onTransfer={() => void act("fileTransfer")}
                 onForget={() => act("forget")} />
             ) : <>
-              <h2>{editing ? "Настроить RustDesk" : windowOpen ? "Окно RustDesk открыто" : "Управлять рабочим ПК"}</h2>
-              {!editing && !windowOpen && !serverBlocked && <p>Откройте RustDesk на рабочем ПК. Для разового подключения понадобятся его ID и подтверждение доступа.</p>}
+              <h2>{editing ? "Настроить RustDesk" : stale ? "Окно RustDesk" : windowOpen ? "Окно RustDesk открыто" : "Управлять рабочим ПК"}</h2>
+              {!editing && !stale && !windowOpen && !serverBlocked && <p>Откройте RustDesk на рабочем ПК. Для разового подключения понадобятся его ID и подтверждение доступа.</p>}
               {checkComputer && saved === undefined && <p role="status">Проверяем сохранённый ПК…</p>}
               {checkComputer && saved === null && <div className="devices-lookup-error" data-network-offline-allowed>
                 <p className="devices-server-error" role="alert">Не удалось проверить сохранённый ПК.</p>
@@ -188,7 +201,7 @@ export function MyDevices() {
               {checkComputer && saved?.supported && server.kind === "public" && <p className="devices-live">Чтобы сохранить рабочий ПК, укажите свой сервер RustDesk через «Настроить».</p>}
               {checkComputer && saved?.supported === false && <p className="devices-live">Для сохранения ПК нужна macOS 14 или новее.</p>}
             </>}
-            {mac && server && <ServerSettings server={server} locked={windowOpen || busy !== null}
+            {mac && server && <ServerSettings server={server} locked={windowOpen || busy !== null || stale}
               editing={editing} onEdit={(value) => { setEditing(value); setError(""); setMessage(""); }}
               onSave={(value) => {
                 setServer(value);
@@ -197,7 +210,7 @@ export function MyDevices() {
               }} />}
             {!mac && <p className="devices-licence">Публичный сервер RustDesk предназначен только для тестов. Не передавайте через него рабочие документы.</p>}
             {!host && !editing && !(checkComputer && saved === undefined) && <div className="devices-actions" data-workspace-managed-disabled="true">
-              {mac && <button className={showComputer ? "secondary" : "primary"} type="button" disabled={unavailable || (serverBlocked && !windowOpen)} onClick={() => void act("operator")}>
+              {mac && !stale && <button className={showComputer ? "secondary" : "primary"} type="button" disabled={unavailable || (serverBlocked && !windowOpen)} onClick={() => void act("operator")}>
                 {busy === "operator" ? "Открываем…" : windowOpen ? "Вернуться к окну" : showComputer ? "Разовое подключение" : "Подключиться"}
                 {!showComputer && <ToolIcon name="arrow-right" />}
               </button>}
@@ -206,7 +219,7 @@ export function MyDevices() {
               <button className={mac ? "secondary" : "primary"} type="button" disabled={unavailable}
                 onClick={() => void act("browser")}>{busy === "browser" ? "Открываем…" : mac ? "Отдельный сеанс в браузере" : "Открыть в браузере"}</button>
             </div>}
-            {windowOpen && <p className="devices-live" role="status">Состояние соединения видно в RustDesk. Для смены режима, настройки сервера или удаления записи о ПК закройте окно.</p>}
+            {windowOpen && !stale && <p className="devices-live" role="status">Состояние соединения видно в RustDesk. Для смены режима, настройки сервера или удаления записи о ПК закройте окно.</p>}
           </div>
           <DevicesIllustration />
         </div>
@@ -225,7 +238,7 @@ export function MyDevices() {
               <li>Запустите RustDesk и дождитесь статуса «Готов». Настройки сервера и пароль остаются в самом RustDesk.</li>
               <li>На Mac откройте «Настройки» → «Мои устройства». При первом подключении укажите ID этого ПК и пройдите проверку в RustDesk.</li>
               <li>Если ПК уже сохранён на Mac, нажмите на его карточке «Подключиться» или «Передать файлы».</li>
-            </> : mac ? <MacConnectionSteps server={server} saved={saved} editing={editing} windowOpen={windowOpen} paused={paused} /> : <>
+            </> : stale ? <li>Нажмите «Повторить», чтобы проверить состояние окна RustDesk.</li> : mac ? <MacConnectionSteps server={server} saved={saved} editing={editing} windowOpen={windowOpen} paused={paused} /> : <>
               <li>Запустите RustDesk на рабочем ПК и дождитесь статуса «Готов».</li>
               <li>Нажмите «Открыть в браузере», введите ID рабочего ПК и подтвердите доступ в RustDesk.</li>
             </>}
@@ -242,7 +255,7 @@ export function MyDevices() {
             <p>Папка на Mac — <strong>Загрузки → СБК Инструменты</strong>. Сверьте число полученных файлов в заголовке окна СБК.</p>
             <div className="devices-actions" data-workspace-managed-disabled="true">
               <button type="button" className="secondary" disabled={unavailable} onClick={() => void act("downloads")}>Открыть загрузки</button>
-              <span role="status" className={status.received ? "" : "devices-waiting"}>Получено на Mac — {status.received}</span>
+              {!stale && <span role="status" className={status.received ? "" : "devices-waiting"}>Получено на Mac — {status.received}</span>}
             </div>
             <div className="devices-keys">
               <h3>Клавиатура Windows</h3>

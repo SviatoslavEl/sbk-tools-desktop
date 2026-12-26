@@ -17,7 +17,8 @@ export function WindowsClient({ paused, onDownload }: Props) {
     try {
       setPrefs(await windowsClient(action));
     } catch (reason) {
-      setError(typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "Не удалось проверить RustDesk.");
+      const message = typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "";
+      setError(message.trim() || "Не удалось проверить RustDesk.");
     } finally {
       busy.current = false;
       setPending(null);
@@ -55,7 +56,7 @@ export function WindowsControls({ prefs, paused, pending, error, onAction, onDow
         </button>
       </div>
       <label className="devices-windows-toggle">
-        <input type="checkbox" checked={!!prefs?.enabled} disabled={busy || !prefs?.path}
+        <input type="checkbox" checked={!!prefs?.enabled} disabled={busy || !prefs?.path || (!!error && !prefs.enabled)}
           onChange={event => onAction(event.target.checked ? "enable" : "disable")} />
         Запускать RustDesk вместе с СБК
       </label>

@@ -42,6 +42,12 @@ export async function copyEnotDeskOrigin(address: string) {
   await navigator.clipboard.writeText(origin);
 }
 
+// Returning to the tab can fail before the first status is available. The native
+// stop command only affects the local helper started by this instance of SBK.
+function canCloseHelp({ status, stale }: View) {
+  return status?.helpRunning || (stale && (!status || status.platform === "windows"));
+}
+
 export function watchEnotDesk(change: (view: View) => void) {
   let view = initial;
   let active = mainWindow();
@@ -79,7 +85,7 @@ export function watchEnotDesk(change: (view: View) => void) {
     if (action === "close") {
       if (!status?.operatorOpen && (!stale || status?.helpRunning)) return;
     } else if (action === "closeHelp") {
-      if (!status?.helpRunning) return;
+      if (!canCloseHelp(view)) return;
     } else {
       if (!address || stale || !status || status.helpRunning || networkAccessIsPaused()) return;
       if (status.platform !== "macos" && status.platform !== "windows") return;
@@ -199,7 +205,7 @@ export function EnotDeskControls({ paused, view, act, refresh }: {
     <h3 id={id}><ToolIcon name="devices" />Разовая помощь · EnotDesk</h3>
     {stale ? <div className="sr-row" data-network-offline-allowed>
       <p role="alert">Не удалось проверить состояние окна EnotDesk.</p>
-      <button type="button" className="secondary small" onClick={refresh}>Повторить</button>
+      <button type="button" className="secondary small" disabled={!!pending} onClick={refresh}>Повторить</button>
     </div> : !status ? <p role="status">Проверяем состояние окна…</p>
     : running ? <>
       <p role="status">Клиент помощи запущен.{!paused && " Перед запросом сверьте сервер в окне EnotDesk."}
@@ -237,7 +243,7 @@ export function EnotDeskControls({ paused, view, act, refresh }: {
       </div>}
     </>}
     {paused && <p role="status">Доступ к сети в СБК приостановлен.</p>}
-    {running && <div className="sr-row">
+    {canCloseHelp(view) && <div className="sr-row">
       <button className="secondary" type="button" data-network-offline-allowed disabled={!!pending}
         onClick={() => act("closeHelp")}>{pending === "closeHelp" ? "Закрываем…" : "Закрыть клиент помощи"}</button>
     </div>}
