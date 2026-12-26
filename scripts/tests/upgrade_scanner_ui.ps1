@@ -45,7 +45,7 @@ function Read-ScannerHashes {
     }
 }
 function Write-ScanEvent([string]$Step, [string]$Status = 'pass', $Detail = $null) {
-    $record = [ordered]@{ revision=$Revision; mode=$mode; step=$Step; status=$Status; detail=$Detail }
+    $record = [ordered]@{ revision=$Revision; mode=$mode; scenario=$scenario; step=$Step; status=$Status; detail=$Detail }
     Write-Host ('QA_SCANNER_UI ' + (ConvertTo-Json -InputObject $record -Depth 5 -Compress))
 }
 
@@ -57,7 +57,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from pypdf import PdfReader
 
-source, stamp, target, font = map(Path, sys.argv[1:])
+source, stamp, target, font = map(Path, sys.argv[1:5])
+expect_ocr = sys.argv[5] == "ocr"
 if target == source:
     assert not source.exists() and not stamp.exists()
     pages = []
@@ -90,16 +91,93 @@ else:
         purple = sum(r>115 and b>125 and g<75 and abs(r-b)<75 for r,g,b in pixels)
         assert (purple > 20) == rotated, (i, purple)
         content = "".join(page.extract_text().split())
-        if not rotated:
+        if not expect_ocr:
+            assert not content, "Unexpected text in raster-only PDF"
+        elif not rotated:
             assert "4826" in content and "7350" in content, "OCR numbers missing on upright page"
         proof.append(dict(page=i+1, marker=sample, landscape=rotated, stampPixels=purple, ocrChars=len(content)))
     print(json.dumps(dict(pages=proof, sha256=hashlib.sha256(target.read_bytes()).hexdigest())))
 '@
 function Test-ScanPdf([string]$Path) {
     $font = Join-Path $PSScriptRoot '..\..\scanner-worker\resources\fonts\NotoSans-Regular.ttf'
-    $result = $oracle | python -I - $source $stamp $Path $font
+    $result = $oracle | python -I - $source $stamp $Path $font $scenario
     if ($LASTEXITCODE -ne 0 -or !$result) { throw 'PDF fixture or independent output verification failed' }
     return ($result | ConvertFrom-Json)
+}
+
+# Separate from UIA. Keep the same three source images, mark, settings and
+# installed executable. Vary one filename, rotation or temporary root at a time.
+function Test-ScanEngine {
+    $probe = @'
+import hashlib, json, os, subprocess, sys
+from pathlib import Path
+from pypdf import PdfReader
+source, stamp, preset = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "qa-upgrade"
+root = base / "ScannerNative"
+runtime = base / "App/scanner-runtime"
+engine = runtime / "resources/engine/sbk-document-engine.exe"
+for path in (source, stamp, engine):
+    assert path.is_file() and path.resolve(strict=True) == path
+assert source.parent == stamp.parent == root and not source.name.isascii()
+probe = root / "PathProbe"
+probe.mkdir()
+ascii_source = probe / "source.pdf"
+ascii_stamp = probe / "stamp.png"
+ascii_source.write_bytes(source.read_bytes())
+ascii_stamp.write_bytes(stamp.read_bytes())
+digest = hashlib.sha256(source.read_bytes()).hexdigest()
+assert hashlib.sha256(ascii_source.read_bytes()).hexdigest() == digest
+assert stamp.read_bytes() == ascii_stamp.read_bytes()
+for label, rotate, localized, local_temp in (
+    ("ascii", False, False, False), ("ascii-rotate", True, False, False),
+    ("ru", False, True, False), ("ru-rotate", True, True, False),
+    ("ru-temp", False, False, True), ("ru-temp-rotate", True, False, True),
+):
+    folder = probe / label
+    scratch = folder / ("\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u043e" if local_temp else "scratch")
+    scratch.mkdir(parents=True)
+    target = folder / ("\u041f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u043e.pdf" if localized else "out.pdf")
+    args = dict(protocolVersion=2, seed=42, preset=preset, inputPath=source if localized else ascii_source,
+                outputPath=target, settings=dict(dpi=200, jpeg_quality=85), pageOrder=[0,1,2],
+                pageRotations={"1":90} if rotate else {}, ocrEnabled=True, ocrLanguages="rus+eng",
+                facsimiles=[dict(imagePath=stamp if localized else ascii_stamp, application="current",
+                                 pages=[1], x=.1, y=.65, width=.2)])
+    config = folder / "job.json"
+    config.write_text(json.dumps(args, default=str, ensure_ascii=False), encoding="utf-8")
+    env = {k:v for k,v in os.environ.items() if not k.startswith("SCANDOCUMENT_")
+           and k not in {"PYTHONPATH","PYTHONHOME","TESSDATA_PREFIX","SBK_TOOLS_WORKSPACE"}}
+    env.update(SCANDOCUMENT_RESOURCE_ROOT=str(runtime), TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
+    result = subprocess.run([str(engine), "process", "--config", str(config)], cwd=folder, env=env,
+                            capture_output=True, timeout=100, creationflags=subprocess.CREATE_NO_WINDOW)
+    log = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    last = log[-1] if log else {}
+    data = dict(case=label, rotated=rotate, unicodeNames=localized, tempAscii=str(scratch).isascii(),
+                sourceSha256=digest, exitCode=result.returncode, event=last.get("type"),
+                errorClass=last.get("class"), outputExists=target.is_file(),
+                completed=max((x.get("currentPage",0) or 0 for x in log if x.get("type")=="progress"),default=0))
+    data["ok"] = result.returncode == 0 and last.get("type") == "complete" and target.is_file()
+    if data["ok"]:
+        pages = PdfReader(target).pages
+        texts = ["".join(p.extract_text().split()) for p in pages]
+        data["landscape"] = [p.mediabox.width > p.mediabox.height for p in pages]
+        data["numbers"] = ["4826" in t and "7350" in t for t in texts]
+        data["ok"] = (data["landscape"] == [False,rotate,False] and data["numbers"][0] and data["numbers"][2]
+                      and Path(last["outputPath"]) == target and target.stat().st_size == last["outputBytes"])
+    print(json.dumps(data),flush=True)
+'@
+    $records = @($probe | python -I - $source $stamp 'Офисный скан')
+    if ($LASTEXITCODE -ne 0 -or $records.Count -ne 6) { throw 'Installed OCR comparison did not finish' }
+    $failed = @()
+    foreach ($line in $records) {
+        $detail = $line | ConvertFrom-Json
+        if ($detail.ok) { Write-ScanEvent 'engine-ocr' 'pass' $detail }
+        else {
+            Write-ScanEvent 'engine-ocr' 'error' $detail
+            $failed += $detail.case
+        }
+    }
+    if ($failed.Count) { throw "Installed OCR checks failed: $($failed -join ', ')" }
 }
 
 function Find-ScanNode([string]$Name, $Kind = $null) {
@@ -233,16 +311,17 @@ function Open-ScanPageControls {
     }
     throw 'No expandable scanner page settings in the WebView'
 }
-function Enable-ScanOcr {
+function Set-ScanOcr([bool]$Enabled) {
     $filter = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::CheckBox)
     $found = @($window.FindAll($descendants,$filter) | Where-Object { $_.Current.Name -match '^Поисковый OCR(\s|$)' })
     if ($found.Count -ne 1 -or !$found[0].Current.IsEnabled) { throw 'No unique search OCR checkbox' }
     Assert-ScanOwner $found[0]
     $toggle = $found[0].GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-    if ([string]$toggle.Current.ToggleState -eq 'Off') { $toggle.Toggle() }
+    $expected = if ($Enabled) { 'On' } else { 'Off' }
+    if ([string]$toggle.Current.ToggleState -ne $expected) { $toggle.Toggle() }
     Start-Sleep -Milliseconds 350
-    if ([string]$toggle.Current.ToggleState -ne 'On') { throw 'OCR checkbox did not stay selected' }
+    if ([string]$toggle.Current.ToggleState -ne $expected) { throw "OCR checkbox did not stay $expected" }
 }
 
 function Set-ScanRole([string]$Role) {
@@ -327,7 +406,7 @@ function Test-ScanDocument {
     Invoke-Scan 'Зафиксировать'
     $null = Wait-ScanNode 'Изменить зафиксированное факсимиле Метка QA.png'
     Write-ScanEvent 'synthetic-mark-and-template-access' 'pass' @{ page=2; templateEnabled=($mode -eq 'editor') }
-    Enable-ScanOcr
+    Set-ScanOcr ($scenario -eq 'ocr')
     Invoke-Scan 'Проверить итоговый вид'
     $preview = Wait-ScanNode 'Итоговый вид страницы 2' $image -Seconds 60
     $size = $preview.Current.BoundingRectangle
@@ -344,10 +423,11 @@ function Test-ScanDocument {
     Invoke-ScanDialog 'Сохранить PDF' $saveTitle 'Save' $outputPath
     $null = Wait-ScanNode 'Другой файл' $button -Enabled $true -Seconds 135
     $null = Wait-ScanNode 'Настройки сохранены в PDF'
-    $null = Wait-ScanNode 'Сведения о файле и распознанный текст'
+    if ($scenario -eq 'ocr') { $null = Wait-ScanNode 'Сведения о файле и распознанный текст' }
     if (!(Test-Path -LiteralPath $outputPath -PathType Leaf)) { throw 'Saved PDF missing' }
     $proof = Test-ScanPdf $outputPath
-    Write-ScanEvent 'saved-pixels-and-ocr' 'pass' $proof
+    if ($scenario -eq 'ocr') { Write-ScanEvent 'saved-pixels-and-ocr' 'pass' $proof }
+    else { Write-ScanEvent 'saved-pixels-no-ocr' 'pass' $proof }
 
     # Reopen through Scanner, never through the system PDF viewer.
     Invoke-Scan 'Другой файл'
@@ -379,7 +459,8 @@ function Test-ScanDocument {
 function Test-ScanSession([string]$Mode) {
     if (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) { throw 'Previous application still running' }
     $webProcesses = @{}
-    $folder = Join-Path $testRoot $Mode
+    $sessionName = if ($scenario -eq 'ocr') { $Mode } else { "$Mode-raster" }
+    $folder = Join-Path $testRoot $sessionName
     $env:SBK_TOOLS_WORKSPACE = Join-Path $folder 'ProductData'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $folder 'BrowserProfile'
     New-Item -ItemType Directory -Path $folder,$env:SBK_TOOLS_WORKSPACE,$env:WEBVIEW2_USER_DATA_FOLDER | Out-Null
@@ -441,19 +522,28 @@ foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_A
 }
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 $mode = 'fixture'
+$scenario = 'fixture'
 Write-ScanEvent 'image-only-source' 'pass' (Test-ScanPdf $source)
 $before = @(Read-ScannerHashes)
 $errorsByMode = @()
 try {
-    foreach ($mode in @('editor','viewer')) {
-        try {
-            Test-ScanSession $mode
-            Write-ScanEvent 'closed'
-        } catch {
-            $reason = $_.Exception.Message
-            $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
-            Write-ScanEvent 'session' $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
-            $errorsByMode += "$mode $reason"
+    $scenario = 'engine'
+    try { Test-ScanEngine }
+    catch {
+        $errorsByMode += $_.Exception.Message
+        Write-ScanEvent 'engine' 'error' @{ reason=$_.Exception.Message }
+    }
+    foreach ($scenario in @('ocr','raster')) {
+        foreach ($mode in @('editor','viewer')) {
+            try {
+                Test-ScanSession $mode
+                Write-ScanEvent 'closed'
+            } catch {
+                $reason = $_.Exception.Message
+                $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
+                Write-ScanEvent 'session' $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
+                $errorsByMode += "$scenario $mode $reason"
+            }
         }
     }
 } finally {
@@ -462,6 +552,7 @@ try {
     }
     if (Compare-Object $before @(Read-ScannerHashes)) { throw 'Original PDF, PNG, upgrade databases or attachment changed' }
     $mode = 'fixture'
+    $scenario = 'fixture'
     Write-ScanEvent 'unchanged-sha256'
 }
 if ($errorsByMode.Count) { throw ($errorsByMode -join ' | ') }
