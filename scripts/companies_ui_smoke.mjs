@@ -24,15 +24,22 @@ const filtered = [0, 1, 3, 5, 6], marked = [0, 3, 6];
 async function preview(page, editor) {
   // Only preview adapters are substituted. The app still handles access, version
   // comparison, updates, link resolution, form validation and export composition.
+  // Reloads must re-read business data, but the Vite adapter source is immutable
+  // for a given URL. Never share the transformed module between the two roles.
+  const modules = new Map();
   await page.route(/\/src\/lib\/(storage|networkDiagnostics|files)\.ts(?:\?.*)?$/, async route => {
-    const response = await route.fetch();
+    const url = route.request().url();
+    const deliver = body => route.fulfill({ contentType: "application/javascript; charset=utf-8", body });
+    if (modules.has(url)) return deliver(modules.get(url));
+    const response = await route.fetch({ maxRetries: 2 });
+    assert.ok(response.ok(), "Не удалось загрузить адаптер Vite: " + response.status());
     let body = await response.text();
     const before = (name, code) => {
       const pattern = new RegExp("function " + name + "\\s*\\([^)]*\\)\\s*\\{");
       assert.ok(pattern.test(body), "Не найден адаптер " + name);
       body = body.replace(pattern, head => head + "\n" + code + "\n");
     };
-    const path = new URL(route.request().url()).pathname;
+    const path = new URL(url).pathname;
     if (path.endsWith("storage.ts")) {
       body = body.replace("editor: true,", "editor: window.qaCompanyEditor ?? " + editor + ",");
       before("writeXlsx", 'if (window.qaCompanySheets) { window.qaCompanySheets.push(structuredClone([arguments[0], arguments[1]])); return; }');
@@ -51,7 +58,8 @@ async function preview(page, editor) {
     } else {
       before("invoke", 'if (window.qaCompanyFiles && arguments[0] === "open_document_path") { window.qaCompanyFiles.opened.push(arguments[1].path); return Promise.resolve(); }');
     }
-    await route.fulfill({ response, body });
+    modules.set(url, body);
+    await deliver(body);
   });
   await page.goto("http://127.0.0.1:1428");
   await page.locator(".sidebar").waitFor();
