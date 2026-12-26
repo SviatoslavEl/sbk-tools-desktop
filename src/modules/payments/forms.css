@@ -21,7 +21,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 .pc-detail-view {
@@ -53,7 +53,8 @@
   line-height: 1.4;
 }
 .pc-detail-view h2 {
-  font-size: 17px;
+  font-size: 18px;
+  letter-spacing: -.015em;
 }
 .pc-form h3,
 .pc-detail-view h3 {
@@ -166,17 +167,13 @@
   margin-right: auto;
 }
 .pc-tabs {
-  padding: 4px;
-  gap: 4px;
-  background: var(--surface-muted);
-  border: 1px solid var(--line);
-  border-radius: 11px;
+  gap: 2px;
 }
 .pc-tabs > button,
 .pc-late {
   border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 6px 12px;
+  border-radius: var(--control-radius);
+  padding: 6px 10px;
   color: var(--text-secondary);
   font-size: 13px;
   background: transparent;
@@ -190,10 +187,9 @@
   background: var(--surface-hover);
 }
 .pc-tabs > button[aria-pressed="true"] {
-  color: var(--primary);
+  color: var(--primary-hover);
   background: var(--surface);
-  border-color: var(--line);
-  box-shadow: var(--shadow-card);
+  box-shadow: inset 0 -3px var(--primary);
 }
 .pc-note,
 .pc-error,
@@ -211,6 +207,7 @@
 .pc-error {
   color: var(--danger);
   background: var(--danger-soft);
+  border-inline-start: 3px solid currentColor;
   flex-basis: 100%;
   grid-column: 1/-1;
   max-height: 24vh;
@@ -227,12 +224,23 @@
 .pc-calc > section {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
 }
 .pc-box,
 .pc-overview,
 .pc-calc > section {
-  padding: 12px 14px;
+  padding: 10px 12px;
+}
+.pc-overview > .pc-row:first-child > strong:first-child {
+  font-size: 15px;
+}
+.pc-overview > .pc-row:first-child > span {
+  color: var(--text-secondary);
+}
+.pc-overview > .pc-row:first-child > span:last-of-type {
+  color: var(--text);
+  font-weight: 600;
+  margin-inline-start: auto;
 }
 .pc-preview {
   background: var(--primary-soft);
@@ -271,13 +279,13 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-content: start;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 5px;
+  padding: 8px 12px;
   text-align: left;
   color: var(--text);
   background: var(--surface-muted);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
   cursor: pointer;
   min-width: 0;
   font: inherit;
@@ -293,6 +301,7 @@
   --tone: var(--success);
 }
 .pc-bar b {
+  font-size: 15px;
   color: var(--tone);
 }
 .pc-track,
@@ -344,6 +353,10 @@
   max-height: min(65vh, 720px);
   min-width: 0;
   isolation: isolate;
+  scroll-padding: 44px 132px 10px 230px;
+}
+.pc-scroll:focus-visible {
+  outline-offset: -3px;
 }
 .pc-scroll table {
   border-collapse: separate;
@@ -351,13 +364,13 @@
   font-size: 13px;
 }
 .pc-scroll :is(td, th) {
-  padding: 9px 10px;
+  padding: 7px 9px;
 }
 .pc-scroll th {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--surface-muted);
+  background: var(--table-heading);
 }
 .pc-scroll .pc-num {
   text-align: right;
@@ -385,10 +398,16 @@
   overflow-wrap: anywhere;
 }
 .pc-stages th:is(.pc-pin, .pc-end) {
-  background: var(--surface-muted);
+  background: var(--table-heading);
   z-index: 3;
 }
-.pc-stages .pc-open td,
+.pc-stages tbody tr:hover :is(.pc-pin, .pc-end) {
+  background: var(--surface-muted);
+}
+.pc-stages tbody tr.pc-open > .pc-pin {
+  box-shadow: inset 3px 0 var(--primary);
+}
+.pc-stages tbody tr.pc-open td,
 .pc-stages .pc-expanded {
   background: var(--primary-soft);
 }
@@ -424,6 +443,19 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+@container (max-width:620px) {
+  .pc-scroll {
+    scroll-padding-inline: 8px;
+  }
+  .pc-stages :is(.pc-pin, .pc-end) {
+    position: static;
+  }
+  .pc-stages th:is(.pc-pin, .pc-end) {
+    position: sticky;
+    left: auto;
+    right: auto;
+  }
+}
 @container (max-width:520px) {
   .pc-grid,
   .pc-bars,
@@ -432,9 +464,7 @@
   .pc-task {
     grid-template-columns: minmax(0, 1fr);
   }
-  .pc-stages .pc-end {
-    position: static;
-  }
+
   .pc-bar,
   .pc-calc .pc-bar {
     grid-template-columns: minmax(0, 1fr) auto;

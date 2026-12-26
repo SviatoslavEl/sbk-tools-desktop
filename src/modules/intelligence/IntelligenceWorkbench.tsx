@@ -248,6 +248,8 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
   const pendingOcr = useRef<{ id: string; workspaceRoot: string } | null>(null);
   const consumedOcrReturn = useRef<string | null>(null);
   const [confirm, setConfirm] = useState<{ title: string; message: string; label?: string; run: () => void } | null>(null);
+  const confirmOwner = useRef(confirm);
+  confirmOwner.current = confirm;
   const mounted = useRef(true);
   const epoch = useRef(0);
   const extractionEpoch = useRef(0);
@@ -1456,6 +1458,10 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
     {!showChat && resultSection}
     <p className="help-text iw-session-note">Материалы этой задачи сохраняются при переходе между инструментами, но остаются только в памяти до закрытия программы или смены рабочей папки.</p>
     </div>
-    {confirm && <div {...localAttributes}><ConfirmDialog title={confirm.title} message={confirm.message} confirmLabel={confirm.label || "Удалить"} onConfirm={confirm.run} onClose={() => setConfirm(null)} /></div>}
+    {confirm && <div {...localAttributes}><ConfirmDialog title={confirm.title} message={confirm.message} confirmLabel={confirm.label || "Удалить"} onConfirm={() => {
+      if (!mounted.current || confirmOwner.current !== confirm) return;
+      confirmOwner.current = null;
+      confirm.run();
+    }} onClose={() => { confirmOwner.current = null; setConfirm(null); }} /></div>}
   </div>;
 }

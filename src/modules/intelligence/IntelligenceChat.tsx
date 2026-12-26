@@ -93,6 +93,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
   const reader = useRef<AbortController | undefined>(undefined);
   const [ignoredDefaults, setIgnoredDefaults] = useState("");
   const request = useRef<string | null>(null);
+  const branching = useRef(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
   const [delivery, setDelivery] = useState<{ profile: ConnectionProfile; thread: ChatThread }>();
@@ -354,6 +355,9 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
     && delivery.thread.id === threadId && delivery.thread.draft?.revision === draft.revision
     && sameChatFiles(selectedChatFiles(delivery.thread).map(fileKey), files.map(fileKey))
     && sameChatFiles(delivery.thread.exchanges.map(item => item.id), exchanges.map(item => item.id));
+  const deliveryOwner = useRef(delivery);
+  deliveryOwner.current = deliveryCurrent ? delivery : undefined;
+  const closeDelivery = () => { deliveryOwner.current = undefined; setDelivery(undefined); };
   useEffect(() => {
     if (delivery && !deliveryCurrent) setDelivery(undefined);
   }, [delivery, deliveryCurrent]);
@@ -455,6 +459,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
   // Editing or retrying forks at the selected message. The original, including
   // any later clarifications and the current unsent draft, stays recoverable.
   const branch = async (index: number, retry: boolean) => {
+    if (branching.current || busy || taskBusy || archived || !mounted.current) return;
     const item = exchanges[index];
     const fork: ChatThread = {
       id: crypto.randomUUID(), projectId: activeThread.projectId, exchanges: exchanges.slice(0, index),
@@ -462,6 +467,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
       excludedFiles: activeThread.excludedFiles,
       draft: { text: item.question, files: item.fileReferences || [], revision: crypto.randomUUID() },
     };
+    branching.current = true;
     try {
       await commit((current) => {
         const origin = current.threads.find((t) => t.id === threadId);
@@ -476,6 +482,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
         requestAnimationFrame(() => composer.current?.focus());
       }
     } catch (e) { setError(messageOf(e)); }
+    finally { branching.current = false; }
   };
   const prepare = (destination?: IntelligenceDestination) => withFiles(async () => {
     if (lookup) throw new Error("Для подготовки черновика замените команду поиска описанием задачи.");
@@ -651,8 +658,12 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
     {deliveryCurrent && <ConfirmDialog title="Отправить материалы модели?"
       message={`Сервис ${profile.endpoint} получит сообщение${exchanges.length ? " и предыдущую переписку, где могут остаться цитаты из файлов" : ""}.`
         + (files.length ? " Выбранные файлы или их фрагменты: " + files.map(file => file.name).join(", ") + "." : "")}
-      confirmLabel="Отправить" onClose={() => setDelivery(undefined)}
-      onConfirm={() => { setDelivery(undefined); void send(activeThread, true); }} />}
+      confirmLabel="Отправить" onClose={closeDelivery}
+      onConfirm={() => {
+        if (!mounted.current || deliveryOwner.current !== delivery) return;
+        closeDelivery();
+        void send(activeThread, true);
+      }} />}
     {unsaved && <Dialog title="Ответ не сохранился в истории" width="600px" onClose={() => setUnsaved(undefined)}>
       <div className="dialog-body">
         <p>Проверьте доступ к истории и состояние чата. До закрытия окна можно скопировать ответ.</p>

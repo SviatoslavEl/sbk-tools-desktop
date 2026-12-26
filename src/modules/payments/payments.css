@@ -1,7 +1,7 @@
 /* Payment reports use the same typography, tokens and controls as the registries. */
 .tool-content:has(> .pay-root),
 .tool-content:has(.pay-root) {
-  padding: 12px 16px 20px;
+  padding: 12px var(--gutter) 16px;
 }
 .pay-area {
   min-width: 0;
@@ -21,7 +21,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 10px;
+  gap: 8px;
 }
 .pay-area :is(h2, h3, p) {
   margin: 0;
@@ -41,10 +41,10 @@
   font-size: 12px;
 }
 .pay-area :is(input:not([type="checkbox"]), select, button.primary, button.secondary) {
-  min-height: 31px;
+  min-height: 32px;
   height: auto;
   padding: 5px 9px;
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   line-height: 1.35;
 }
 .pay-area button:not(.primary, .secondary, .link-button, .pc-detail-view *) {
@@ -56,8 +56,19 @@
 }
 .pay-area button:focus-visible,
 .pay-area summary:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: -2px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.pay-area button.primary:focus-visible {
+  outline-color: white;
+  outline-offset: -4px;
+}
+.pay-root > [role="alert"] {
+  padding: 8px 12px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-inline-start: 3px solid currentColor;
+  border-radius: var(--control-radius);
 }
 .pay-area button:not(.primary, .secondary, .pc-detail-view *):hover {
   color: var(--primary);
@@ -92,16 +103,14 @@
   gap: 4px;
 }
 .pay-tabs {
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1px solid var(--line);
+  padding: 0;
+  gap: 2px;
 }
 .pay-tabs button:not(.secondary),
 .pay-options button:not(.primary, .secondary, .pay-text) {
   padding: 6px 9px;
   font-weight: 550;
-  border-radius: 7px;
+  border-radius: var(--control-radius);
   color: var(--text-secondary);
 }
 .pay-options button:not(.primary, .secondary, .pay-text) {
@@ -116,14 +125,45 @@
   font-size: 12px;
   margin: 0 6px 0 0;
 }
-.pay-tabs button[aria-pressed="true"]:not(.secondary),
+.pay-tabs button:not(.secondary):hover,
+.pay-options button:not(.primary, .secondary, .pay-text):hover {
+  background: var(--surface-hover);
+}
+.pay-tabs button[aria-pressed="true"]:not(.secondary) {
+  color: var(--primary-hover);
+  background: var(--surface);
+  box-shadow: inset 0 -3px var(--primary);
+}
 .pay-options button[aria-pressed="true"]:not(.secondary, .primary) {
   background: var(--primary-soft);
   color: var(--primary-hover);
+  border-color: #a7a2ef;
+}
+.pay-quick button[aria-pressed="true"]:not(.secondary, .primary)::before {
+  content: "✓";
+  margin-right: 4px;
+}
+.pay-export .primary:enabled {
+  background: var(--surface);
+  color: var(--primary-hover);
   border-color: #c3c4f7;
 }
+.pay-export .primary:enabled:hover {
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+}
+.pay-area .pay-export .primary:focus-visible {
+  outline-color: var(--focus-ring);
+}
+.pay-export select, .pay-filters :is(input, select) {
+  border: 1px solid var(--line-strong);
+  border-bottom-color: var(--field-edge);
+  color: var(--text);
+  background: var(--surface);
+}
 .pay-export select {
-  width: 148px;
+  width: 168px;
+  max-width: 100%;
 }
 .pay-export small {
   margin-right: 4px;
@@ -140,15 +180,15 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 3px;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 550;
   color: var(--text-secondary);
 }
 .pay-filters :is(input, select) {
   width: 100%;
   max-width: 100%;
-  height: 31px;
-  background-color: var(--surface);
+  margin: 0;
+  height: 32px;
   padding-inline: 6px;
 }
 .pay-quick button.primary {
@@ -219,8 +259,8 @@
   position: sticky;
   z-index: 1;
   top: 0;
-  background: var(--surface-muted);
-  font-size: 11px;
+  background: var(--table-heading);
+  font-size: 12px;
   color: var(--text-secondary);
 }
 .pay-table .num {
@@ -315,6 +355,78 @@
   }
 }
 
+/* The contract table and its heading share one surface and one scroll area. */
+.pay-area > .pay-box:has(> .pay-scroll > .pay-contract-register) {
+  padding: 0;
+  overflow: hidden;
+}
+.pay-box:has(> .pay-scroll > .pay-contract-register) > .pay-heading {
+  padding: 8px 12px;
+}
+.pay-box:has(> .pay-scroll > .pay-contract-register) > .pay-heading span {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.pay-box > .pay-scroll:has(> .pay-contract-register) {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  scroll-padding: 50px 8px 12px;
+}
+.pay-scroll:has(> .pay-contract-register) + :is(p, button) {
+  margin: 8px 12px;
+}
+.pay-contract-register thead th {
+  padding-block: 4px;
+}
+.pay-contract-register thead button.pay-text {
+  min-height: 26px;
+  color: var(--text-secondary);
+}
+.pay-contract-register th[aria-sort] button.pay-text, .pay-contract-register th button.pay-text:hover {
+  color: var(--primary-hover);
+}
+.pay-contract-register tbody td {
+  padding-block: 6px;
+}
+.pay-contract-register tbody tr:has(> td:first-child input:checked) {
+  background: var(--primary-soft);
+  box-shadow: inset 3px 0 var(--primary);
+}
+.pay-contract-register :is(.pay-register-price, .pay-register-remaining, .pay-late) {
+  font-weight: 600;
+}
+.pay-contract-register .pay-late small {
+  color: inherit;
+}
+.pay-register-contract details {
+  margin-top: 3px;
+  color: var(--text-secondary);
+}
+.pay-register-contract summary {
+  width: fit-content;
+}
+.pay-register-contract summary:hover {
+  color: var(--primary-hover);
+  text-decoration: underline;
+}
+.pay-register-contract .pay-text.pay-register-name {
+  padding-block: 1px;
+  color: var(--primary-hover);
+  font-size: 13px;
+}
+.pay-register-progress > small:not(:empty) {
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 4px;
+  padding-inline: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
 /* Only the contract register has long identifiers and three independent rates. */
 .pay-contract-register :is(th, td) {
   padding-inline: 6px;
@@ -346,13 +458,14 @@
 }
 .pay-register-name span + span {
   color: var(--text);
+  font-size: 12px;
   font-weight: 500;
 }
 .pay-register-progress dl {
   display: grid;
   grid-template-columns: auto auto;
   column-gap: 8px;
-  margin: 0 0 3px;
+  margin: 0 0 2px;
   color: var(--text-secondary);
 }
 .pay-register-progress dd {
@@ -416,7 +529,15 @@
   .pay-register-due { grid-area: due; }
   .pay-register-overdue { grid-area: overdue; }
   .pay-contract-register td[data-label] {
-    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .pay-contract-register .pay-register-source strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .pay-contract-register .pay-register-progress {
+    overflow-wrap: anywhere;
   }
   .pay-contract-register td[data-label]::before {
     content: attr(data-label);
@@ -437,6 +558,31 @@
   }
 }
 
+@container (max-width: 440px) {
+  .pay-contract-register tbody tr {
+    grid-template-columns: 28px minmax(0, 1fr);
+    grid-template-areas:
+      "check contract"
+      ". price"
+      ". remaining"
+      ". due"
+      ". overdue"
+      ". progress"
+      ". action";
+  }
+  .pay-contract-register td[data-label] {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .pay-contract-register td[data-label] small {
+    flex-basis: 100%;
+  }
+  .pay-contract-register thead {
+    position: static;
+  }
+}
 .pay-table.pay-review {
   min-width: 0;
   width: 100%;
@@ -454,10 +600,8 @@
   min-width: 0;
 }
 .pay-detail-title small {
-  width: 19ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .pc-detail-view fieldset.pc-commands {
   min-width: 0;
@@ -465,7 +609,7 @@
   margin: 0;
   border: 0;
 }
-.pay-area button, .pay-area summary, .pay-area th {
+.pay-area button:not(.pay-register-name, .pc-pin .link-button), .pay-area summary, .pay-area th {
   user-select: none;
   -webkit-user-select: none;
 }

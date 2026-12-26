@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
+import { ToolIcon } from "./ToolIcon";
 import { ModalOverlay } from "./ModalOverlay";
 
 export function Dialog({
@@ -32,7 +33,7 @@ export function Dialog({
     >
       <header className="dialog-header">
         <div><h2 id={titleId}>{title}</h2>{description && <p id={descriptionId}>{description}</p>}</div>
-        <button className="icon-button" type="button" disabled={closeDisabled} aria-label={`Закрыть окно «${title}»`} title="Закрыть" onClick={requestClose}>×</button>
+        <button className="icon-button" type="button" disabled={closeDisabled} aria-label={`Закрыть окно «${title}»`} title="Закрыть" onClick={requestClose}><ToolIcon name="close" /></button>
       </header>
       {children}
     </section>
