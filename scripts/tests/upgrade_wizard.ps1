@@ -105,7 +105,8 @@ k = c.WinDLL("kernel32", use_last_error=True)
 if k.AttachConsole(int(sys.argv[1])):
     k.FreeConsole()
     sys.exit(1)
-sys.exit(0 if c.get_last_error() == 6 else 2)
+error = c.get_last_error()
+sys.exit(0 if error == 6 else 1000 + error)
 """
 
 def check_extractor():
@@ -131,12 +132,14 @@ def check_extractor():
         if children().get(helper.name.lower()) != pid or wait(process, 0) != 258:
             return False
         require_gui(helper.read_bytes(), helper.name)
+        # A hidden console can still be attached. Start the observer detached
+        # so its own console cannot make AttachConsole fail with access denied.
         probe = sp.run([sys.executable, "-I", "-S", "-c", observer, str(pid)],
-                       creationflags=sp.CREATE_NO_WINDOW, timeout=10)
+                       creationflags=sp.DETACHED_PROCESS, timeout=10)
         if probe.returncode == 1:
             raise RuntimeError("The live extractor owns a console")
         if probe.returncode != 0:
-            raise RuntimeError("Could not establish extractor console state")
+            raise RuntimeError(f"Could not establish extractor console state, observer code={probe.returncode}")
         if wait(process, 0) != 258:  # WAIT_TIMEOUT: still running after the sample
             return False
         print(f"PASS extractor PID={pid} parent={setup.pid} GUI subsystem, no attached console")
@@ -227,6 +230,8 @@ def run_wizard():
     first_seen = last_seen = None
     def progress():
         nonlocal sampled, first_seen, last_seen
+        if not enabled(wizard) and any(d != wizard and enabled(d) for d in windows()):
+            raise RuntimeError("Unexpected modal dialog during installation")
         controls = windows(wizard)
         for h in controls:
             if control_id(h) == 1004 and kind(h) == "msctls_progress32":
@@ -240,8 +245,6 @@ def run_wizard():
                     if not sampled:
                         sampled = check_extractor()
                 return None
-        if not enabled(wizard) and any(d != wizard and enabled(d) for d in windows()):
-            raise RuntimeError("Unexpected modal dialog during installation")
         if ready(wizard, 1):
             # NSIS finish page contains one auto-checkbox: MUI_FINISHPAGE_RUN.
             checks = [h for h in controls if kind(h) == "button" and style(h, -16) & 15 == 3]

@@ -147,10 +147,10 @@ function Invoke-FixtureInstaller(
     }
 }
 
-function New-InstalledFixture([string]$Name) {
+function New-InstalledFixture([string]$Name, [string]$FolderName = 'СБК Tools installed') {
     $parent = Join-Path $Sandbox $Name
     New-Item -ItemType Directory -Path $parent | Out-Null
-    $destination = Join-Path $parent 'СБК Tools installed'
+    $destination = Join-Path $parent $FolderName
     Invoke-FixtureInstaller "$Name-initial" $Installer $destination
     Assert-True (Test-Path -LiteralPath (Join-Path $destination '.sbk-tools-fast-installation')) 'Installation marker is missing'
     New-Item -ItemType Directory -Path (Join-Path $destination 'ProductData') | Out-Null
@@ -406,6 +406,50 @@ public static class InstallerRegressionShortcuts {
         Assert-True ($samples -eq '8,8,8,0') 'MUI must animate during preflight, archive preparation and extraction, then return to normal'
         Assert-True (Test-Path -LiteralPath (Join-Path $destination '.sbk-tools-fast-installation')) 'GUI progress fixture did not install'
         Assert-NoTransactionDebris $destination
+    }
+
+    Test-Case 'visible-update-wizard-and-live-extractor' {
+        # Match upgrade_probe.ps1's isolated layout. The application is still
+        # a sentinel, never a runnable program. The NSIS template and helper
+        # are the same uninstrumented files as for a normal installation.
+        $destination = New-InstalledFixture 'qa-upgrade' 'App'
+        Mark-OldProgram $destination
+        $preserved = Get-UserDataSnapshot $destination
+        $proof = Join-Path $Sandbox 'qa-upgrade\ProductData\staff\attachments\qa-proof.txt'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $proof) -Force | Out-Null
+        [IO.File]::WriteAllText($proof, 'synthetic upgrade attachment')
+        $proofHash = (Get-FileHash -LiteralPath $proof).Hash
+        $wizardStage = Join-Path $Sandbox 'candidate'
+        New-Item -ItemType Directory -Path $wizardStage | Out-Null
+        foreach ($file in 'windows-installed.nsi','icon.ico','LICENSE.txt','NSIS-COPYING','sbk-installed-extractor.exe') {
+            Copy-Item -LiteralPath (Join-Path $Stage $file) -Destination $wizardStage
+        }
+        python (Join-Path $PSScriptRoot 'create_installer_smoke_payload.py') (Join-Path $wizardStage 'payload.tar.zst') --wizard
+        Assert-True ($LASTEXITCODE -eq 0) 'Could not prepare wizard resources'
+        Push-Location $wizardStage
+        try {
+            & (Join-Path $nsisRoot 'makensis.exe') /INPUTCHARSET UTF8 "/DPRODUCT_VERSION=$version" "/DVERSION_QUAD=$version.0" 'windows-installed.nsi'
+            Assert-True ($LASTEXITCODE -eq 0) 'Wizard fixture compilation failed'
+        } finally { Pop-Location }
+        $name = "SBK-Tools-Fast-Setup-$version-x64.exe"
+        $candidate = Join-Path $wizardStage $name
+        Rename-Item -LiteralPath (Join-Path $wizardStage 'SBK-Tools-Fast-Setup.exe') -NewName $name
+        $digest = (Get-FileHash -LiteralPath $candidate).Hash.ToLowerInvariant()
+        Set-Content -Encoding ASCII -LiteralPath "$candidate.sha256" -Value "$digest  $name"
+        Assert-SandboxPath $candidate
+        Assert-SandboxPath $destination
+        # Narrow the test's permitted root to this unique regression sandbox.
+        $runnerTemp = $env:RUNNER_TEMP
+        try {
+            $env:RUNNER_TEMP = $Sandbox
+            & (Join-Path $PSScriptRoot 'tests/upgrade_wizard.ps1') -Package $candidate -Install $destination
+        } finally { $env:RUNNER_TEMP = $runnerTemp }
+        Assert-Upgraded $destination $preserved
+        Assert-ProductDisplayName $destination
+        Assert-True ((Get-FileHash -LiteralPath $proof).Hash -eq $proofHash) 'Upgrade changed the external attachment'
+        $resources = Join-Path $destination 'scanner-runtime\resources\qa-wizard'
+        Assert-True ([IO.Directory]::GetFiles($resources, '*.txt').Length -eq 8192) 'Not all wizard resources were installed'
+        Assert-True ([IO.File]::ReadAllText((Join-Path $resources '8191.txt')) -eq "synthetic resource 8191`n") 'Last extracted resource differs'
     }
 
     Test-Case 'plain-product-name-and-legacy-shortcut-migration' {

@@ -9,6 +9,7 @@ on:
       - "scripts/test_windows_installer_regressions.ps1"
       - "scripts/tests/InstallerRegressionLocks.cs"
       - "scripts/tests/installer_progress_probe.py"
+      - "scripts/tests/upgrade_wizard.ps1"
       - "scripts/tests/test_installed_startup_contract.py"
       - "scripts/check_windows_installed_contract.py"
       - "scripts/create_installer_smoke_payload.py"
@@ -20,6 +21,7 @@ on:
       - "scripts/test_windows_installer_regressions.ps1"
       - "scripts/tests/InstallerRegressionLocks.cs"
       - "scripts/tests/installer_progress_probe.py"
+      - "scripts/tests/upgrade_wizard.ps1"
       - "scripts/tests/test_installed_startup_contract.py"
       - "scripts/check_windows_installed_contract.py"
       - "scripts/create_installer_smoke_payload.py"
@@ -53,7 +55,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Extractor build failed' }
       - name: Install tiny fixture dependency
         run: python -m pip install zstandard==0.23.0
-      - name: Exercise actual NSIS install, update, locks and data preservation
+      - name: Exercise actual NSIS install, visible upgrade wizard, locks and data preservation
         shell: pwsh
         run: ./scripts/test_windows_installer_regressions.ps1
       - name: Upload only regression diagnostics, never fixture installers
