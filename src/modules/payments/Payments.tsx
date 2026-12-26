@@ -14,6 +14,7 @@ import { Overview } from "./Overview";
 import { PaymentCharts } from "./PaymentCharts";
 import { PaymentDialog } from "./PaymentDialog";
 import { PaymentImport } from "./PaymentImport";
+import { PeriodDate } from "./PeriodDate";
 import { restrictedSnapshot } from "./privacy";
 import { client, company, dateText, initialFilter, managers, matches, quickLabels, subset } from "./selection";
 import { atDay, EMPTY_LEDGER, usePaymentData, usePaymentSource, useToday } from "./store";
@@ -456,24 +457,14 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
       {!contract && !meeting && (invalid || (summary ? summaryExpanded : !charts || expandFilters)) && (
         <>
           <div className="pay-filters">
-            <label
-              title={"Часовой пояс расчёта · " + (ledger.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone)}
-            >
-              На дату
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => dates({ ...period, date: e.target.value, follow: e.target.value === today })}
-              />
-            </label>
-            <label>
-              Период с
-              <input type="date" value={period.from} onChange={(e) => dates({ ...period, from: e.target.value })} />
-            </label>
-            <label>
-              По
-              <input type="date" value={period.to} onChange={(e) => dates({ ...period, to: e.target.value })} />
-            </label>
+            <PeriodDate
+              label="На дату"
+              timeZone={ledger.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone}
+              value={date}
+              onChange={(value) => dates({ ...period, date: value, follow: value === today })}
+            />
+            <PeriodDate label="Период с" value={period.from} onChange={(from) => dates({ ...period, from })} />
+            <PeriodDate label="По" value={period.to} onChange={(to) => dates({ ...period, to })} />
             <label>
               Наше юрлицо
               <select value={filter.performer} onChange={(e) => apply({ ...filter, performer: e.target.value })}>

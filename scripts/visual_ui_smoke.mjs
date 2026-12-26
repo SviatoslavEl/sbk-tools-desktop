@@ -86,6 +86,32 @@ try {
       await button("Договоры и этапы").click();
       await page.locator(".pay-root tbody tr").first().waitFor();
       await shot("registry");
+      if (phase==="current") {
+        const dates = page.locator(".pay-period-date input[type=date]");
+        const sizes = await dates.evaluateAll(inputs => inputs.map(input => {
+          const text = input.nextElementSibling;
+          const field = input.getBoundingClientRect();
+          const value = text.getBoundingClientRect();
+          return {
+            date: text.textContent, width: field.width, height: field.height,
+            fits: value.width > 0 && value.left >= field.left && value.right <= field.right - 24
+              && value.top >= field.top && value.bottom <= field.bottom,
+            native: typeof input.showPicker === "function" && getComputedStyle(text).pointerEvents === "none"
+          };
+        }));
+        console.log("QA_PERIOD", width, JSON.stringify(sizes));
+        assert.deepEqual(sizes.map(s => s.date), ["25.12.2026", "01.12.2026", "31.12.2026"]);
+        assert.ok(sizes.every(s => s.native && s.fits && s.height===32), "Date overlaps the calendar or field edge");
+        const day = dates.first();
+        await day.focus();
+        assert.ok(await day.evaluate(el => el.matches(":focus") && !el.nextElementSibling.getClientRects().length));
+        await page.keyboard.press("ArrowDown");
+        assert.notEqual(await day.inputValue(), "2026-12-25");
+        await page.keyboard.press("ArrowUp");
+        assert.equal(await day.inputValue(), "2026-12-25");
+        await day.blur();
+        await page.getByText("25.12.2026", {exact:true}).and(page.locator(".pay-period-date span")).waitFor();
+      }
       await page.locator(".pay-root tbody tr").filter({hasText:"00042"}).first().locator("button").first().click();
       await page.locator(".pc-detail-view").waitFor();
       if (phase==="current") {
