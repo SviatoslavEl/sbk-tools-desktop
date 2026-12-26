@@ -144,6 +144,13 @@ if ($Phase -in @('original','update')) {
   $command = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $save)
   if ($command -and $command.Current.IsEnabled) { throw 'Save available to viewer' }
   Use-Control 'Закрыть просмотр'
+  $viewerFailure = $null
+  try {
+    & (Join-Path $PSScriptRoot 'upgrade_layout.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode viewer
+  } catch {
+    $viewerFailure = $_
+    Write-Warning $_
+  }
   Test-PaymentCard 'viewer'
   Use-Control 'Настройки'
   Use-Control 'Войти в режим редактирования'
@@ -152,4 +159,5 @@ if ($Phase -in @('original','update')) {
   $null = Find-Control 'Редактировать сотрудника Учебная карточка обновления'
   Write-Host "PASS $Phase viewer card, no active save, editor reacquired"
   & (Join-Path $PSScriptRoot 'upgrade_layout.ps1') -Child $Child -Revision $Revision -Phase $Phase
+  if ($viewerFailure) { throw $viewerFailure }
 }

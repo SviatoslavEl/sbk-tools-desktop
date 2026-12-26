@@ -1,10 +1,12 @@
-﻿# Windows PowerShell 5.1. Invoke after the editor has returned to the staff list.
+﻿# Windows PowerShell 5.1. Invoke from the staff list, once in each access mode.
 # All UIA searches start at this one installed child. Never use desktop input.
 param(
     [Parameter(Mandatory)][int]$Child,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Revision,
-    [Parameter(Mandatory)][ValidateSet('original','update')][string]$Phase
+    [Parameter(Mandatory)][ValidateSet('original','update')][string]$Phase,
+    [ValidateSet('editor','viewer')][string]$Mode = 'editor'
 )
+$accessMode = $Mode
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) {
@@ -24,6 +26,7 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
 
 # Window placement includes restore bounds even when this application starts maximized.
 # Measure the real Win32 client (not the outer rect) in the same physical pixels as UIA.
+if (!('SbkUpgradeWindow' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -102,6 +105,7 @@ public static class SbkUpgradeWindow {
     }
 }
 '@
+}
 
 $descendants = [Windows.Automation.TreeScope]::Descendants
 function Find-LayoutNode([string]$Label) {
@@ -195,7 +199,7 @@ function Wait-LayoutContent([string]$Label, $Frame) {
     throw "Content not visible: $Label. Last measurement: $($box | ConvertTo-Json -Compress)"
 }
 
-function Test-CalculatorFields([string]$Mode, $Frame) {
+function Test-CalculatorFields([string]$Mode, $Frame, $State) {
     $filter = [Windows.Automation.OrCondition]::new(
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit),
         [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::ComboBox))
@@ -213,13 +217,17 @@ function Test-CalculatorFields([string]$Mode, $Frame) {
     }
     # Snapshot all four before scrolling any one of them. Never resize again to
     # recover a failed measurement. A resize could hide a Chromium regression.
-    $summary = [ordered]@{ phase=$Phase; revision=$Revision; profile=$layoutProfile; mode=$Mode; client=$Frame.Client; dpi=$Frame.Dpi }
+    $summary = [ordered]@{ phase=$Phase; revision=$Revision; profile=$layoutProfile; access=$accessMode; mode=$Mode; state=$State; client=$Frame.Client; dpi=$Frame.Dpi }
     $values = @{}
     $problems = @()
     $fields = @('name','cost','type','amount')
     foreach ($key in $fields) {
         if (!$found.ContainsKey($key)) { $problems += "$key missing"; continue }
-        $summary[$key] = [ordered]@{ before=(Read-LayoutBox $found[$key] $Frame) }
+        $before = Read-LayoutBox $found[$key] $Frame
+        $summary[$key] = [ordered]@{ before=$before }
+        if (!$before.offscreen -and ($before.w -le 0 -or $before.h -le 0)) {
+            $problems += "$key collapsed before scrolling"
+        }
     }
     foreach ($key in $fields) {
         if (!$found.ContainsKey($key)) { continue }
@@ -242,22 +250,43 @@ function Test-CalculatorFields([string]$Mode, $Frame) {
     if ($problems.Count) { throw "$Mode calculator: $($problems -join ', ')" }
     return $values
 }
+# Chromium exposes aria-pressed as TogglePattern on supported WebView2 builds.
+# Check the actual change of controls as well: the chart heading is only
+# rendered on an invalid calculation and cannot identify the active mode.
+function Wait-CalculatorState([bool]$Expert) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $state = [ordered]@{}
+    do {
+        $state.step = [bool](Find-LayoutNode '1. Задача')
+        $state.terms = [bool](Find-LayoutNode 'Условия сделки, агент и соисполнители')
+        $matchesMode = ($state.step -ne $Expert -and $state.terms -eq $Expert)
+        foreach ($label in @('Экспертный режим','Пошаговый расчёт')) {
+            $button = Find-LayoutNode $label
+            $state[$label] = 'missing'
+            if (!$button -or !$button.Current.IsEnabled) { $matchesMode = $false; continue }
+            $toggle = $null
+            $state[$label] = 'enabled'
+            if ($button.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+                $state[$label] = [string]$toggle.Current.ToggleState
+                $expected = if (($label -eq 'Экспертный режим') -eq $Expert) { 'On' } else { 'Off' }
+                if ($state[$label] -ne $expected) { $matchesMode = $false }
+            }
+        }
+        if ($matchesMode) { return $state }
+        Start-Sleep -Milliseconds 120
+    } while ($clock.ElapsedMilliseconds -lt 4500)
+    throw "Expected expert=$Expert, observed $($state | ConvertTo-Json -Compress)"
+}
 function Test-CalculatorSwitch($Frame) {
     $problems = @()
     $initial = $null
     foreach ($mode in @('before','expert','guided')) {
         try {
-            if ($mode -eq 'expert') {
-                Invoke-LayoutControl 'Экспертный режим'
-                $null = Wait-LayoutNode 'Графики расчёта'
-                if (Find-LayoutNode '1. Задача') { throw 'Expert mode still exposes the step navigator' }
-            } else {
-                if ($mode -eq 'guided') { Invoke-LayoutControl 'Пошаговый расчёт' }
-                $null = Wait-LayoutNode '1. Задача'
-                if (Find-LayoutNode 'Графики расчёта') { throw 'Guided step 1 still exposes expert charts' }
-            }
+            if ($mode -eq 'expert') { Invoke-LayoutControl 'Экспертный режим' }
+            if ($mode -eq 'guided') { Invoke-LayoutControl 'Пошаговый расчёт' }
+            $state = Wait-CalculatorState ($mode -eq 'expert')
             Start-Sleep -Milliseconds 220
-            $values = Test-CalculatorFields $mode $Frame
+            $values = Test-CalculatorFields $mode $Frame $state
             if ($mode -eq 'before') { $initial = $values }
             elseif ($initial) {
                 foreach ($key in @('name','cost','amount')) {
@@ -289,10 +318,56 @@ $screens = [ordered]@{
     'О программе'='Скопировать информацию о сборке'
     'Кадры'='Добавить человека'
 }
+$staffEdit = 'Редактировать сотрудника Учебная карточка обновления'
+$staffCommand = $staffEdit
+$accessChip = 'Режим редактора. Открыть настройки доступа'
+$accessCommand = 'Перейти в режим просмотра'
+$writeCommands = @{
+    'Закупки' = 'Добавить закупку'
+    'Реестр договоров' = 'Добавить договор'
+    'Кадры' = 'Добавить человека'
+    'Контроль оплат' = '+ Внести оплату'
+    'Калькулятор' = 'Сохранить в базу'
+}
+if ($accessMode -eq 'viewer') {
+    $staffCommand = 'Открыть сотрудника Учебная карточка обновления'
+    $accessChip = 'Режим просмотра. Открыть настройки доступа'
+    $accessCommand = 'Войти в режим редактирования'
+    $screens['Закупки'] = 'Статус закупки'
+    $screens['Реестр договоров'] = 'Подбор под закупку'
+    $screens['Кадры'] = 'Люди'
+}
+function Test-LayoutAccess([string]$Label, $Record) {
+    $null = Wait-LayoutNode $accessChip
+    $Record.access = $accessChip
+    $command = switch ($Label) {
+        'Кадры' { $staffCommand }
+        'Настройки' { $accessCommand }
+    }
+    if ($command) {
+        $node = Wait-LayoutNode $command
+        if (!$node.Current.IsEnabled) { throw "Required command disabled: $command" }
+        $Record.command = $command
+    }
+    if ($writeCommands.ContainsKey($Label)) {
+        $write = $writeCommands[$Label]
+        $node = Find-LayoutNode $write
+        $Record.write = $write
+        $Record.writeEnabled = [bool]($node -and $node.Current.IsEnabled)
+        if ($accessMode -eq 'viewer' -and $Record.writeEnabled) { throw "Viewer can use: $write" }
+        if ($accessMode -eq 'editor' -and $write -eq $screens[$Label] -and !$Record.writeEnabled) {
+            throw "Editor command disabled: $write"
+        }
+    }
+    if ($accessMode -eq 'viewer' -and $Label -eq 'Кадры') {
+        $edit = Find-LayoutNode $staffEdit
+        if ($edit -and $edit.Current.IsEnabled) { throw 'Viewer can edit the synthetic staff card' }
+    }
+}
 function Test-LayoutRoute([string]$Label, $Expected) {
     $frame = [SbkUpgradeWindow]::Read($hwnd,$Child)
     $record = [ordered]@{
-        phase=$Phase; revision=$Revision; route=$Label; mode='editor'; profile=$layoutProfile
+        phase=$Phase; revision=$Revision; route=$Label; mode=$accessMode; profile=$layoutProfile
         dpi=$frame.Dpi; percent=[Math]::Round($frame.Dpi * 100 / 96, 2)
         screen=$frame.Screen; work=$frame.Work; outer=$frame.Outer; client=$frame.Client
         clientDip=@([Math]::Round($frame.Client[0]*96/$frame.Dpi,2), [Math]::Round($frame.Client[1]*96/$frame.Dpi,2))
@@ -303,6 +378,7 @@ function Test-LayoutRoute([string]$Label, $Expected) {
         $null = Wait-LayoutNode "Открыть справку: $Label"
         Start-Sleep -Milliseconds 120
         $record.box = Wait-LayoutContent $screens[$Label] $frame
+        Test-LayoutAccess $Label $record
         if ($Label -eq 'Калькулятор') { Test-CalculatorSwitch $frame }
         $after = [SbkUpgradeWindow]::Read($hwnd,$Child)
         if ($after.Minimized -or $after.Maximized -ne $Expected.Maximized -or
@@ -327,15 +403,32 @@ try {
     $layoutPattern = $layoutRoot.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
     $saved = [SbkUpgradeWindow]::Save($hwnd,$Child)
     $start = [SbkUpgradeWindow]::Read($hwnd,$Child)
-    $null = Wait-LayoutNode 'Редактировать сотрудника Учебная карточка обновления'
+    # The published release and early QA builds enforce 900x600 logical pixels.
+    $legacy = $Phase -eq 'original' -or $Revision.Substring(0,8) -in @(
+        '565f9779','55cd6960','e0c9f623','5fdd8be5','24620297'
+    )
+    $minimum = if ($legacy) { @(900,600) } else { @(800,400) }
+    $initial = [ordered]@{
+        phase=$Phase; revision=$Revision; mode=$accessMode; minimumDip=$minimum
+        dpi=$start.Dpi; percent=[Math]::Round($start.Dpi * 100 / 96, 2)
+        screen=$start.Screen; work=$start.Work; workOrigin=@($start.WorkX,$start.WorkY)
+        outer=$start.Outer; origin=@($start.X,$start.Y)
+        client=$start.Client; clientOrigin=@($start.ClientX,$start.ClientY)
+        maximized=$start.Maximized; minimized=$start.Minimized
+        clientFitsWork=($start.ClientX -ge $start.WorkX -and $start.ClientY -ge $start.WorkY -and
+            $start.ClientX + $start.Client[0] -le $start.WorkX + $start.Work[0] -and
+            $start.ClientY + $start.Client[1] -le $start.WorkY + $start.Work[1])
+    }
+    Write-Host ('QA_WINDOW_INITIAL ' + (ConvertTo-Json -InputObject $initial -Compress))
+    $null = Wait-LayoutNode $staffCommand
     try {
         if ($start.Maximized -or $start.Minimized) { Set-LayoutState 'Normal' }
         $normal = [SbkUpgradeWindow]::Read($hwnd,$Child)
         $dpi = $normal.Dpi
         $frameWidth = $normal.Outer[0] - $normal.Client[0]
         $frameHeight = $normal.Outer[1] - $normal.Client[1]
-        $minW = [int][Math]::Round(900 * $dpi / 96)
-        $minH = [int][Math]::Round(600 * $dpi / 96)
+        $minW = [int][Math]::Round($minimum[0] * $dpi / 96)
+        $minH = [int][Math]::Round($minimum[1] * $dpi / 96)
         $maxW = [Math]::Max($minW, $normal.Work[0] - $frameWidth)
         $maxH = [Math]::Max($minH, $normal.Work[1] - $frameHeight)
         $halfW = [Math]::Max($minW,[int][Math]::Floor($normal.Work[0] / 2) - $frameWidth)
@@ -346,6 +439,7 @@ try {
             tall = @($minW, $maxH)
             wide = @($maxW, $minH)
             half = @($halfW, $maxH)
+            previousMinimum = @([int][Math]::Round(900 * $dpi / 96), [int][Math]::Round(600 * $dpi / 96))
             regular = @($normalW, $normalH)
             maximized = $null
         }
@@ -357,7 +451,7 @@ try {
             } else {
                 $dimensions = $size -join 'x'
                 if ($seen.ContainsKey($dimensions)) {
-                    Write-Host "SKIP $Phase layout $layoutProfile equals $($seen[$dimensions]) at $dimensions on this monitor"
+                    Write-Host "SKIP $Phase $accessMode layout $layoutProfile equals $($seen[$dimensions]) at $dimensions on this monitor"
                     continue
                 }
                 $seen[$dimensions] = $layoutProfile
@@ -380,16 +474,16 @@ try {
                 if ($resumed.Client[0] -ne $actual.Client[0] -or $resumed.Client[1] -ne $actual.Client[1]) {
                     throw 'Client dimensions changed after minimize/restore'
                 }
-                $null = Wait-LayoutContent 'Добавить человека' $resumed
-                $null = Wait-LayoutNode 'Редактировать сотрудника Учебная карточка обновления'
-                Write-Host "PASS $Phase child minimized and restored, staff list still visible"
+                $null = Wait-LayoutContent $screens['Кадры'] $resumed
+                $null = Wait-LayoutNode $staffCommand
+                Write-Host "PASS $Phase $accessMode child minimized and restored, staff list still visible"
             }
         }
     } finally {
         # Restore the native position and state even if returning to staff fails.
         try {
             if (!(Find-LayoutNode 'Открыть справку: Кадры')) { Invoke-LayoutControl 'Кадры' }
-            $null = Wait-LayoutNode 'Редактировать сотрудника Учебная карточка обновления'
+            $null = Wait-LayoutNode $staffCommand
         } finally {
             [SbkUpgradeWindow]::Restore($hwnd,$Child,$saved)
             Start-Sleep -Milliseconds 420
@@ -399,15 +493,15 @@ try {
                 $restored.Client[0] -ne $start.Client[0] -or $restored.Client[1] -ne $start.Client[1]) {
                 throw "Failed to restore original placement ($($start.X),$($start.Y) $($start.Client -join 'x')) -> ($($restored.X),$($restored.Y) $($restored.Client -join 'x'))"
             }
-            Write-Host "PASS $Phase original application window restored at $($restored.Client -join 'x') client pixels"
+            Write-Host "PASS $Phase $accessMode original application window restored at $($restored.Client -join 'x') client pixels"
         }
     }
 } finally {
     $null = [SbkUpgradeWindow]::SetThreadDpiAwarenessContext($previousDpi)
 }
 if ($failures.Count) {
-    foreach ($issue in $failures) { Write-Warning "$Phase layout error: $issue" }
+    foreach ($issue in $failures) { Write-Warning "$Phase $accessMode layout error: $issue" }
     # Record the published build's defects without preventing the upgrade itself.
     if ($Phase -eq 'update') { throw "$($failures.Count) installed layout checks failed" }
 }
-Write-Host "LAYOUT $Phase measured $($seen.Count + 1) window profiles x $($screens.Count) routes, $($failures.Count) errors"
+Write-Host "LAYOUT $Phase $accessMode measured $($seen.Count + 1) window profiles x $($screens.Count) routes, $($failures.Count) errors"
