@@ -8,8 +8,17 @@ import { ReadAttachment } from "./RegistryReadCard";
 
 // Only offer formats accepted by the desktop document opener.
 const extensions = ["pdf", "doc", "docx", "xls", "xlsx", "odt", "ods", "rtf", "png", "jpg", "jpeg", "tif", "tiff", "webp", "zip"];
+const allowedFormats = `${extensions.slice(0, -1).join(", ").toUpperCase()} или ${extensions[extensions.length - 1].toUpperCase()}`;
 const defaultName = (file: AttachmentInfo) => file.fileName.replace(/\.[^.]+$/, "").trim() || file.fileName;
 const types = companyDocumentTypes.map((type) => <option key={type}>{type}</option>);
+
+// Native file errors may contain absolute paths. Only show known, safe explanations.
+function copyProblem(reason: unknown) {
+  const message = reason instanceof Error ? reason.message : String(reason);
+  if (message.includes("100 МБ")) return "Размер вложения должен быть больше нуля и не превышать 100 МБ";
+  if (message.includes("Выбранный файл не найден")) return "Файл не найден. Выберите его заново";
+  return "Проверьте доступ к файлу и рабочей папке, затем повторите попытку";
+}
 
 export function CompanyDocumentsEditor({ ownerId, documents, onChange, upload, readOnly, revealKey }: {
   ownerId?:string;
@@ -34,10 +43,15 @@ export function CompanyDocumentsEditor({ ownerId, documents, onChange, upload, r
         : await chooseOpenPaths("Выберите документы компании", extensions);
       const added: CompanyDocument[] = [];
       const failures: string[] = [];
+      const unsupported: string[] = [];
       for (const [index, path] of paths.entries()) {
         setProgress(`Добавляем файл ${index + 1} из ${paths.length}…`);
+        const name = path.split(/[\\/]/).pop() || "";
+        if (!extensions.includes(name.split(".").pop()?.toLowerCase() ?? "")) {
+          unsupported.push(`«${name}»`);
+          continue;
+        }
         try {
-          if (!extensions.includes(path.split(".").pop()?.toLowerCase() ?? "")) throw new Error("Неподдерживаемый формат");
           const file = await copy(path);
           if (replace) {
             update(replace.id, { ...file, checkedHash:undefined,ownerId:undefined,name: replace.name === defaultName(replace) ? defaultName(file) : replace.name });
@@ -45,16 +59,19 @@ export function CompanyDocumentsEditor({ ownerId, documents, onChange, upload, r
             added.push({ ...file, id: crypto.randomUUID(), type: kind, name: defaultName(file), number: "", issuedAt: "", expiresAt: "", notes: "" });
           }
         } catch (reason) {
-          failures.push(`«${path.split(/[\\/]/).pop()}» — ${String(reason)}`);
+          failures.push(`«${name}» — ${copyProblem(reason)}`);
         }
       }
       if (added.length) {
         setNewDocumentId(added.length === 1 ? added[0].id : "");
         onChange([...added, ...documents]);
       }
-      if (failures.length) setError(`Не удалось прикрепить ${failures.join(". ")}`);
-    } catch (reason) {
-      setError(`Не удалось выбрать документ. ${String(reason)}`);
+      const messages = [];
+      if (unsupported.length) messages.push(`Неподдерживаемый формат ${unsupported.length === 1 ? "файла" : "файлов"} ${unsupported.join(", ")}. Выберите файл в формате ${allowedFormats}.`);
+      if (failures.length) messages.push(`Не удалось прикрепить ${failures.join(". ")}`);
+      if (messages.length) setError(messages.join(" "));
+    } catch {
+      setError("Не удалось выбрать документ. Проверьте доступ к папке и повторите выбор.");
     } finally { setProgress(""); }
   });
   return <section className="company-documents" aria-label="Документы компании">

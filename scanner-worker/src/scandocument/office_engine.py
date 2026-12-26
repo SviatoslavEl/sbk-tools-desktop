@@ -6,6 +6,7 @@ import platform
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -178,9 +179,28 @@ def run_office_conversion(
     target_format: str,
     cancelled: Callable[[], bool] | None = None,
 ) -> Path:
+    # The desktop supplies its private, per-instance directory on Windows.
+    # Only the profile moves. Inputs, results and cancellation stay in the job.
+    cache = os.getenv("SCANDOCUMENT_OFFICE_CACHE")
+    if cache:
+        if not Path(cache).is_absolute():
+            raise DocxConversionError("Не удалось определить папку профиля офисного движка.")
+        with tempfile.TemporaryDirectory(prefix="o", dir=cache, ignore_cleanup_errors=True) as private:
+            return _convert_in_profile(soffice, workdir, sources, target_format, cancelled, Path(private))
     profile = workdir / "office-profile"
-    output_dir = workdir / "office-output"
     profile.mkdir(mode=0o700)
+    return _convert_in_profile(soffice, workdir, sources, target_format, cancelled, profile)
+
+
+def _convert_in_profile(
+    soffice: Path,
+    workdir: Path,
+    sources: list[Path],
+    target_format: str,
+    cancelled: Callable[[], bool] | None,
+    profile: Path,
+) -> Path:
+    output_dir = workdir / "office-output"
     output_dir.mkdir(mode=0o700)
     legacy_word = target_format == "docx:Office Open XML Text" and all(source.suffix.lower() == ".doc" for source in sources)
     if legacy_word:

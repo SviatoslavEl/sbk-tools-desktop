@@ -43,3 +43,44 @@ def test_office_profile_uri_preserves_filesystem_path_and_encodes_uri(profile, e
 def test_office_profile_uri_still_rejects_relative_profiles(profile):
     with pytest.raises(ValueError, match="relative"):
         _office_profile_uri(profile)
+
+
+def test_deep_proposal_profiles_are_short_independent_and_cleaned(monkeypatch, tmp_path):
+    from scandocument import office_engine
+
+    cache = tmp_path / "Локальный кэш" / ("instance-" + "f" * 36)
+    work = cache / "proposal-jobs" / ("a" * 36) / "office"
+    work.mkdir(parents=True)
+    source = work / "office-input.docx"
+    source.write_bytes(b"synthetic")
+    exe = tmp_path / "soffice"
+    monkeypatch.setenv("SCANDOCUMENT_OFFICE_CACHE", str(cache))
+    profiles = []
+
+    def check(executable, job, sources, fmt, cancelled, profile):
+        assert executable == exe and job == work and sources == [source] and fmt == "pdf"
+        assert profile.is_dir() and profile.parent == cache and not list(profile.iterdir())
+        assert len(str(profile)) < len(str(work / "office-profile")) - 50
+        (profile / "settings").write_bytes(b"private")
+        profiles.append(profile)
+        if len(profiles) == 1:
+            with pytest.raises(OSError, match="cancelled"):
+                office_engine.run_office_conversion(exe, work, [source], "pdf")
+            assert profile.is_dir() and not profiles[1].exists()
+            return work / "office-output"
+        raise OSError("cancelled")
+
+    monkeypatch.setattr(office_engine, "_convert_in_profile", check)
+    assert office_engine.run_office_conversion(exe, work, [source], "pdf") == work / "office-output"
+    assert len(set(profiles)) == 2 and not any(p.exists() for p in profiles)
+    assert source.read_bytes() == b"synthetic"
+
+
+def test_invalid_profile_root_does_not_fall_back_to_shared_temp(monkeypatch, tmp_path):
+    from scandocument import office_engine
+    from scandocument.errors import DocxConversionError
+
+    monkeypatch.setenv("SCANDOCUMENT_OFFICE_CACHE", "relative")
+    with pytest.raises(DocxConversionError, match="профиля"):
+        office_engine.run_office_conversion(tmp_path / "exe", tmp_path, [], "pdf")
+    assert not list(tmp_path.iterdir())

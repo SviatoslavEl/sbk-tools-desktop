@@ -899,6 +899,10 @@ fn render_worker(
     } else if packaged {
         return Err("Встроенные компоненты подготовки КП не найдены".into());
     }
+    // LibreOffice creates deeply nested registry paths in its profile. Keep the
+    // profile inside this instance's private cache but outside proposal-jobs.
+    #[cfg(windows)]
+    command.env("SCANDOCUMENT_OFFICE_CACHE", workspace.runtime_root());
     command
         .arg("proposal")
         .arg("--config")
