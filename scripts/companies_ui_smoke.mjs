@@ -27,11 +27,11 @@ async function preview(page, editor) {
   // Reloads must re-read business data, but the Vite adapter source is immutable
   // for a given URL. Never share the transformed module between the two roles.
   const modules = new Map();
-  await page.route(/\/src\/lib\/(storage|networkDiagnostics|files)\.ts(?:\?.*)?$/, async route => {
+  await page.route(/^http:\/\/127\.0\.0\.1:1428\/src\/lib\/(storage|networkDiagnostics|files)\.ts(?:\?.*)?$/, async route => {
     const url = route.request().url();
     const deliver = body => route.fulfill({ contentType: "application/javascript; charset=utf-8", body });
     if (modules.has(url)) return deliver(modules.get(url));
-    const response = await route.fetch({ maxRetries: 2 });
+    const response = await route.fetch({ maxRetries: 2, maxRedirects: 0 });
     assert.ok(response.ok(), "Не удалось загрузить адаптер Vite: " + response.status());
     let body = await response.text();
     const before = (name, code) => {
@@ -96,6 +96,12 @@ async function preview(page, editor) {
 async function run(editor) {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, locale: "ru-RU", timezoneId: "Europe/Moscow" });
   const errors = [];
+  // Only the synthetic local Vite application is reachable. The model endpoint
+  // shown by its preset is configuration data and must never receive traffic.
+  await page.route(url => /^https?:$/.test(url.protocol) && url.origin !== "http://127.0.0.1:1428", route => {
+    errors.push("Попытка запроса за пределами изолированной страницы");
+    return route.abort("blockedbyclient");
+  });
   const mode = editor ? "Режим редактора" : "Режим просмотра";
   page.on("pageerror", e => errors.push(String(e)));
   await collectInteractions(page);
@@ -750,20 +756,25 @@ async function run(editor) {
     };
     for (const [pos, i] of [[0, 6], [2, 3], [4, 0]]) {
       const { history, close } = await loadHistory(rows.nth(pos), i);
-      await close.click();
-      await hidden(history);
-      await expectRows(order);
+      await check(close, "закрыть историю и сверить исходную строку, фильтр и порядок", async () => {
+        await hidden(history);
+        await expectRows(order);
+        assert.equal(await search.inputValue(), "Подборка");
+        assert.equal(await rows.nth(pos).locator(".sticky-cell strong").innerText(), name(i));
+        assert.deepEqual(await digest(), before);
+      });
     }
     assert.deepEqual(await digest(), before);
     if (!editor) {
       const active = await openCard(3, openButton(3));
       const { history, close } = await loadHistory(active, 3);
       await history.getByText(/Просмотр истории доступен/).waitFor();
-      await close.click();
-      await hidden(history);
-      await active.waitFor();
-      assert.ok((await active.innerText()).includes(companies[3].address));
-      assert.deepEqual(await digest(), before);
+      await check(close, "закрыть историю, сохранив просмотр выбранной компании", async () => {
+        await hidden(history);
+        await active.waitFor();
+        assert.ok((await active.innerText()).includes(companies[3].address));
+        assert.deepEqual(await digest(), before);
+      });
       return;
     }
     const { restore } = await loadHistory(rows.nth(2), 3);
@@ -987,60 +998,190 @@ async function run(editor) {
       assert.equal(await active.locator("header h2").first().innerText(), name(7));
       if (editor) assert.equal(await field(active, "ИНН").inputValue(), companies[7].inn);
       else assert.ok((await active.innerText()).includes(companies[7].inn));
-      await btn(active, editor ? "Отмена" : "Закрыть просмотр").click();
-      await hidden(active);
-      await expectRows(internal);
-      assert.deepEqual(await digest(), before);
+      await check(btn(active, editor ? "Отмена" : "Закрыть просмотр"), "вернуться к обеим внутренним компаниям без изменения данных", async () => {
+        await hidden(active);
+        await expectRows(internal);
+        assert.equal(await btn(registry, "Внутренние").getAttribute("aria-pressed"), "true");
+        assert.deepEqual(await digest(), before);
+      });
     });
   }
 
-  async function excerptToDraft() {
-    // No model or external endpoint. The only permitted IPC request is the
-    // fixed readiness probe. Restore the browser adapter before local search.
-    const before = await digest();
-    await page.locator(".topbar .workspace-chat-button").click();
-    const pane = page.locator(".workspace-chat-pane");
-    const composer = field(pane, "Сообщение для ИИ");
-    await composer.fill("Тестовый вопрос");
-    await composer.press("Enter");
-    await btn(pane, "Qwen через Ollama").click();
-    await btn(pane, "Сохранить подключение").click();
-    await page.evaluate(async () => {
+  const pane = page.locator(".workspace-chat-pane");
+  const composer = field(pane, "Сообщение для ИИ");
+  const menu = pane.locator(".iw-chat-tools");
+  const localModel = { model: "qwen3:4b", endpoint: "http://127.0.0.1:11434", scope: "local", protocol: "ollama" };
+
+  // Temporarily supply in-memory replies at the desktop IPC boundary only.
+  // Never invoke a worker or model. Remove the shim before reading or saving records.
+  async function withModelFixture(fields, action) {
+    await page.evaluate(async ({ preset, fields }) => {
       const { getWorkspaceInfo } = await import("/src/lib/storage.ts");
       const workspace = await getWorkspaceInfo();
-      window.qaProbes = [];
+      if ("__TAURI_INTERNALS__" in window) throw new Error("Проверка разрешена только в браузере");
+      window.qaCompanyModel = [];
       window.__TAURI_INTERNALS__ = {
         transformCallback: () => 1, unregisterCallback: () => {},
         async invoke(cmd, args) {
           if (cmd === "workspace_info") return workspace;
-          if (cmd === "test_intelligence_connection") return { models: ["qwen3:4b"], message: "Тест" };
-          if (cmd === "run_intelligence_chat") {
-            const text = args.turns.at(-1).content;
-            window.qaProbes.push(text);
-            if (text === "Проверка связи. Ответь только словом ОК.") return { text: "ОК", truncated: false };
+          window.qaCompanyModel.push(cmd);
+          if (!args?.profile || args.apiKey || Object.entries(preset).some(([k, v]) => args.profile[k] !== v)) {
+            throw new Error("Неожиданный профиль имитации");
+          }
+          if (!fields && cmd === "test_intelligence_connection") return { models: [preset.model], message: "Тест" };
+          if (!fields && cmd === "run_intelligence_chat" && args.turns.length === 1 &&
+            args.turns[0].content === "Проверка связи. Ответь только словом ОК.") return { text: "ОК", truncated: false };
+          if (fields && cmd === "run_intelligence_analysis" && Object.values(fields).every(value => args.prompt.includes(value))) {
+            const items = [{ destination: "counterparties", title: fields.name, fields }];
+            return { text: JSON.stringify({ items }), model: preset.model };
           }
           throw new Error("Запрос за пределами изолированной проверки");
         },
       };
-    });
+    }, { preset: localModel, fields });
     try {
-      await btn(pane, "Проверить подключение").click();
-      await pane.locator(".iw-model-connected").waitFor();
-      assert.deepEqual(await page.evaluate(() => window.qaProbes), ["Проверка связи. Ответь только словом ОК."]);
+      await action();
+      assert.deepEqual(await page.evaluate(() => window.qaCompanyModel), fields
+        ? ["run_intelligence_analysis"] : ["test_intelligence_connection", "run_intelligence_chat"]);
     } finally { await page.evaluate(() => { delete window.__TAURI_INTERNALS__; }); }
-    await btn(pane, "Перейти в чат").click();
-    await pane.locator(".iw-chat-tools summary").click();
-    await btn(pane, "Поиск по реестрам").click();
+  }
+
+  async function openFixtureChat(message) {
+    const settings = pane.locator(".iw-connection-editor");
+    await page.locator(".topbar .workspace-chat-button").click();
+    await check(composer, "сохранить введённый текст в поле чата без отправки", async () => {
+      assert.equal(await composer.inputValue(), message);
+      assert.equal(await btn(pane, "Отправить").isEnabled(), true);
+      assert.equal(await pane.locator(".iw-chat-exchange").count(), 0);
+    }, fill(message));
+    await composer.press("Enter");
+    await settings.waitFor();
+    await check(btn(pane, "Qwen через Ollama"), "сверить модель, протокол и адрес локального профиля", async () => {
+      assert.equal(await pane.locator("#iw-model").inputValue(), localModel.model);
+      assert.equal(await pane.locator("#iw-endpoint").inputValue(), localModel.endpoint);
+      assert.equal(await field(pane, "Где работает модель").inputValue(), localModel.scope);
+      assert.equal(await field(pane, "Протокол подключения").inputValue(), localModel.protocol);
+      assert.equal(await pane.locator(".iw-model-connected").count(), 0);
+    });
+    const profiles = () => page.evaluate(() => JSON.parse(localStorage.getItem("sbk-intelligence-connections-v1") || "[]"));
+    const previous = await profiles();
+    await check(btn(pane, "Сохранить подключение"), "перечитать профиль без ключа и содержимого чата", async () => {
+      const list = await profiles();
+      const id = await field(pane, "Сохранённые подключения").inputValue();
+      const saved = list.filter(entry => entry.id === id);
+      assert.equal(saved.length, 1);
+      assert.deepEqual(list.filter(entry => entry.id !== id), previous.filter(entry => entry.id !== id));
+      for (const [k, v] of Object.entries(localModel)) assert.equal(saved[0][k], v);
+      assert.equal(saved[0].name, "Qwen через Ollama");
+      assert.ok(!("apiKey" in saved[0]) && !JSON.stringify(saved[0]).includes(message.split("\n")[0]));
+      await pane.locator(".iw-connection-message").filter({ hasText: "Подключение сохранено" }).waitFor();
+    });
+    await withModelFixture(null, () => check(btn(pane, "Проверить подключение"), "сверить каталог и один пробный ответ имитации без сообщения пользователя", async () => {
+      await pane.locator(".iw-model-connected").waitFor();
+      assert.equal(await field(pane, "Доступные модели").inputValue(), localModel.model);
+      assert.deepEqual(await page.evaluate(() => window.qaCompanyModel), ["test_intelligence_connection", "run_intelligence_chat"]);
+    }));
+    await check(btn(pane, "Перейти в чат"), "вернуть прежний черновик после настройки имитации", async () => {
+      await hidden(settings);
+      await composer.waitFor();
+      assert.equal(await composer.inputValue(), message);
+      assert.equal(await pane.locator(".iw-chat-exchange").count(), 0);
+    });
+    await check(menu.locator("summary"), "раскрыть команды поиска и подготовки контрагентов", async () => {
+      assert.equal(await menu.evaluate(details => details.open), true);
+      await btn(menu, "Поиск по реестрам").waitFor();
+      await btn(menu, "Подготовить карточки контрагентов").waitFor();
+      assert.equal(await btn(menu, "Поиск по реестрам").isEnabled(), true);
+    });
+  }
+
+  async function excerptToDraft() {
+    const before = await digest();
+    const question = "Тестовый вопрос";
+    await openFixtureChat(question);
     const global = page.locator(".global-search");
+    await check(btn(menu, "Поиск по реестрам"), "открыть локальный поиск с текстом из чата и скрыть меню", async () => {
+      await global.waitFor();
+      assert.equal(await menu.evaluate(details => details.open), false);
+      assert.equal(await global.locator("input").first().inputValue(), question);
+      await global.getByText(/В черновик попадёт только выбранный фрагмент/).waitFor();
+    });
     await global.locator("select").first().selectOption("counterparties");
     await global.locator("select").nth(1).selectOption("inn");
     await global.locator("input").first().fill(companies[0].inn);
     await check(btn(global, "Вставить в чат фрагмент «" + name(0) + "»"), "добавить найденную компанию только в локальный черновик чата", async () => {
       await hidden(global);
       const text = await composer.inputValue();
-      assert.ok(text.includes("Тестовый вопрос") && text.includes("Контрагенты · " + name(0)));
+      assert.ok(text.includes(question) && text.includes("Контрагенты · " + name(0)));
       assert.ok(text.includes(companies[0].inn) && !text.includes(companies[1].inn));
+      assert.equal(await pane.locator(".iw-chat-exchange").count(), 0);
       assert.deepEqual(await digest(), before);
+    });
+  }
+
+  async function draftToCompany() {
+    const before = await digest();
+    const fields = { name: "ООО «Тестовые системы»", inn: "0123456789", kpp: "770001001" };
+    const source = "Полное наименование: " + fields.name + "\nИНН: " + fields.inn + "\nКПП: " + fields.kpp;
+    await openFixtureChat(source);
+    const task = pane.locator(".iw-chat-task");
+    const result = task.locator('.iw-card[data-destination="counterparties"]');
+    const transfer = btn(result, "Открыть черновик: Контрагенты");
+    await withModelFixture(fields, () => check(btn(menu, "Подготовить карточки контрагентов"), "сверить единственный результат имитации с источником и правами пользователя", async () => {
+      await result.waitFor();
+      await hidden(task.locator(".iw-audit-progress"));
+      await result.locator(".iw-review-secondary").waitFor({ state: "attached" });
+      assert.equal(await task.locator(".iw-card").count(), 1);
+      for (const [key, value] of Object.entries(fields)) {
+        assert.equal(await result.locator('[id$="-' + key + '"]:is(input,textarea)').inputValue(), value);
+      }
+      assert.equal(await result.locator('.iw-field-heading input:checked').count(), 3);
+      assert.equal(await transfer.isEnabled(), editor);
+      assert.equal(await card.count(), 0);
+      assert.deepEqual(await digest(), before);
+    }));
+    if (!editor) {
+      await task.getByText(/В режиме просмотра можно проверить данные/).waitFor();
+      assert.equal(await transfer.isDisabled(), true);
+      assert.deepEqual(await digest(), before);
+      return;
+    }
+    await check(transfer, "открыть несохранённую карточку с названием, ИНН и КПП из чата", async () => {
+      await card.waitFor();
+      assert.equal(await field(card, "Полное название *").inputValue(), fields.name);
+      assert.equal(await field(card, "ИНН").inputValue(), fields.inn);
+      assert.equal(await field(card, "КПП").inputValue(), fields.kpp);
+      await card.getByText("Есть несохранённые изменения", { exact: true }).waitFor();
+      assert.deepEqual(await digest(), before);
+    });
+    const cancel = dialog("Закрыть без сохранения?");
+    await check(btn(card, "Отмена"), "предупредить о потере черновика из чата", async () => {
+      await cancel.waitFor();
+      assert.deepEqual(await digest(), before);
+    });
+    await check(btn(cancel, "Отмена"), "сохранить черновик открытым без записи", async () => {
+      await hidden(cancel);
+      assert.equal(await field(card, "ИНН").inputValue(), fields.inn);
+      assert.deepEqual(await digest(), before);
+    });
+    await check(save, "создать ровно одну компанию после явного сохранения и перечитать её по ИНН", async () => {
+      await hidden(card);
+      const after = (await read()).value.companies;
+      const added = after.filter(c => c.inn === fields.inn);
+      assert.equal(added.length, 1);
+      assert.equal(added[0].name, fields.name);
+      assert.equal(added[0].kpp, fields.kpp);
+      assert.deepEqual(after.filter(c => c.id !== added[0].id), companies);
+      await page.reload();
+      await btn(table, fields.name).waitFor();
+      await search.fill(fields.inn);
+      await rows.nth(1).waitFor({ state: "detached" });
+      assert.deepEqual(await rows.locator(".sticky-cell strong").allTextContents(), [fields.name]);
+      await check(btn(table, fields.name), "повторно открыть компанию из чата и сверить реквизиты", async () => {
+        assert.equal(await field(card, "КПП").inputValue(), fields.kpp);
+        assert.equal(await field(card, "ИНН").inputValue(), fields.inn);
+        assert.deepEqual((await read()).value.companies, after);
+      });
     });
   }
 
@@ -1141,12 +1282,19 @@ async function run(editor) {
     await expand("Перевыпуск");
     const confirm = dialog("Убрать документ из карточки?");
     const remove = btn(docs, "Убрать из карточки");
-    await remove.click();
+    const savedReplacement = await digest();
+    const requestRemoval = () => check(remove, "запросить подтверждение именно для нового документа до изменения данных", async () => {
+      await confirm.waitFor();
+      assert.match(await confirm.locator(".dialog-body").innerText(), /«Перевыпуск»/);
+      assert.equal(await btn(confirm, "Убрать").isEnabled(), true);
+      assert.deepEqual(await digest(), savedReplacement);
+    });
+    await requestRemoval();
     await check(btn(confirm, "Отмена"), "оставить заменённый документ в форме", async () => {
       await hidden(confirm);
       await btn(docs, "Открыть " + replacement.fileName).waitFor();
     });
-    await remove.click();
+    await requestRemoval();
     await check(btn(confirm, "Убрать"), "снять документ с карточки", () => docs.getByText("Документы компании (0)", { exact: true }).waitFor());
     await saveCopy("перечитать пустой список документов", 2, c => assert.deepEqual(c.documents, []));
   }
@@ -1174,7 +1322,7 @@ async function run(editor) {
     const base = [filtersAndSort, inspectCards, selectionAndExport, chatPane, changeCompany];
     if (editor) base.push(archiveAndRestore, createBranch);
     const extra = [emptyAndRetry, pageSizes, columnWidths, scrollAndCopy, historyAfterSort, contactsAndLinks,
-      licenseDates, signers, documentCommands, switchRole, globalSearch, paymentLink, excerptToDraft];
+      licenseDates, signers, documentCommands, switchRole, globalSearch, paymentLink, excerptToDraft, draftToCompany];
     for (const stage of [...base, ...extra]) {
       const group = extra.includes(stage) ? "extra" : "base";
       if (![group, "all", stage.name].some(s => stagesRequested.has(s))) continue;
