@@ -308,7 +308,7 @@ async function facsimileKeyboard({tool,button,check,pick,click,page,editor}) {
     const box = el.getBoundingClientRect();
     return {x:(box.left-sheet.left)/sheet.width, y:(box.top-sheet.top)/sheet.height,
       width:box.width/sheet.width, height:box.height/sheet.height,
-      focused:document.activeElement===el, focusTag:document.activeElement?.tagName};
+      focused:document.activeElement===el, focusTag:document.activeElement?.tagName,focusClass:document.activeElement?.className};
   });
   const samePlacement = (a,b,dx=0) => {
     assert.ok(Math.abs(a.x+dx-b.x)<0.0005,"Unexpected horizontal displacement");
@@ -342,6 +342,8 @@ async function facsimileKeyboard({tool,button,check,pick,click,page,editor}) {
     ctx.fillStyle = "#143fb1";
     ctx.fillRect(0,0,128,128);
     window.scannerQa.stampPng = canvas.toDataURL("image/png");
+    window.scannerQa.focusTrace = [];
+    document.addEventListener("focusin",event=>window.scannerQa.focusTrace.push([event.target.tagName,event.target.className]),true);
   });
   await pick(button("Добавить факсимиле"),"one","/qa/Метка QA.png","Добавить одноцветную метку",async()=>{
     await active.waitFor();
@@ -360,6 +362,7 @@ async function facsimileKeyboard({tool,button,check,pick,click,page,editor}) {
     });
   };
   await nudge("После добавления");
+  console.log("QA_SCANNER_FOCUS",JSON.stringify(await page.evaluate(()=>window.scannerQa.focusTrace)));
   await commit("Зафиксировать");
   await click(button("Изменить",tool.locator(".facsimile-saved-row")),"Изменить через список",()=>active.waitFor());
   await nudge("После кнопки «Изменить»");

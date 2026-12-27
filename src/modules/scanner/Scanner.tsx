@@ -1472,7 +1472,7 @@ export function Scanner({ active = true, intelligenceOcrRequest, onIntelligenceO
       // Restore arrow-key editing after the file chooser or the saved mark disappears.
       // Never steal focus from an input, a dialog, or another tool.
       const focused = document.activeElement;
-      if (focused === document.body || (focused && stage.closest(".scanner-layout")?.contains(focused)
+      if (focused === document.body || (focused && (focused.contains(mark) || stage.closest(".scanner-layout")?.contains(focused))
           && !focused.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]'))) {
         mark.focus({ preventScroll: true });
       }
