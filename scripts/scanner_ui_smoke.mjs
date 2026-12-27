@@ -363,6 +363,14 @@ async function facsimileKeyboard({tool,button,check,pick,click,page,editor}) {
   await commit("Зафиксировать");
   await click(button("Изменить",tool.locator(".facsimile-saved-row")),"Изменить через список",()=>active.waitFor());
   await nudge("После кнопки «Изменить»");
+  const unsaved = await position(active);
+  await click(button("Изменить",tool.locator(".facsimile-saved-row")),"Продолжить редактирование той же метки",async()=>{
+    await settle();
+    const again = await position(active);
+    assert.ok(again.focused);
+    samePlacement(unsaved,again);
+  });
+  await nudge("Повторное редактирование без потери положения");
   await commit("Сохранить изменения");
   await click(saved,"Открыть факсимиле на листе",()=>active.waitFor());
   await nudge("После щелчка по зафиксированной метке");
@@ -389,6 +397,29 @@ async function facsimileKeyboard({tool,button,check,pick,click,page,editor}) {
     await nudge(drag?"После перетаскивания":"После щелчка по активной метке");
   }
   await commit("Сохранить изменения");
+  const persisted = await position(saved);
+  await pick(button("Добавить факсимиле"),"one","/qa/Вторая QA.png","Добавить вторую метку",()=>active.waitFor());
+  await settle();
+  const added = await position(active);
+  assert.ok(Math.abs(added.x-persisted.x) > .01);
+  const edit = button("Изменить",tool.locator(".facsimile-saved-row"));
+  for (const accept of [false,true]) {
+    const questions = [];
+    page.once("dialog",async d=>{
+      questions.push([d.type(),d.message()]);
+      if (accept) await d.accept(); else await d.dismiss();
+    });
+    await click(edit,accept?"Подтверждена смена метки":"Отмена смены сохраняет вторую метку",async()=>{
+      await settle();
+      assert.equal(questions.length,1);
+      assert.equal(questions[0][0],"confirm");
+      assert.match(questions[0][1],/факсимиле/);
+      assert.equal(await tool.locator(".facsimile-saved-row").count(),1);
+      assert.equal(await saved.count(),accept?0:1);
+      samePlacement(accept?persisted:added,await position(active));
+    });
+  }
+  await nudge("После подтверждения смены метки");
   assert.deepEqual(misses,[]);
 }
 
