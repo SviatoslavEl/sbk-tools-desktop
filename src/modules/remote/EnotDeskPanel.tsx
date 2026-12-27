@@ -1,4 +1,5 @@
 import { writeClipboardText } from "../../lib/clipboard";
+import { useClipboardAction } from "../../hooks/useClipboardAction";
 import { useEffect, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -152,8 +153,6 @@ export function EnotDeskControls({ paused, view, act, refresh }: {
   const [address, setAddress] = useState(saved);
   const [touched, setTouched] = useState(false);
   const [localError, setLocalError] = useState("");
-  const [copied, setCopied] = useState("");
-  const copyRequest = useRef(0);
   const { status, pending, stale, error, helpAddress } = view;
   const origin = enotDeskOrigin(address);
   const invalid = touched && Boolean(address.trim()) && !origin;
@@ -166,23 +165,17 @@ export function EnotDeskControls({ paused, view, act, refresh }: {
   const copyTarget = running ? enotDeskOrigin(helpAddress) : origin;
   const disabled = paused || pending !== null;
 
+  const clipboard = useClipboardAction(copyTarget, disabled || stale ? null : Boolean(running));
   useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(""), 2300);
+    if (!clipboard.copied) return;
+    const timer = window.setTimeout(clipboard.reset, 2300);
     return () => window.clearTimeout(timer);
-  }, [copied]);
+  }, [clipboard.copied]);
 
-  async function copy() {
-    if (disabled || !copyTarget) return;
-    const request = ++copyRequest.current;
-    setCopied("");
+  function copy() {
+    if (disabled || !copyTarget || stale) return;
     setLocalError("");
-    try {
-      await copyEnotDeskOrigin(copyTarget);
-      if (request === copyRequest.current) setCopied(copyTarget);
-    } catch {
-      if (request === copyRequest.current) setLocalError("Не удалось скопировать адрес. Выделите текст и скопируйте вручную.");
-    }
+    return clipboard.copy(copyTarget, { write: copyEnotDeskOrigin });
   }
 
   function remember() {
@@ -190,16 +183,15 @@ export function EnotDeskControls({ paused, view, act, refresh }: {
     const next = forget ? "" : origin ?? "";
     try {
       saveEnotDeskOrigin(next);
-      ++copyRequest.current;
-      setCopied("");
+      clipboard.reset();
       setSaved(next);
       setAddress(next);
       setLocalError("");
     } catch { setLocalError("Не удалось обновить сохранённый адрес на этом компьютере."); }
   }
 
-  const copyButton = <button type="button" className="secondary" disabled={disabled || !copyTarget} onClick={copy} aria-live="polite">
-    {copied && copied === copyTarget ? "Адрес скопирован" : "Скопировать адрес"}</button>;
+  const copyButton = <button type="button" className="secondary" disabled={disabled || !copyTarget || clipboard.pending} onClick={copy} aria-live="polite">
+    {clipboard.copied ? "Адрес скопирован" : "Скопировать адрес"}</button>;
   const operator = <button type="button" className={help ? "secondary" : "primary"} disabled={disabled || !origin}
     onClick={() => act("operator", address)}>{pending === "operator" ? "Открываем…" : "Открыть консоль"}</button>;
 
@@ -226,9 +218,8 @@ export function EnotDeskControls({ paused, view, act, refresh }: {
             value={address} disabled={disabled} placeholder="https://…" aria-invalid={invalid}
             aria-describedby={invalid ? id + "-error" : undefined} onBlur={() => setTouched(true)}
             onChange={event => {
-              ++copyRequest.current;
+              clipboard.reset();
               setAddress(event.currentTarget.value);
-              setCopied("");
               setLocalError("");
             }} />
         </label>
@@ -256,6 +247,7 @@ export function EnotDeskControls({ paused, view, act, refresh }: {
         onClick={() => act("close")}>{pending === "close" ? "Закрываем…" : "Закрыть консоль"}</button>
     </div>}
     {localError && !opened && !paused && <p role="alert">{localError}</p>}
+    {clipboard.failed && <p role="alert">Не удалось скопировать адрес. Выделите текст и скопируйте вручную.</p>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

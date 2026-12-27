@@ -61,7 +61,9 @@ pub(crate) fn write_clipboard_text(
             GlobalFree(memory);
             return Err(COPY_FAILED);
         }
-        let sent = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, memory).is_null();
+        let sent = GetForegroundWindow() == owner
+            && EmptyClipboard() != 0
+            && !SetClipboardData(CF_UNICODETEXT, memory).is_null();
         let closed = CloseClipboard() != 0;
         if !sent {
             GlobalFree(memory);

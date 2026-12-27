@@ -388,6 +388,32 @@ def test_cancelled_streaming_process_removes_partial_output(tmp_path: Path) -> N
     assert not list(tmp_path.glob(f".{output.name}.scandocument-*.part"))
 
 
+def test_parent_receipt_lists_only_owned_parts_before_writing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "journals"
+    monkeypatch.setattr(SecureWorkspace, "base_dir", classmethod(lambda cls: root))
+    receipt = tmp_path / "private.list"
+    monkeypatch.setenv("SCANDOCUMENT_PART_RECEIPT", str(receipt))
+    ids = []
+    for destination in (tmp_path / "Данные.pdf", tmp_path / "convert", tmp_path / "convert"):
+        part, journal = SecureWorkspace.register_output_part(destination)
+        assert not part.exists()
+        identity = journal.stem.removeprefix(SecureWorkspace.PENDING_PREFIX)
+        assert part.name == f".{destination.name}.scandocument-{identity}.part"
+        ids.append(identity)
+        assert receipt.read_bytes() == "".join(f"{key}\n" for key in ids).encode("ascii")
+    assert len(set(ids)) == 3
+
+
+def test_unavailable_parent_receipt_prevents_part_creation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "journals"
+    monkeypatch.setattr(SecureWorkspace, "base_dir", classmethod(lambda cls: root))
+    monkeypatch.setenv("SCANDOCUMENT_PART_RECEIPT", str(tmp_path / "missing" / "list"))
+    with pytest.raises(OSError):
+        SecureWorkspace.register_output_part(tmp_path / "copy.pdf")
+    assert not list(root.iterdir())
+    assert not list(tmp_path.glob("*.part"))
+
+
 def test_next_launch_removes_only_journalled_part_after_hard_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     output = tmp_path / "output.pdf"
     output.write_bytes(b"existing-result")

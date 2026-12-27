@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyNetworkAccessStatus } from "../../lib/networkDiagnostics";
 import { ConfirmDialog } from "../../components/Dialog";
+import { JointNotes } from "../remote/JointNotes";
+import { RemotePanel } from "../remote/RemotePanel";
 import { EnotDeskControls } from "../remote/EnotDeskPanel";
 import { MyDevices } from "./MyDevices";
 import { SavedComputer } from "./SavedComputer";
@@ -368,6 +370,93 @@ it("requires confirmation to forget the saved computer and keeps cancel harmless
   await confirmation()!.onConfirm(); await flush();
   expect(onForget).toHaveBeenCalledOnce();
   expect(confirmation()).toBeUndefined();
+});
+
+const remoteView = { phase: "", code: "", remote: { platform: "QA", device: "000000000000", text: "" } };
+vi.mock("../remote/useRemote", () => ({ useRemote: () => ({ view: remoteView }) }));
+
+describe("remote clipboard controls", () => {
+  function child(parent: ReactNode, prop: string) {
+    const node = nodes(parent).find(item => typeof item.type === "function" && prop in item.props)!;
+    return (node.type as (props: Props) => ReactNode)(node.props);
+  }
+  it.each([
+    ["code", "Скопировать код"],
+    ["incoming", "Скопировать текст"],
+    ["summary", "Скопировать итог"],
+  ])("ignores a late result while copying %s after the value changed twice", async (prop, label) => {
+    let reject!: () => void, resolve!: () => void;
+    const first = new Promise<void>((_, fail) => { reject = () => fail("unavailable"); });
+    const second = new Promise<void>(ok => { resolve = ok; });
+    const writeText = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second).mockRejectedValueOnce("unavailable");
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("localStorage", { getItem: () => "000000000000" });
+    const field = { focus: vi.fn(), select: vi.fn() };
+    let value = "AAA";
+    component = () => {
+      remoteView.phase = prop === "code" ? "inviting" : "active";
+      remoteView.code = value; remoteView.remote.text = value;
+      const parent = prop === "summary"
+        ? JointNotes({ value: { note: value, items: [] }, editable: false, onChange: vi.fn() })
+        : child(RemotePanel(), "view");
+      const control = child(parent, prop);
+      for (const node of nodes(control)) {
+        const input = node.props as { ref?: { current: unknown } };
+        if (input.ref) input.ref.current = field;
+      }
+      return control;
+    };
+    render();
+    const copy = button(label).onClick!;
+    copy(); copy(); await flush();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("AAA");
+    expect(button(label).disabled).toBe(true);
+    for (value of ["BBB", "AAA"]) {
+      render(); await flush();
+      expect(button(label).disabled).toBe(false);
+    }
+    button(label).onClick!(); await flush();
+    reject(); await flush();
+    expect(field.select).not.toHaveBeenCalled();
+    expect(field.focus).not.toHaveBeenCalled();
+    expect(text()).not.toContain("вручную");
+    if (prop === "code") expect(text()).toContain("Показать");
+    expect(button(label).disabled).toBe(true);
+    resolve(); await flush();
+    expect(text()).toMatch(/скопирован/i);
+    await button(label).onClick!(); await flush();
+    expect(text()).toContain("вручную");
+    if (prop === "code") expect(text()).toContain("Скрыть");
+    if (prop !== "summary") expect(field.select).toHaveBeenCalledOnce();
+    expect(writeText).toHaveBeenCalledTimes(3);
+  });
+});
+
+it.each([true, false])("ignores an obsolete EnotDesk address result (success %s) even after switching back", async ok => {
+  let finish!: () => void;
+  const first = new Promise<void>((resolve, reject) => { finish = () => ok ? resolve() : reject("unavailable"); });
+  const writeText = vi.fn().mockReturnValueOnce(first).mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const status = { platform: "windows", operatorOpen: false, operatorOrigin: null, helpAvailable: true, helpRunning: true };
+  const address = "https://first.example.org";
+  const view = { status, stale: false, pending: null, error: "", helpAddress: address };
+  component = () => EnotDeskControls({ paused: false, view, act: vi.fn(), refresh: vi.fn() });
+  render();
+  const copy = button("Скопировать адрес").onClick!;
+  const pending = copy(); copy(); await flush();
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(address);
+  expect(button("Скопировать адрес").disabled).toBe(true);
+  for (const helpAddress of ["https://second.example.org", address]) {
+    view.helpAddress = helpAddress; render(); await flush();
+    expect(button("Скопировать адрес").disabled).toBe(false);
+  }
+  finish(); await pending; await flush();
+  expect(text()).not.toContain("Адрес скопирован");
+  expect(text()).not.toContain("Не удалось скопировать адрес");
+  await button("Скопировать адрес").onClick!(); await flush();
+  expect(text()).toContain("Адрес скопирован");
+  expect(writeText).toHaveBeenCalledTimes(2);
 });
 
 it("edits, copies, stores and clears a local EnotDesk address without opening the helper", async () => {

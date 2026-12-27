@@ -1415,6 +1415,31 @@ describe("unified intelligence workflow", () => {
     await click("Новая задача"); await confirm(); copy.resolve(); await flush();
     expect(nodes().some((node) => node.props.id === "iw-failed-response")).toBe(false); expect(text()).not.toContain("скопирован без изменений");
   });
+  it.each(["Скопировать исходный ответ", "Скопировать запрос для другой модели"])(
+    "serializes both copy buttons while waiting for %s", async label => {
+      const copy = deferred<void>();
+      const writeText = vi.fn().mockReturnValueOnce(copy.promise).mockRejectedValueOnce("unavailable");
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      await addText();
+      await edit("iw-response", result([{ ...procurement, sourceIds: ["unknown-copy"] }]));
+      await click("Разобрать ответ");
+      const labels = ["Скопировать исходный ответ", "Скопировать запрос для другой модели"];
+      button(label).props.onClick!();
+      for (const name of labels) button(name).props.onClick!();
+      await flush();
+      expect(writeText).toHaveBeenCalledOnce();
+      for (const name of labels) expect(button(name).props.disabled).toBe(true);
+      copy.resolve(); await flush();
+      for (const name of labels) expect(button(name).props.disabled).toBe(false);
+      expect(text()).toContain("скопирован");
+      await click(labels.find(name => name !== label)!);
+      expect(text()).toContain("скопируйте вручную");
+      expect(text()).not.toContain("скопирован без изменений");
+      expect(text()).not.toContain("ограничениями фактов скопирован");
+      expect(writeText).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("checks source preparation bounds before copying a request for another model", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined); vi.stubGlobal("navigator", { clipboard: { writeText } });
     runtime.invoke.mockResolvedValueOnce({ fileName: "Большая таблица QA.xlsx", extractedText: "Ячейка QA", sha256: "a".repeat(64), fragments: [{ id: "cell-1", locator: "Лист QA", text: "Ячейка QA" }], warnings: Array.from({ length: 1001 }, () => "Ограничение извлечения QA") });

@@ -1,4 +1,4 @@
-import { writeClipboardText } from "../../lib/clipboard";
+import { useClipboardAction } from "../../hooks/useClipboardAction";
 import { useEffect, useRef, useState } from "react";
 import { ToolIcon } from "../../components/ToolIcon";
 import { isDesktopRuntime } from "../../lib/networkDiagnostics";
@@ -25,18 +25,18 @@ function pretty(id: string) { return id.replace(/(.{4})(?=.)/g, "$1 "); }
 
 function Invite({ code }: { code: string }) {
   const field = useRef<HTMLInputElement>(null);
-  const [shown, show] = useState(false);
-  const [message, tell] = useState("");
-  async function copy() {
-    tell("");
-    try {
-      await writeClipboardText(code);
-      tell("Код скопирован");
-    } catch {
-      show(true);
-      requestAnimationFrame(() => { field.current?.focus(); field.current?.select(); });
-      tell("Скопируйте выделенный код вручную.");
+  const clipboard = useClipboardAction(code);
+  const [shownFor, setShownFor] = useState<string | null>(null);
+  const shown = shownFor === code;
+  useEffect(() => { setShownFor(null); }, [code]);
+  useEffect(() => {
+    if (clipboard.failed && shown) {
+      field.current?.focus();
+      field.current?.select();
     }
+  }, [clipboard.failed, shown]);
+  function copy() {
+    return clipboard.copy(code, { onResult: ok => { if (!ok) setShownFor(code); } });
   }
   return <>
     <h3>Приглашение готово</h3>
@@ -44,10 +44,11 @@ function Invite({ code }: { code: string }) {
     <div className="sr-row">
       <input className="sr-secret" aria-label="Ваш одноразовый код" ref={field} readOnly type={shown ? "text" : "password"}
         autoComplete="off" spellCheck={false} value={code} />
-      <button type="button" className="secondary" onClick={() => show(!shown)}>{shown ? "Скрыть" : "Показать"}</button>
-      <button type="button" className="primary" onClick={copy}>Скопировать код</button>
+      <button type="button" className="secondary" onClick={() => setShownFor(shown ? null : code)}>{shown ? "Скрыть" : "Показать"}</button>
+      <button type="button" className="primary" disabled={clipboard.pending} onClick={copy}>Скопировать код</button>
     </div>
-    {message && <small role="status">{message}</small>}
+    {clipboard.copied && <small role="status">Код скопирован</small>}
+    {clipboard.failed && <small role="status">Скопируйте выделенный код вручную.</small>}
   </>;
 }
 
@@ -64,9 +65,13 @@ function Countdown({ start }: { start: number }) {
 function ExchangeText({ incoming, publish }: { incoming: string; publish: (v: string) => void }) {
   const [draft, setDraft] = useState("");
   const [sent, setSent] = useState("");
-  const [notice, setNotice] = useState("");
+  const clipboard = useClipboardAction(incoming);
   const received = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { setNotice(""); }, [incoming]);
+  function copy() {
+    return clipboard.copy(incoming, { onResult: ok => {
+      if (!ok) { received.current?.focus(); received.current?.select(); }
+    } });
+  }
   function send(text: string) { publish(text); setSent(text); }
   return <section className="sr-card sr-clip">
     <h3>Обмен текстом</h3>
@@ -81,12 +86,8 @@ function ExchangeText({ incoming, publish }: { incoming: string; publish: (v: st
     {incoming && <>
       <label className="sr-field">Полученный текст<textarea ref={received} rows={3} readOnly value={incoming} /></label>
       <div className="sr-row">
-        <button type="button" className="secondary small" onClick={async () => {
-          setNotice("");
-          try { await writeClipboardText(incoming); setNotice("Скопировано"); }
-          catch { received.current?.focus(); received.current?.select(); setNotice("Скопируйте выделенный текст вручную."); }
-        }}>Скопировать текст</button>
-        <small role="status">{notice}</small>
+        <button type="button" className="secondary small" disabled={clipboard.pending} onClick={copy}>Скопировать текст</button>
+        <small role="status">{clipboard.copied ? "Скопировано" : clipboard.failed ? "Скопируйте выделенный текст вручную." : ""}</small>
       </div>
     </>}
   </section>;

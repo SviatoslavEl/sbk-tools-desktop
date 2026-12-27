@@ -128,6 +128,33 @@ beforeEach(async () => {
 afterEach(() => { unmount(); vi.unstubAllGlobals(); });
 
 describe("assistant chat handlers", () => {
+  it.each([true, false])("discards obsolete clipboard responses after switching chats (success %s)", async ok => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve, reject) => { finish = () => ok ? resolve() : reject("unavailable"); });
+    const writeText = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await input("Какая сумма?"); await submit();
+    await input("Сколько позиций?"); await submit();
+    const previous = io.library.threads[0];
+    const copies = nodes().filter(node => node.type === "button" && text(node) === "Копировать");
+    expect(copies).toHaveLength(2);
+    for (const node of copies) node.props.onClick!({});
+    await flush();
+    expect(writeText).toHaveBeenCalledOnce();
+    expect(button("Копировать").disabled).toBe(true);
+    child(ChatHistory).onNewChat(); await flush();
+    finish(); await flush();
+    expect(text()).not.toContain("скопируйте вручную");
+    child(ChatHistory).onThread(previous); await flush();
+    expect(text()).not.toContain("скопируйте вручную");
+    expect(text()).not.toContain("Скопировано");
+    await click("Копировать");
+    expect(text()).toContain("Скопировано");
+    child(ChatHistory).onNewChat(); await flush();
+    child(ChatHistory).onThread(previous); await flush();
+    expect(text()).not.toContain("Скопировано");
+  });
+
   it("clears prior clipboard success when a later copy fails and allows retry", async () => {
     const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce("QA_PRIVATE_PATH").mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });

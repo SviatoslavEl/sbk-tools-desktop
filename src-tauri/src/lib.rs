@@ -69,6 +69,7 @@ mod proposal_working;
 mod proposals;
 mod publication;
 mod scanner_outputs;
+mod scanner_parts;
 mod scanner_previews;
 mod scanner_print;
 mod scanner_warmup;
@@ -5993,10 +5994,27 @@ fn run_scanner_worker(
     if cancellation.load(Ordering::Relaxed) {
         return Err("Обработка отменена. Исходный документ не изменён.".to_string());
     }
+    let parts = scanner_parts::Parts::configure(
+        &mut command,
+        workspace.runtime_root(),
+        &operation,
+        &config,
+    );
     let child = command
         .spawn()
         .map_err(|error| format!("Не удалось запустить локальный модуль обработки: {error}"))?;
-    receive(child, false)?.ok_or_else(|| "Worker не вернул завершённый результат".to_string())
+    let result = receive(child, false).and_then(|event| {
+        event.ok_or_else(|| "Worker не вернул завершённый результат".to_string())
+    });
+    if let Err(reason) = &result
+        && let Some(parts) = parts
+        && parts.cleanup().is_err()
+    {
+        return Err(format!(
+            "{reason} Проверьте папку результата. Не удалось убрать временный файл."
+        ));
+    }
+    result
 }
 
 // Only an unused standby that exited without accepting the job can fall back

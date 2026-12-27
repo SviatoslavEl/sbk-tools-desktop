@@ -18,9 +18,12 @@ export async function writeClipboardText(text: string): Promise<void> {
     const host = typeof window === "undefined" ? undefined : window as ClipboardWindow;
     const tauri = host?.__TAURI_INTERNALS__;
     const label = tauri?.metadata?.currentWindow?.label;
-    if (typeof tauri?.invoke === "function" && (host?.chrome?.webview || (label && applicationBuild.target.includes("-windows-")))) {
-      if (label !== "main") throw new Error();
-      await invoke<void>("write_clipboard_text", { text });
+    const windows = Boolean(host?.chrome?.webview) || (label && applicationBuild.target.includes("-windows-"));
+    if (windows) {
+      if (label !== "main" || typeof tauri?.invoke !== "function") throw new Error();
+      const result = await invoke<void>("write_clipboard_text", { text });
+      // Tauri serializes Rust's unit result as null. No other payload is a receipt.
+      if (result !== null && result !== undefined) throw new Error();
       return;
     }
     await navigator.clipboard.writeText(text);

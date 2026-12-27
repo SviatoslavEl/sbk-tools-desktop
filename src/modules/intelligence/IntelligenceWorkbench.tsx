@@ -1,4 +1,5 @@
-import { manualCopyHint, writeClipboardText } from "../../lib/clipboard";
+import { manualCopyHint } from "../../lib/clipboard";
+import { useClipboardAction } from "../../hooks/useClipboardAction";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
@@ -202,6 +203,7 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
   const [failedCopyMessage, setFailedCopyMessage] = useState("");
   const failedCopyField = useRef<HTMLTextAreaElement>(null);
   const [manualPrompt, setManualPrompt] = useState("");
+  const clipboard = useClipboardAction(workspaceRoot);
   const [emptyWarning, setEmptyWarning] = useState("");
   const [responseDetails, setResponseDetails] = useState<Omit<IntelligenceAnalysisResult, "text"> | null>(null);
   const [modelContribution, setModelContribution] = useState<ModelResponseContribution | null>(null);
@@ -299,6 +301,7 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
     if (mounted.current) { setExtracting(false); setExtractionStage(null); }
   };
   const cancelPending = (allowRetry = false) => {
+    clipboard.reset();
     setManualPrompt("");
     if (!allowRetry) retryChat.current = null;
     epoch.current++;
@@ -943,10 +946,12 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
     if (sources.length || sourceText || rawResponse || items.length || failedResponseRef.current || wholeProposal || wholeRunFailureRef.current || instruction.trim() && instruction !== generatedInstruction(taskDestinations)) setConfirm({ title: "Очистить окно ИИ?", message: "Из этого окна будут удалены источники, задание, выбор результатов, ответы и подготовленные здесь карточки. Полный черновик КП, включая несохранённые ручные правки блоков, ваши дополнения и ответы на уточнения, также будет удалён. Сохранённая диагностика незавершённого полного прохода и копия неразобранного ответа будут удалены. Уже сохранённые карточки в других инструментах останутся.", run: reset });
     else reset();
   };
-  const copyPrompt = async () => {
+  const copyPrompt = () => {
+    if (clipboard.pending) return;
     if (preparationMethod === "whole-proposal") { setError("У полного черновика отдельные запросы извлечения и проверки. Прежний запрос items не копируется вместо них."); return; }
     if (!taskDestinations.length) { setError("Выберите хотя бы один результат для подготовки."); return; }
     const token = epoch.current;
+    setFailedCopyMessage("");
     setManualPrompt("");
     setNotice("");
     setError("");
@@ -956,29 +961,31 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
       prompt = buildGroundedAnalysisInput(effectiveInstruction(), selectedSources, taskDestinations).prompt;
       if (bytes(prompt) > maxTextBytes) throw new Error("Запрос со схемой превышает 2 МБ. Разделите материалы.");
     } catch (reason) { setError(errorMessage(reason)); return; }
-    try {
-      await writeClipboardText(prompt);
-      if (mounted.current && epoch.current === token) setNotice("Запрос с выбранными текстами и ограничениями фактов скопирован. Буфер обмена содержит тексты документов; передавайте их только выбранному вами сервису.");
-    } catch {
-      if (mounted.current && epoch.current === token) setManualPrompt(prompt);
-    }
+    return clipboard.copy(prompt, { onResult: ok => {
+      if (!mounted.current || epoch.current !== token) return;
+      if (ok) setNotice("Запрос с выбранными текстами и ограничениями фактов скопирован. Буфер обмена содержит тексты документов; передавайте их только выбранному вами сервису.");
+      else setManualPrompt(prompt);
+    } });
   };
-  const copyFailedResponse = async () => {
+  const copyFailedResponse = () => {
     const retained = failedResponseRef.current, token = epoch.current;
-    if (!retained) return;
+    if (!retained || clipboard.pending) return;
     setFailedCopyMessage("");
-    try {
-      await writeClipboardText(retained.raw);
-      if (mounted.current && epoch.current === token && failedResponseRef.current === retained) setFailedCopyMessage("Исходный неразобранный ответ скопирован без изменений. Он может содержать данные документов; передавайте его только выбранному вами сервису.");
-    } catch {
+    setManualPrompt("");
+    setNotice("");
+    return clipboard.copy(retained.raw, { onResult: ok => {
       if (!mounted.current || epoch.current !== token || failedResponseRef.current !== retained) return;
+      if (ok) {
+        setFailedCopyMessage("Исходный неразобранный ответ скопирован без изменений. Он может содержать данные документов; передавайте его только выбранному вами сервису.");
+        return;
+      }
       const field = failedCopyField.current;
       const details = field?.closest("details");
       if (details) details.open = true;
       field?.focus();
       field?.select();
       setFailedCopyMessage(manualCopyHint);
-    }
+    } });
   };
   const reviewFinding = (itemId: string, findingId: string, checked: boolean) => {
     cancelPending(); setError(""); const previous = evidenceCurrent.current.reviewedFindings; const next = { ...previous, [itemId]: checked ? [...new Set([...(previous[itemId] || []), findingId])] : (previous[itemId] || []).filter((id) => id !== findingId) }; evidenceCurrent.current = { ...evidenceCurrent.current, reviewedFindings: next }; setReviewedFindings(next);
@@ -1408,7 +1415,7 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
       <details><summary>Почему ответ не разобран</summary><p>{failedResponse.message}</p>{failedResponse.issues.length > 0 && <ul>{failedResponse.issues.map((issue, index) => <li key={index}>{sourceReferenceMessage(issue)}</li>)}</ul>}{failedResponse.moreIssues && <p>Показаны первые 12 проблемных ссылок. Полный ответ сохранён без сокращения.</p>}</details>
       <details><summary>Источники этой попытки ({failedResponse.sources.length})</summary><p>Снимок названий и ссылок на момент запроса, без текста документов. Изменения текущих источников его не меняют.</p><ul aria-label="Источники сохранённой попытки">{failedResponse.sources.map((source) => <li key={source.id}><span>{source.name}</span>{source.nameTruncated && <span> · имя сокращено для показа</span>}<code>{source.id}</code></li>)}</ul></details>
       <details open={Boolean(failedResponse.stage) && failedResponse.raw !== rawResponse}><summary>Исходный неразобранный ответ — без изменений</summary><textarea ref={failedCopyField} id="iw-failed-response" aria-label="Исходный неразобранный ответ" rows={6} readOnly value={failedResponse.raw} /></details>
-      <div className="iw-actions"><button type="button" className="secondary" onClick={() => void copyFailedResponse()}>Скопировать исходный ответ</button><button type="button" className="secondary" onClick={() => { setConnectionOpen(true); setOutputFocusRequest((value) => value + 1); }}>Настроить ответ по схеме</button><button type="button" className="secondary" onClick={() => { failedResponseRef.current = null; setFailedResponse(null); setFailedCopyMessage(""); }}>Убрать сохранённую копию</button></div>
+      <div className="iw-actions"><button type="button" className="secondary" disabled={clipboard.pending} onClick={() => void copyFailedResponse()}>Скопировать исходный ответ</button><button type="button" className="secondary" onClick={() => { setConnectionOpen(true); setOutputFocusRequest((value) => value + 1); }}>Настроить ответ по схеме</button><button type="button" className="secondary" onClick={() => { clipboard.reset(); failedResponseRef.current = null; setFailedResponse(null); setFailedCopyMessage(""); }}>Убрать сохранённую копию</button></div>
       {failedCopyMessage && <p role="status">{failedCopyMessage}</p>}
       <p className="help-text">Настройка только открывает выбор формата, не меняет подключение и не отправляет документы. Для повтора проверьте отмеченные сейчас источники и подготовьте результат основной кнопкой задания. Автоматической замены ссылок нет.</p>
     </section>}
@@ -1474,7 +1481,7 @@ export function IntelligenceWorkbench({ active = true, workspaceRoot, onTransfer
             </>}
           </div>
         </details>}
-        <details className="iw-raw-response" open={Boolean(emptyWarning) || rawResponseOpen} onToggle={(event) => setRawResponseOpen(event.currentTarget.open)}><summary>{method === "whole-proposal" ? "Ручной JSON items — отдельный прежний формат" : "Ответ модели / вставить готовый ответ"}</summary><p className="help-text">{method === "whole-proposal" ? "Это не формат полного черновика по семи областям. Его ответы доступны отдельно по блокам; ручной items не используется для их восстановления. Для прежнего ручного разбора выберите другой способ подготовки." : "Можно использовать ответ другой модели. Нужен JSON с массивом items. Формат и названия полей включены в текст запроса."}</p><textarea id="iw-response" rows={8} maxLength={maxTextBytes} value={rawResponse} placeholder={'{"items": [{"destination": "procurement", "title": "Закупка", "fields": {"name": "…"}}]}'} onChange={(event) => { if (bytes(event.target.value) > maxTextBytes) { setError("Ответ не должен превышать 2 МБ."); return; } cancelPending(); setRawResponse(event.target.value); setResultStale(true); setEmptyWarning(""); setResponseDetails(null); }} /><div className="iw-actions"><button type="button" className="secondary" disabled={method === "whole-proposal" || preparingResponse || !rawResponse.trim() || !taskDestinations.length} onClick={focusBeforeConfirmation(requestParse)}>Разобрать ответ</button><button type="button" className="secondary" disabled={method === "whole-proposal" || !taskDestinations.length} onClick={() => void copyPrompt()}>Скопировать запрос для другой модели</button></div>
+        <details className="iw-raw-response" open={Boolean(emptyWarning) || rawResponseOpen} onToggle={(event) => setRawResponseOpen(event.currentTarget.open)}><summary>{method === "whole-proposal" ? "Ручной JSON items — отдельный прежний формат" : "Ответ модели / вставить готовый ответ"}</summary><p className="help-text">{method === "whole-proposal" ? "Это не формат полного черновика по семи областям. Его ответы доступны отдельно по блокам; ручной items не используется для их восстановления. Для прежнего ручного разбора выберите другой способ подготовки." : "Можно использовать ответ другой модели. Нужен JSON с массивом items. Формат и названия полей включены в текст запроса."}</p><textarea id="iw-response" rows={8} maxLength={maxTextBytes} value={rawResponse} placeholder={'{"items": [{"destination": "procurement", "title": "Закупка", "fields": {"name": "…"}}]}'} onChange={(event) => { if (bytes(event.target.value) > maxTextBytes) { setError("Ответ не должен превышать 2 МБ."); return; } cancelPending(); setRawResponse(event.target.value); setResultStale(true); setEmptyWarning(""); setResponseDetails(null); }} /><div className="iw-actions"><button type="button" className="secondary" disabled={method === "whole-proposal" || preparingResponse || !rawResponse.trim() || !taskDestinations.length} onClick={focusBeforeConfirmation(requestParse)}>Разобрать ответ</button><button type="button" className="secondary" disabled={clipboard.pending || method === "whole-proposal" || !taskDestinations.length} onClick={() => void copyPrompt()}>Скопировать запрос для другой модели</button></div>
           {manualPrompt && <div>
             <p className="notice error" role="alert">{manualCopyHint} Запрос содержит тексты документов.</p>
             <textarea id="iw-manual-prompt" aria-label="Запрос для ручного копирования" rows={6} readOnly autoFocus

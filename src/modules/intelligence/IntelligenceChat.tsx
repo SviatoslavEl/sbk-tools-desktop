@@ -1,4 +1,5 @@
-import { manualCopyHint, writeClipboardText } from "../../lib/clipboard";
+import { useClipboardAction } from "../../hooks/useClipboardAction";
+import { manualCopyHint } from "../../lib/clipboard";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ToolIcon, type ToolIconName } from "../../components/ToolIcon";
 import { ConfirmDialog, Dialog } from "../../components/Dialog";
@@ -108,7 +109,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
     document.addEventListener("pointerdown", outside, true);
     return () => document.removeEventListener("pointerdown", outside, true);
   }, []);
-  const [copied, setCopied] = useState("");
+  const clipboard = useClipboardAction(threadId, workspaceRoot);
   const [historyOpen, setHistoryOpen] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
@@ -325,12 +326,6 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
     const target = returnTarget(id);
     await addToDraft(target, [referenceFor(doc)]);
     selectThread(id, viewFor(target));
-  };
-  const copy = async (id: string, text: string) => {
-    setCopied("");
-    setError((message) => message === manualCopyHint ? "" : message);
-    try { await writeClipboardText(text); setCopied(id); }
-    catch { setError(manualCopyHint); }
   };
   const stop = async () => {
     const id = request.current;
@@ -556,7 +551,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
             {exchange.truncated && <p className="help-text">Ответ достиг предела модели. Попросите продолжить.</p>}
             <div className="iw-chat-utilities">
               {exchange.elapsedMs !== undefined && <span>{(exchange.elapsedMs / 1000).toLocaleString("ru", { maximumFractionDigits: 1 })} с</span>}
-              <button type="button" onClick={() => void copy(exchange.id, exchange.answer)}>{copied === exchange.id ? "Скопировано" : "Копировать"}</button>
+              <button type="button" disabled={clipboard.pending} onClick={() => void clipboard.copy(exchange.answer, { id: exchange.id })}>{clipboard.copied && clipboard.id === exchange.id ? "Скопировано" : "Копировать"}</button>
               {modelReady && !archived && <button type="button" disabled={busy || taskBusy} title="Повторить запрос в копии чата" onClick={() => void branch(index, true)}>Повторить</button>}
             </div>
             {modelReady && !archived && exchange.actions.length > 0 && <div className="iw-chat-actions">
@@ -590,6 +585,7 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
       {archived ? <footer className="iw-chat-archived">{selected && <><span>Чат в архиве</span><button type="button" className="secondary" disabled={busy} onClick={() => void changeThread(selected, { archived: false })}>Вернуть из архива</button></>}</footer> : <form className="iw-chat-composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
         <div className="iw-chat-alerts">
           {storageError && <p className="iw-chat-error" role="alert">{storageError}</p>}
+          {clipboard.failed && !showSources && exchanges.some(item => item.id === clipboard.id) && <p className="iw-chat-error" role="alert">{manualCopyHint}</p>}
           {error && !showSources && <p className="iw-chat-error" role="alert">{error}</p>}
           {notice && <p className="iw-chat-scope" role="status">{notice}</p>}
           {taskBusy && task && !currentTask && <div className="iw-chat-actions">
@@ -674,7 +670,8 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
       </div>
       <footer className="dialog-actions">
         <button type="button" className="secondary" onClick={() => setUnsaved(undefined)}>Закрыть</button>
-        <button type="button" className="primary" onClick={() => void copy(unsaved.id, unsaved.answer)}>{copied === unsaved.id ? "Скопировано" : "Скопировать ответ"}</button>
+        {clipboard.failed && clipboard.id === unsaved.id && <p className="iw-chat-error" role="alert">{manualCopyHint}</p>}
+        <button type="button" className="primary" disabled={clipboard.pending} onClick={() => void clipboard.copy(unsaved.answer, { id: unsaved.id })}>{clipboard.copied && clipboard.id === unsaved.id ? "Скопировано" : "Скопировать ответ"}</button>
       </footer>
     </Dialog>}
     {showSources && <ChatSources key={threadId} changedFiles={changedFiles} files={allFiles} selected={files} projectFiles={project?.files || []} error={error} disabled={busy}

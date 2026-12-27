@@ -130,6 +130,17 @@ class SecureWorkspace:
             os.fsync(stream.fileno())
         if os.name != "nt":
             journal.chmod(0o600)
+        # The CLI may run in a packaged subprocess with a different PID.
+        # Hand the parent only the identity, never an arbitrary path. Finish
+        # the line before the caller can open or populate the output part.
+        receipt = os.environ.get("SCANDOCUMENT_PART_RECEIPT")
+        if receipt:
+            try:
+                with Path(receipt).open("ab") as stream:
+                    stream.write(f"{pid}-{token}\n".encode("ascii"))
+            except OSError:
+                journal.unlink(missing_ok=True)
+                raise
         return partial, journal
 
     @staticmethod

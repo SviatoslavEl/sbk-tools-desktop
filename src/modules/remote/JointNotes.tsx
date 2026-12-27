@@ -1,4 +1,4 @@
-import { writeClipboardText } from "../../lib/clipboard";
+import { useClipboardAction } from "../../hooks/useClipboardAction";
 import { useState } from "react";
 import { ToolIcon } from "../../components/ToolIcon";
 import "./jointNotes.css";
@@ -46,20 +46,13 @@ function NewTask({ add }: { add: (text: string) => void }) {
 }
 
 function CopyMemo({ summary }: { summary: string }) {
-  const [copied, setCopied] = useState<boolean>();
-  async function copy() {
-    setCopied(undefined);
-    try {
-      await writeClipboardText(summary);
-      setCopied(true);
-    } catch { setCopied(false); }
-  }
+  const clipboard = useClipboardAction(summary);
   return <>
     <div className="jn-row jn-copy">
-      <button type="button" className="secondary small" disabled={!summary} onClick={copy}>Скопировать итог</button>
-      <small role="status">{copied === true ? "Скопировано" : copied === false ? "Скопируйте текст вручную." : ""}</small>
+      <button type="button" className="secondary small" disabled={!summary || clipboard.pending} onClick={() => clipboard.copy(summary)}>Скопировать итог</button>
+      <small role="status">{clipboard.copied ? "Скопировано" : clipboard.failed ? "Скопируйте текст вручную." : ""}</small>
     </div>
-    {copied === false && <textarea readOnly rows={3} value={summary} aria-label="Итог для копирования"
+    {clipboard.failed && <textarea readOnly rows={3} value={summary} aria-label="Итог для копирования"
       autoFocus onFocus={event => event.currentTarget.select()} />}
   </>;
 }

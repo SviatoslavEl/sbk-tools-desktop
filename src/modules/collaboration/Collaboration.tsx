@@ -1,4 +1,4 @@
-import { writeClipboardText } from "../../lib/clipboard";
+import { useClipboardAction } from "../../hooks/useClipboardAction";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "../../components/Dialog";
 import { ToolIcon } from "../../components/ToolIcon";
@@ -149,9 +149,7 @@ function PairPanel({ session }: { session: ReturnType<typeof useSession> }) {
   const address = draftAddress ?? saved;
   const [addressError, setAddressError] = useState("");
   const [checking, setChecking] = useState(false);
-  const [copied, setCopied] = useState("");
-  const [copying, setCopying] = useState(false);
-  const pendingCopy = useRef<string | null>(null);
+  const clipboard = useClipboardAction(view?.code, paused);
   const codeField = useRef<HTMLInputElement>(null);
   const reading = online && !paused && !view;
   useEffect(() => {
@@ -181,30 +179,9 @@ function PairPanel({ session }: { session: ReturnType<typeof useSession> }) {
   useEffect(() => {
     if (view) setCode("");
   }, [Boolean(view)]);
-  useEffect(() => {
-    pendingCopy.current = null;
-    setCopying(false);
-    setCopied("");
-    return () => { pendingCopy.current = null; };
-  }, [view?.code]);
-  async function copy() {
-    if (!view?.code || pendingCopy.current || networkAccessIsPaused()) return;
-    pendingCopy.current = view.code;
-    setCopying(true);
-    setCopied("");
-    try {
-      await writeClipboardText(view.code);
-      if (pendingCopy.current === view.code) setCopied("Код скопирован");
-    } catch {
-      if (pendingCopy.current !== view.code) return;
-      codeField.current?.select();
-      setCopied("Скопируйте выделенный код вручную");
-    } finally {
-      if (pendingCopy.current === view.code) {
-        pendingCopy.current = null;
-        setCopying(false);
-      }
-    }
+  function copy() {
+    if (!view?.code || networkAccessIsPaused()) return;
+    return clipboard.copy(view.code, { onResult: ok => { if (!ok) codeField.current?.select(); } });
   }
   if (!isDesktopRuntime()) return <p className="notice">Откройте раздел в настольном приложении СБК.</p>;
   const offline = paused || busy;
@@ -262,9 +239,10 @@ function PairPanel({ session }: { session: ReturnType<typeof useSession> }) {
         <p>Передайте код только тому, с кем будете работать. Код даёт доступ к переписке этого сеанса.</p>
         <div className="co-code">
           <input ref={codeField} readOnly aria-label="Код приглашения" value={view.code} onFocus={e => e.currentTarget.select()} />
-          <button type="button" className="primary" disabled={copying || offline} onClick={e => { if (e.detail < 2) void copy(); }}>Скопировать</button>
+          <button type="button" className="primary" disabled={clipboard.pending || offline} onClick={e => { if (e.detail < 2) void copy(); }}>Скопировать</button>
         </div>
-        <p role="status">{copying ? "Копируем код…" : copied || "Ожидаем запрос второго участника…"}</p>
+        <p role="status">{clipboard.pending ? "Копируем код…" : clipboard.copied ? "Код скопирован" :
+          clipboard.failed ? "Скопируйте выделенный код вручную" : "Ожидаем запрос второго участника…"}</p>
       </> : view.phase === "request" ? <>
         <h2><bdi>{view.peer}</bdi> просит подключиться</h2>
         <p>Имя указал участник. До подтверждения сверьте с ним номер запроса <strong>{view.verification}</strong>.</p>
