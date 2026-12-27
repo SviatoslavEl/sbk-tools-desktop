@@ -79,7 +79,10 @@ pub(crate) struct Workspace {
     pub(crate) portable: bool,
     pub(crate) configured: bool,
     pub(crate) warning: Option<String>,
+    // Initial state used only by the startup path. Current access is derived
+    // from the recovery notice and refreshed after successful validation.
     pub(crate) recovery_view: bool,
+    recovery_notice: Mutex<Option<String>>,
     pub(crate) writable: bool,
     access_controlled: AtomicBool,
     editor_lease: Mutex<EditorLease>,
@@ -1223,6 +1226,7 @@ pub(crate) fn open_workspace_at(
         backup_secret: Mutex::new(None),
         portable,
         configured,
+        recovery_notice: Mutex::new(if recovery_view { warning.take() } else { None }),
         warning,
         recovery_view,
         writable,
@@ -1248,6 +1252,43 @@ fn cleanup_stale_partial_backups(root: &Path) {
 }
 
 impl Workspace {
+    pub(crate) fn recovery_notice(&self) -> Option<String> {
+        self.recovery_notice
+            .lock()
+            .map(|message| message.clone())
+            .unwrap_or_else(|_| Some("Состояние восстановления недоступно".into()))
+    }
+
+    pub(crate) fn can_write(&self) -> bool {
+        (self.writable || self.recovery_view) && self.recovery_notice().is_none()
+    }
+
+    pub(crate) fn refresh_after_restore(&self) -> Result<bool, String> {
+        let mut notice = self
+            .recovery_notice
+            .lock()
+            .map_err(|_| "Состояние восстановления недоступно")?;
+        // An existing viewer can observe a restore that started in a different
+        // process. Remember the failed probe until the whole set is validated.
+        if let Err(message) = check_write_allowed(&self.root) {
+            *notice = Some(message.clone());
+            return Err(message);
+        }
+        if notice.is_none() {
+            return Ok(false);
+        }
+        // Never create a module, claim an editor session, or write a probe on a
+        // read-only reconnect. The ordinary login still has to take both locks.
+        let result = (|| {
+            validate_workspace_layout(&self.root)?;
+            crate::validate_existing_databases(&self.root, true)?;
+            self.refresh_access_control_read_only()?;
+            check_write_allowed(&self.root)
+        })();
+        *notice = result.as_ref().err().cloned();
+        result.map(|()| true)
+    }
+
     pub(crate) fn refresh_access_control_read_only(&self) -> Result<(), String> {
         self.access_controlled
             .store(read_access_control(&self.root)?.is_some(), Ordering::SeqCst);
@@ -1285,11 +1326,9 @@ impl Workspace {
                 "Редактирование разрешено: получена эксклюзивная блокировка общей папки."
             }
             .to_string()
-        } else if self.recovery_view {
-            self.warning.clone().unwrap_or_else(|| {
-                "Запись приостановлена до завершения восстановления.".to_string()
-            })
-        } else if !self.writable {
+        } else if let Some(message) = self.recovery_notice() {
+            message
+        } else if !self.can_write() {
             "Только просмотр и экспорт: файловая система не разрешает запись.".to_string()
         } else if let Some(presence) = &state.presence {
             format!(
@@ -1317,8 +1356,8 @@ impl Workspace {
     }
 
     pub(crate) fn acquire_editor_with_password(&self, password: &str) -> Result<(), String> {
-        check_write_allowed(&self.root)?;
-        if !self.writable {
+        self.refresh_after_restore()?;
+        if !self.can_write() {
             return Err("Файловая система не разрешает запись".to_string());
         }
         let verified = self
@@ -1531,7 +1570,7 @@ impl Workspace {
             return Err(lease.cleanup_error.clone().unwrap_or_else(|| "Общая база открыта только для просмотра. Для изменения нужны права записи на папку и свободная блокировка редактора.".to_string()));
         }
         if let Err(message) = check_write_allowed(&self.root) {
-            if let Ok(mut notice) = self.admin_notice.lock() {
+            if let Ok(mut notice) = self.recovery_notice.lock() {
                 *notice = Some(message.clone());
             }
             let _ = self.release_lease(&mut lease, "Защита восстановления рабочей папки");
@@ -1629,6 +1668,7 @@ impl Workspace {
             configured: true,
             warning: None,
             recovery_view: false,
+            recovery_notice: Mutex::new(None),
             writable: editor,
             access_controlled: AtomicBool::new(false),
             editor_lease: Mutex::new(lease),

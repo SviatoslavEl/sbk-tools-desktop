@@ -490,7 +490,7 @@ fn workspace_health_impl(workspace: &Workspace) -> WorkspaceHealth {
         schema_version: SCHEMA_VERSION,
         root: workspace.root.to_string_lossy().into_owned(),
         available,
-        writable: workspace.writable,
+        writable: workspace.can_write(),
         writable_basis: "last-known-os-access-not-a-write-probe",
         read_latency_ms,
         editor: HealthEditor {
@@ -1052,6 +1052,9 @@ fn reconnect_workspace_read_only(workspace: &Workspace) -> Result<(), String> {
     // Never call acquire_editor/open_workspace here, even when the ordinary
     // workspace password is absent. Reconnection always starts in view mode.
     workspace.release_editor_on_exit()?;
+    if workspace.refresh_after_restore()? {
+        return Ok(());
+    }
     validate_workspace_layout(&workspace.root)?;
     workspace.refresh_access_control_read_only()?;
     for module in MODULES {
@@ -1124,6 +1127,7 @@ fn workspace_info_inner(state: &AppState) -> Result<WorkspaceInfo, String> {
         let _ = workspace.require_editor();
     } else {
         let _ = workspace.retry_pending_editor_release();
+        let _ = workspace.refresh_after_restore();
     }
     let editor = workspace.is_editor();
     let editor_state = workspace.editor_state();
@@ -1145,8 +1149,10 @@ fn workspace_info_inner(state: &AppState) -> Result<WorkspaceInfo, String> {
         root: workspace.root.to_string_lossy().into_owned(),
         portable: workspace.portable,
         configured: workspace.configured,
-        warning: workspace.warning.clone(),
-        writable: workspace.writable,
+        warning: workspace
+            .recovery_notice()
+            .or_else(|| workspace.warning.clone()),
+        writable: workspace.can_write(),
         editor,
         access_controlled: workspace.access_controlled(),
         access_message,
@@ -1301,7 +1307,7 @@ fn request_editor_release(
         .lock()
         .map_err(|_| "Хранилище недоступно".to_string())?;
     let workspace = state.active_workspace()?;
-    if !workspace.writable {
+    if !workspace.can_write() {
         return Err("Нет прав записи в сетевую папку".into());
     }
     if revoke {
@@ -1346,7 +1352,7 @@ fn recover_workspace_editor_session(
         .lock()
         .map_err(|_| "Хранилище недоступно".to_string())?;
     let workspace = state.active_workspace()?;
-    if !workspace.writable {
+    if !workspace.can_write() {
         return Err("Нет прав записи в общую папку".into());
     }
     // Authentication is inside the testable backend boundary, not UI state.
@@ -1380,6 +1386,63 @@ fn set_workspace_location(
     Ok(root)
 }
 
+// SQLite can report integrity_check=ok for a valid database containing only
+// part of the application schema. Preflight the fields used for records,
+// history and (since v2) drafts without creating tables or migrating anything.
+fn validate_restore_schema(
+    connection: &Connection,
+    module: &str,
+    version: i64,
+) -> Result<(), String> {
+    if !(1..=SCHEMA_VERSION).contains(&version) {
+        return Err(format!("Версия базы раздела {module} несовместима"));
+    }
+    for (since, sql) in [
+        (
+            1,
+            "SELECT id,title,payload,archived,created_at,updated_at FROM records LIMIT 0",
+        ),
+        (
+            1,
+            "SELECT id,record_id,action,snapshot,created_at FROM history LIMIT 0",
+        ),
+        (2, "SELECT key,payload,updated_at FROM drafts LIMIT 0"),
+    ] {
+        if version >= since {
+            connection.prepare(sql).map_err(|e| {
+                format!("Не удалось подтвердить структуру базы раздела {module}: {e}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_existing_databases(root: &Path, after_restore: bool) -> Result<(), String> {
+    for module in MODULES {
+        let Some(connection) = open_optional_database_read_only(root, module)? else {
+            continue;
+        };
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        if after_restore {
+            validate_restore_schema(&connection, module, version)?;
+        }
+        if version > SCHEMA_VERSION {
+            return Err(format!(
+                "База раздела {module} создана более новой версией приложения"
+            ));
+        }
+        let integrity: String = connection
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        if integrity != "ok" {
+            return Err(format!("База раздела {module} повреждена: {integrity}"));
+        }
+    }
+    Ok(())
+}
+
 fn configure_workspace_location(selected: &Path, pointer: &Path) -> Result<String, String> {
     let root = if selected
         .file_name()
@@ -1396,25 +1459,7 @@ fn configure_workspace_location(selected: &Path, pointer: &Path) -> Result<Strin
             initialize_module(&root, module)?;
         }
     } else {
-        for module in MODULES {
-            let Some(connection) = open_optional_database_read_only(&root, module)? else {
-                continue;
-            };
-            let version: i64 = connection
-                .query_row("PRAGMA user_version", [], |row| row.get(0))
-                .map_err(|error| error.to_string())?;
-            if version > SCHEMA_VERSION {
-                return Err(format!(
-                    "База раздела {module} создана более новой версией приложения"
-                ));
-            }
-            let integrity: String = connection
-                .query_row("PRAGMA quick_check", [], |row| row.get(0))
-                .map_err(|error| error.to_string())?;
-            if integrity != "ok" {
-                return Err(format!("База раздела {module} повреждена: {integrity}"));
-            }
-        }
+        validate_existing_databases(&root, false)?;
     }
     if let Some(parent) = pointer.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -4902,9 +4947,7 @@ fn validate_sqlite_files(stage: &Path, modules: &[String]) -> Result<(), String>
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        if !(1..=SCHEMA_VERSION).contains(&version) {
-            return Err(format!("Версия базы раздела {module} несовместима"));
-        }
+        validate_restore_schema(&connection, module, version)?;
         let violation: bool = connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",

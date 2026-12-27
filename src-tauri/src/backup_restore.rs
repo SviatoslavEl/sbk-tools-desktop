@@ -37,7 +37,7 @@ pub(crate) fn check_write_allowed(root: &Path) -> Result<(), String> {
                 return Ok(());
             }
             Err(format!(
-                "Восстановление ещё не завершено. Запись отключена. Если операция прервалась, проверьте страховочную копию в backups. Пути к ней и журналу восстановления указаны в {}. Для работы можно выбрать другую папку.",
+                "Восстановление ещё не завершено. Запись отключена. Если операция прервалась, проверьте страховочную копию в backups. Если в {} есть файл операции, в нём указаны пути к копии и журналу восстановления. Для работы можно выбрать другую папку.",
                 path.display()
             ))
         }
@@ -53,6 +53,7 @@ pub(crate) fn check_write_allowed(root: &Path) -> Result<(), String> {
 struct RestoreClaim {
     directory: PathBuf,
     file: PathBuf,
+    expected: Vec<u8>,
 }
 
 impl RestoreClaim {
@@ -61,25 +62,52 @@ impl RestoreClaim {
         let prepared = stage.join("claim");
         let name = format!("{}.json", uuid::Uuid::new_v4());
         let info = serde_json::json!({"journal":journal, "safetyBackup":backup});
-        crate::atomic_write(
-            &prepared.join(&name),
-            &serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?,
-        )?;
+        let expected = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
+        crate::atomic_write(&prepared.join(&name), &expected)?;
         check_write_allowed(root)?;
         // remove_dir can remove an empty shell only, never a live claim.
         if directory.is_dir() {
             fs::remove_dir(&directory)
                 .map_err(|e| format!("Не удалось подготовить защиту восстановления: {e}"))?;
         }
-        crate::publication::publish_no_replace(&prepared, &directory)
-            .map_err(|e| format!("Не удалось защитить рабочую папку перед восстановлением: {e}"))?;
-        Ok(Self {
+        let result = crate::publication::publish_no_replace(&prepared, &directory);
+        let claim = Self {
             file: directory.join(name),
             directory,
-        })
+            expected,
+        };
+        claim.confirm_publication(result)
+    }
+
+    fn confirm_publication(self, result: std::io::Result<()>) -> Result<Self, String> {
+        if let Err(error) = result {
+            // SMB can lose a successful reply. No live move has been attempted
+            // yet. Only retire our own confirmed claim, never a competing one.
+            let reason = self.finish().err().unwrap_or_default();
+            return Err(format!(
+                "Не удалось подтвердить защиту рабочей папки. Замена данных не начиналась. {error} {reason}"
+            ));
+        }
+        self.check_identity()?;
+        Ok(self)
+    }
+
+    fn check_identity(&self) -> Result<(), String> {
+        if !fs::symlink_metadata(&self.directory).is_ok_and(|m| m.is_dir())
+            || !fs::symlink_metadata(&self.file)
+                .is_ok_and(|m| m.is_file() && m.len() == self.expected.len() as u64)
+            || !fs::read(&self.file).is_ok_and(|bytes| bytes == self.expected)
+        {
+            return Err(format!(
+                "Не удалось подтвердить принадлежность журнала в {}. Проверьте подключение и журнал восстановления.",
+                self.directory.display()
+            ));
+        }
+        Ok(())
     }
 
     fn finish(self) -> Result<(), String> {
+        self.check_identity()?;
         fs::remove_file(&self.file).map_err(|e| {
             format!(
                 "Не удалось снять защиту восстановления в {}: {e}",
@@ -87,7 +115,9 @@ impl RestoreClaim {
             )
         })?;
         let _ = fs::remove_dir(&self.directory);
-        Ok(())
+        // Keep the stage and report the remaining block if the folder contains
+        // another entry. In particular, never remove an unrelated journal.
+        check_write_allowed(self.directory.parent().ok_or("Недоступна рабочая папка")?)
     }
 }
 
@@ -124,6 +154,32 @@ struct Swap {
     existed: bool,
     moved_old: bool,
     installed_new: bool,
+}
+
+impl Swap {
+    // Rename acknowledgements alone cannot describe the on-disk state after
+    // loss of connectivity. A null flag means that the path is inconclusive.
+    fn observed(&self) -> serde_json::Value {
+        let directory = |path: &Path| match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => Some(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+            _ => None,
+        };
+        let target = directory(&self.target);
+        let original = directory(&self.original);
+        let staged = directory(&self.staged);
+        let rejected = directory(&self.rejected);
+        let installed = match (target, staged, rejected) {
+            (Some(false), _, _) | (_, Some(true), _) | (_, _, Some(true)) => Some(false),
+            (Some(true), Some(false), Some(false)) if original == Some(self.existed) => Some(true),
+            _ => None,
+        };
+        let mut item = serde_json::json!(self);
+        item["moved_old"] = serde_json::json!(original);
+        item["installed_new"] = serde_json::json!(installed);
+        item["observed"] = serde_json::json!({"target":target,"original":original,"staged":staged,"rejected":rejected});
+        item
+    }
 }
 
 impl RestoreStage {
@@ -181,8 +237,11 @@ impl RestoreStage {
             &journal,
             &serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?,
         )?;
-        let claim = RestoreClaim::begin(&self.root, &self.path, &journal, safety_backup)?;
+        // Preserve the journal even when publication succeeded on the server
+        // but the client never received its acknowledgement.
         self.cleanup = false;
+        let claim = RestoreClaim::begin(&self.root, &self.path, &journal, safety_backup)
+            .map_err(|e| format!("{e} Журнал восстановления: {}", journal.display()))?;
         for index in 0..swaps.len() {
             let applied = (|| {
                 let swap = &mut swaps[index];
@@ -244,7 +303,8 @@ impl RestoreStage {
                 } else {
                     format!("Откат не завершён: {}", failures.join("; "))
                 };
-                let record = serde_json::json!({"status": "failed", "error": error, "rollback": rollback_status, "safetyBackup": safety_backup, "replacements": swaps});
+                let replacements: Vec<_> = swaps.iter().map(Swap::observed).collect();
+                let record = serde_json::json!({"status": "failed", "error": error, "rollback": rollback_status, "safetyBackup": safety_backup, "replacements": replacements});
                 // Keep the prepared path map even if writing the failure report
                 // fails; never replace the only recovery journal.
                 let journal_error = crate::atomic_write(
@@ -263,7 +323,7 @@ impl RestoreStage {
         }
         claim
             .finish()
-            .map_err(|e| format!("Данные заменены. {e}. Страховочная копия: {safety_backup}"))?;
+            .map_err(|e| format!("Данные заменены. {e} Журнал восстановления: {}. Страховочная копия: {safety_backup}", journal.display()))?;
         self.cleanup = true;
         Ok(())
     }
@@ -458,6 +518,81 @@ mod tests {
         assert!(check_write_allowed(&workspace).is_err());
         drop(stage);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lost_publish_reply_retires_only_the_original_unmodified_claim() {
+        for replaced in [false, true] {
+            let (root, stage, _) = fixture();
+            let workspace = root.join("workspace");
+            let journal = stage.path.join("restore-recovery.json");
+            let claim = RestoreClaim::begin(&workspace, &stage.path, &journal, "backup").unwrap();
+            let identity = claim.file.clone();
+            if replaced {
+                fs::write(&identity, b"other journal").unwrap();
+            }
+            assert!(
+                claim
+                    .confirm_publication(Err(std::io::Error::other("lost reply")))
+                    .is_err()
+            );
+            if replaced {
+                assert_eq!(fs::read(identity).unwrap(), b"other journal");
+                assert!(check_write_allowed(&workspace).is_err());
+            } else {
+                check_write_allowed(&workspace).unwrap();
+            }
+            drop(stage);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn unrelated_metadata_keeps_the_journal_and_never_reports_hidden_success() {
+        let (root, mut stage, replacements) = fixture();
+        let other = root.join("workspace").join(PENDING).join(".DS_Store");
+        let reason = stage
+            .install_with(replacements, "backup", &mut |from, to| {
+                if !other.exists() {
+                    fs::write(&other, b"keep")?;
+                }
+                crate::publication::publish_no_replace(from, to)
+            })
+            .unwrap_err();
+        drop(stage);
+        assert!(reason.contains("Данные заменены"));
+        assert!(root.join("stage/restore-recovery.json").is_file());
+        assert_eq!(fs::read(other).unwrap(), b"keep");
+        assert!(check_write_allowed(&root.join("workspace")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_move_report_describes_the_actual_paths_after_a_lost_reply() {
+        for lost in [1, 2] {
+            let (root, mut stage, replacements) = fixture();
+            let mut count = 0;
+            stage
+                .install_with(replacements, "backup", &mut |from, to| {
+                    count += 1;
+                    crate::publication::publish_no_replace(from, to)?;
+                    if count == lost {
+                        return Err(std::io::Error::other("lost reply"));
+                    }
+                    Ok(())
+                })
+                .unwrap_err();
+            drop(stage);
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read(root.join("stage/restore-failure.json")).unwrap())
+                    .unwrap();
+            let first = &report["replacements"][0];
+            assert_eq!(first["moved_old"], true);
+            assert_eq!(first["installed_new"], lost == 2);
+            assert_eq!(first["observed"]["target"], lost == 2);
+            assert!(check_write_allowed(&root.join("workspace")).is_err());
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

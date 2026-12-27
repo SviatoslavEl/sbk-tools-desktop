@@ -1319,6 +1319,7 @@ fn interrupted_restore_prevents_writes_and_initialization_after_restart_but_pres
 #[test]
 fn unknown_restore_state_stops_writes_without_claiming_data_corruption() {
     let (root, editor) = fixture("restore-unreadable");
+    linked_example(&root);
     let path = root.join(".sbk-restore-pending");
     fs::write(&path, b"unexpected file").unwrap();
     let reason = editor.require_editor().unwrap_err();
@@ -1331,4 +1332,100 @@ fn unknown_restore_state_stops_writes_without_claiming_data_corruption() {
     editor.require_editor().unwrap();
     drop(editor);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn restored_viewer_rechecks_databases_and_current_password_before_explicit_login() {
+    let (root, editor) = fixture("restore-reconnect");
+    linked_example(&root);
+    let key = "synthetic restore passphrase";
+    editor.set_access_password("", key).unwrap();
+    editor.release_editor_on_exit().unwrap();
+    drop(editor);
+    let pending = root.join(".sbk-restore-pending");
+    fs::create_dir(&pending).unwrap();
+    fs::write(pending.join("test.json"), b"{}").unwrap();
+    let viewer = workspace::open_workspace_at(root.clone(), false, true).unwrap();
+    assert!(!viewer.can_write());
+    assert!(reconnect_workspace_read_only(&viewer).is_err());
+    let saved = root.with_extension("rollback");
+    let file = root.join("staff/data.sqlite3");
+    fs::rename(&file, &saved).unwrap();
+    fs::remove_file(pending.join("test.json")).unwrap();
+    assert!(reconnect_workspace_read_only(&viewer).is_err());
+    assert!(viewer.acquire_editor_with_password(key).is_err());
+    assert!(!file.exists());
+    fs::write(&file, b"invalid").unwrap();
+    assert!(viewer.acquire_editor_with_password(key).is_err());
+    assert!(!viewer.can_write());
+    fs::remove_file(&file).unwrap();
+    fs::rename(&saved, &file).unwrap();
+    let snapshot_before = snapshot(&root);
+    reconnect_workspace_read_only(&viewer).unwrap();
+    assert_eq!(snapshot(&root), snapshot_before);
+    assert!(viewer.can_write() && !viewer.is_editor());
+    assert!(viewer.recovery_notice().is_none());
+    assert!(viewer.acquire_editor_with_password("").is_err());
+    viewer.acquire_editor_with_password(key).unwrap();
+    viewer.require_editor().unwrap();
+    drop(viewer);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn existing_viewer_remembers_restore_until_all_modules_are_readable() {
+    for reconnect in [false, true] {
+        let (root, editor) = fixture("restore-existing-viewer");
+        linked_example(&root);
+        let viewer = workspace::open_workspace_at(root.clone(), false, true).unwrap();
+        assert!(viewer.can_write() && !viewer.is_editor());
+        editor.release_editor_on_exit().unwrap();
+        let marker = root.join(".sbk-restore-pending");
+        fs::create_dir(&marker).unwrap();
+        fs::write(marker.join("op.json"), b"{}").unwrap();
+        if reconnect {
+            assert!(reconnect_workspace_read_only(&viewer).is_err());
+        } else {
+            assert!(viewer.acquire_editor_with_password("").is_err());
+        }
+        assert!(!viewer.can_write());
+        let database = root.join("staff/data.sqlite3");
+        let saved = root.with_extension("original");
+        fs::rename(&database, &saved).unwrap();
+        fs::write(&database, b"invalid").unwrap();
+        fs::remove_file(marker.join("op.json")).unwrap();
+        assert!(reconnect_workspace_read_only(&viewer).is_err());
+        assert!(viewer.acquire_editor_with_password("").is_err());
+        assert!(!viewer.is_editor());
+        fs::remove_file(&database).unwrap();
+        fs::rename(saved, &database).unwrap();
+        reconnect_workspace_read_only(&viewer).unwrap();
+        assert!(viewer.can_write() && !viewer.is_editor());
+        viewer.acquire_editor_with_password("").unwrap();
+        drop(viewer);
+        drop(editor);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn restore_rejects_valid_sqlite_with_missing_fields_and_supports_v1_without_drafts() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE records(id TEXT); CREATE TABLE history(id INTEGER);")
+        .unwrap();
+    assert!(validate_restore_schema(&db, "staff", 1).is_err());
+    db.execute_batch(
+        "DROP TABLE records; CREATE TABLE records(id,title,payload,archived,created_at,updated_at)",
+    )
+    .unwrap();
+    assert!(validate_restore_schema(&db, "staff", 1).is_err());
+    db.execute_batch(
+        "DROP TABLE history; CREATE TABLE history(id,record_id,action,snapshot,created_at)",
+    )
+    .unwrap();
+    validate_restore_schema(&db, "staff", 1).unwrap();
+    assert!(validate_restore_schema(&db, "staff", 2).is_err());
+    db.execute_batch("CREATE TABLE drafts(key,payload,updated_at)")
+        .unwrap();
+    validate_restore_schema(&db, "staff", 3).unwrap();
 }
