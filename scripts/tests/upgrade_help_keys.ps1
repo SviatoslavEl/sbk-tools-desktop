@@ -146,6 +146,17 @@ function Test-LongSearch([string]$Mode) {
         $field = Find-HelpItem 'Номер процедуры' $edit
         $actual = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
         if ($actual -cne ('Процедура {0:000}' -f $number)) { throw "Wrong tender for row $number" }
+        $titleField = Find-HelpItem 'Название *' $edit
+        if ($titleField.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne ('Учебная заявка {0:000}' -f $number)) {
+            throw "Wrong title for tender $number"
+        }
+        if ($field.Current.IsEnabled -ne ($Mode -eq 'editor') -or $titleField.Current.IsEnabled -ne ($Mode -eq 'editor')) {
+            throw "Unexpected permissions for tender $number"
+        }
+        if ($Mode -eq 'editor') {
+            if (!(Find-HelpItem 'Сохранить закупку' $button).Current.IsEnabled) { throw 'Save blocked in the editor' }
+        } else { Find-HelpItem 'Сохранить закупку' $button -Gone }
+        Write-Host "PASS help $Mode search $number exact title, field permissions and Save state"
         Invoke-HelpItem $card
         Find-HelpItem $card $button -Gone
         Write-Host "PASS help $Mode search 301 tenders, ordered 100 unique titles, focused row $number, offscreen before focus=$wasOutside, Enter exact procedure and close"

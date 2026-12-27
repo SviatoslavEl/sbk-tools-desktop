@@ -672,6 +672,39 @@ function Set-InteractionOwner([ValidateSet('Новый пароль владел
     [Windows.Forms.SendKeys]::SendWait($temporarySecret)
     Start-Sleep -Milliseconds 200
 }
+function Get-InteractionDiagnosticsCommand {
+    # The application toolbar and the dialog header share this accessible name.
+    # Walk from the payment close button to the nearest common ancestor of
+    # the two header controls; do not broaden the search to the document.
+    $label = 'Связь и диагностика'
+    $filter = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$label),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$button))
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $anchor = Wait-InteractionState 'Закрыть окно «Внести оплату»'
+        Assert-PaymentOwner $anchor
+        $parent = $anchor
+        try {
+            for ($depth=1; $depth -le 6; $depth++) {
+                $parent = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($parent)
+                if (!$parent -or $parent.Current.ControlType -eq [Windows.Automation.ControlType]::Document -or
+                    $parent.Current.NativeWindowHandle -eq $handle.ToInt32()) { break }
+                $found = @($parent.FindAll($scope,$filter) | Where-Object {
+                    $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and !$_.Current.BoundingRectangle.IsEmpty
+                })
+                if ($found.Count -eq 1) {
+                    Assert-PaymentOwner $found[0]
+                    Write-Host "QA_PAYMENT_DIAGNOSTICS near payment close, depth=$depth bounds=$($found[0].Current.BoundingRectangle)"
+                    return $found[0]
+                }
+                if ($found.Count -gt 1 -or $parent.Current.Name -ceq 'Внести оплату') { break }
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 140
+    } while ($clock.Elapsed.TotalSeconds -lt 6)
+    throw 'BLOCKED payment: could not isolate the diagnostics button in the payment dialog'
+}
 function Show-InteractionDiagnostics([switch]$Close) {
     $dismiss = 'Закрыть окно «Связь и диагностика»'
     if ($Close) {
@@ -679,10 +712,12 @@ function Show-InteractionDiagnostics([switch]$Close) {
         Wait-PaymentNode $dismiss $button -Gone
         $null = Wait-PaymentNode 'Закрыть окно «Внести оплату»' $button
     } else {
-        $null = Wait-PaymentNode 'Закрыть окно «Внести оплату»' $button
-        $null = Wait-InteractionState 'Связь и диагностика'
-        Invoke-PaymentNode 'Связь и диагностика' $button
-        $null = Wait-PaymentNode $dismiss $button
+        Wait-PaymentNode $dismiss $button -Gone
+        $command = Get-InteractionDiagnosticsCommand
+        $invoke = $command.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+        Assert-PaymentOwner $command
+        $invoke.Invoke()
+        $null = Wait-PaymentNode $dismiss $button -Enabled
     }
 }
 function Assert-InteractionDraft([ValidateSet('editor','viewer','regained')][string]$State) {

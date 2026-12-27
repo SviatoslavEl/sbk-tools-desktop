@@ -202,7 +202,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Extended
       - name: Drag a test stamp in both roles and guard the converter against a second dialog
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -NativeGestures
       - name: Check packaged OCR on synthetic pages in ASCII and Cyrillic folders
@@ -238,11 +238,11 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_payments_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Suite ${{ env.ONLY_NATIVE_DIALOGS == 'true' && 'Interactions' || 'All' }}
       - name: Exercise local analysis dialogs with synthetic DOC and XLSX
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: pwsh
         run: python -I scripts/tests/upgrade_ai_analysis.py
       - name: Check company documents on a separate fixture
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Extra
       - name: Verify status details, concurrent changes and restart
@@ -257,6 +257,14 @@ jobs:
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_access.ps1 -Revision $env:CANDIDATE_COMMIT -Mirror
+      - name: Exercise local settings, owner panel and focus at multiple window sizes
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: powershell.exe -NoProfile -STA -File ./scripts/tests/upgrade_settings_input.ps1
+      - name: Check the tender package and source data in a separate workspace
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_procurement.ps1 -Extra
       - name: Save synthetic proposal checks
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

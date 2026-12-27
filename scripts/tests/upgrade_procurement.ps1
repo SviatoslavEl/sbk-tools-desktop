@@ -1,5 +1,6 @@
 ﻿# Windows PowerShell 5.1. A separate installed-app step after upgrade_probe.ps1.
 # Keys require a verified foreground child and focused control. No DOM calls or writes to the original fixture.
+param([switch]$Extra)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -9,6 +10,7 @@ $binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
 $original = Join-Path $base 'ProductData'
 $markerFile = Join-Path $original 'staff\attachments\qa-proof.txt'
 $testRoot = Join-Path $base 'ProcurementCheck'
+if ($Extra) { $testRoot = Join-Path $testRoot 'Extra' }
 $workspace = Join-Path $testRoot 'ProductData'
 $browserFolder = Join-Path $testRoot 'BrowserProfile'
 $helper = Join-Path $PSScriptRoot 'upgrade_procurement.py'
@@ -584,7 +586,7 @@ function Test-BidTableSafely([bool]$Editor) {
     }
 }
 
-function Test-BidSession([bool]$Restart, [switch]$Extended) {
+function Test-BidSession([bool]$Restart, [switch]$Extended, [string]$Scenario = '') {
     Assert-BidsClosed
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
@@ -608,7 +610,17 @@ function Test-BidSession([bool]$Restart, [switch]$Extended) {
         if (!$version.Contains($env:CANDIDATE_COMMIT)) { throw 'Wrong installed procurement build' }
         $size = $window.Current.BoundingRectangle
         Write-Host "PASS procurement installed $env:CANDIDATE_COMMIT restart=$Restart, ready $readyMs ms, UIA window $($size.Width)x$($size.Height)"
-        if ($Extended) {
+        if ($Extra) {
+            switch ($Scenario) {
+                'bundle' {
+                    Test-ExtraBundle
+                    Test-ExtraArchive
+                }
+                'handoff' { Test-ExtraOffer }
+                'review' { Test-ExtraReview }
+                default { throw 'Unexpected procurement extra scenario' }
+            }
+        } elseif ($Extended) {
             Test-BidWorkflow (!$Restart)
         } elseif (!$Restart) {
             Select-BidMode $true
@@ -646,16 +658,21 @@ try {
     $env:SBK_TOOLS_WORKSPACE = $workspace
     $env:WEBVIEW2_USER_DATA_FOLDER = $browserFolder
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
-    Test-BidDatabase 'prepare'
-    Test-BidSession $false
-    Test-BidDatabase 'saved'
-    Test-BidSession $true
-    Test-BidDatabase 'restart'
-    Test-BidSession $false -Extended
-    Test-BidDatabase 'exported'
-    Test-BidSession $true -Extended
-    Test-BidDatabase 'review'
-    if ($script:tableFailures.Count) { throw ($script:tableFailures -join ' | ') }
+    if ($Extra) {
+        . (Join-Path $PSScriptRoot 'upgrade_procurement_extra.ps1')
+        Invoke-BidExtra
+    } else {
+        Test-BidDatabase 'prepare'
+        Test-BidSession $false
+        Test-BidDatabase 'saved'
+        Test-BidSession $true
+        Test-BidDatabase 'restart'
+        Test-BidSession $false -Extended
+        Test-BidDatabase 'exported'
+        Test-BidSession $true -Extended
+        Test-BidDatabase 'review'
+        if ($script:tableFailures.Count) { throw ($script:tableFailures -join ' | ') }
+    }
 } finally {
     foreach ($key in $previous.Keys) {
         [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process')

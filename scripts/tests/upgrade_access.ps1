@@ -293,18 +293,34 @@ function Test-AccessCreation {
     $null = Wait-AccessItem 'Проверить файл'
     $null = Wait-AccessItem $viewer
     Assert-AccessText @("★ $name") $idle
-    # A virtual focus set directly on this offscreen row can stay in the
-    # WebView AX tree even when the underlying button has not received focus.
-    # Take the real tab stop past the disabled restore and retention actions.
-    $null = Send-AccessKey 'Проверить файл' Tab
-    Wait-AccessFocus 'Проверить' $button
-    $check = Wait-AccessItem 'Проверить' $button -Focus
-    Assert-AccessWindow
-    if (!$check.Current.HasKeyboardFocus -or $check.Current.IsOffscreen -or
-        [AccessTestInput]::GetForegroundWindow() -ne $handle) { throw 'Viewer verification not on screen after Tab' }
-    Write-Host 'PASS access viewer Tab reached the enabled Verify button past two disabled commands'
-    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    $inputMethod = 'Tab+Enter'
+    # Let the tab finish remounting after the role and backup list change.
+    # Do not send Enter unless the current element is visible and focused.
+    $reached = $false
+    for ($attempt=1; $attempt -le 2; $attempt++) {
+        $null = Wait-AccessItem 'Проверить' $button -Focus
+        try {
+            $null = Send-AccessKey 'Проверить файл' Tab
+            Wait-AccessFocus 'Проверить' $button
+            $check = Wait-AccessItem 'Проверить' $button -Focus
+            Assert-AccessWindow
+            if (!$check.Current.HasKeyboardFocus -or $check.Current.IsOffscreen -or
+                [AccessTestInput]::GetForegroundWindow() -ne $handle) { throw 'BLOCKED focus not visible after Tab' }
+            $reached = $true
+            break
+        } catch {
+            if ($_.Exception.Message -notlike 'BLOCKED *') { throw }
+            Write-Warning "Access viewer Tab attempt=$attempt $($_.Exception.Message)"
+        }
+    }
+    if ($reached) {
+        Write-Host "PASS access viewer Tab reached the enabled Verify button past two disabled commands attempt=$attempt"
+        [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        $inputMethod = 'Tab+Enter'
+    } else {
+        Add-AccessInputFailure 'Viewer Tab did not reach Verify, checking separately via UIA'
+        Invoke-AccessButton 'Проверить'
+        $inputMethod = 'UIA'
+    }
     # The editor's successful verification is still on screen when roles
     # change. Only the viewer-specific receipt proves the new command ran.
     Assert-AccessText @("Проверена в этом сеансе: $name",
