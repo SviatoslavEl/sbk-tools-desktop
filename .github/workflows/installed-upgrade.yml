@@ -52,7 +52,7 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/upgrade_probe.ps1 -Baseline
       - name: Time three visits to 1001 archived records on the original installation
-        if: env.CANDIDATE_RUN != ''
+        if: env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != ''
         id: archive_original
         continue-on-error: true
         shell: powershell
@@ -86,7 +86,7 @@ jobs:
         run: ./scripts/tests/upgrade_probe.ps1
 
       - name: Check selection and time three visits to the same archive after updating
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_archive_ui.ps1 -Measure Update
       - name: Compare totals and client content in twelve DOCX and PDF pairs
@@ -146,7 +146,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Attachments
       - name: Check repeat clicks, recovery and XLSX selection in the company registry
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies_files.ps1 -RegistryOnly
       - name: Reopen the original private offline history after the update
@@ -181,10 +181,14 @@ jobs:
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_about.ps1
-      - name: Verify file replacement, merge order and conversion in the installed scanner
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+      - name: Create the disposable scanner folder for a standalone conversion test
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS == 'true' && steps.installed_update.outcome == 'success' }}
         shell: powershell
-        run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT
+        run: New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'qa-upgrade\ScannerNative') -ErrorAction Stop | Out-Null
+      - name: Verify file replacement, merge order and conversion in the installed scanner
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Extended
       - name: Check packaged OCR on synthetic pages in ASCII and Cyrillic folders
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: pwsh
@@ -206,7 +210,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_archive_ui.ps1
       - name: Verify status details, concurrent changes and restart
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_status.ps1
       - name: Save synthetic proposal checks
@@ -229,7 +233,7 @@ jobs:
         if: always() && env.CANDIDATE_RUN != ''
         shell: pwsh
         run: |
-          if ('${{ steps.archive_original.outcome }}' -ne 'success') { throw 'Baseline archive data or timing assertions failed' }
+          if ($env:ONLY_NATIVE_DIALOGS -ne 'true' -and '${{ steps.archive_original.outcome }}' -ne 'success') { throw 'Baseline archive data or timing assertions failed' }
           if ('${{ steps.ai_original.outcome }}' -ne 'success') { throw 'Baseline chat migration assertions failed' }
           $log = Join-Path $env:RUNNER_TEMP 'qa-supplement-errors.txt'
           if (Test-Path -LiteralPath $log) {

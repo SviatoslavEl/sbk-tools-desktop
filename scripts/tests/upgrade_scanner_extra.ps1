@@ -1,6 +1,7 @@
 ﻿# Windows PowerShell 5.1, after upgrade_scanner_ui.ps1 on the same disposable runner.
-# Reopen results only through Scanner. No external viewer, print or signature actions.
-param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT)
+# Reopen only through Scanner. Extended checks use synthetic files and never submit a print job.
+param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT,
+      [switch]$Extended)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'upgrade_scanner_ui.ps1') -Revision $Revision -LibraryOnly
 . Initialize-ScannerTest -Extra
@@ -21,7 +22,8 @@ $mergeTitle = 'Выберите файлы в порядке объединен�
 $folderTitle = 'Выберите папку для результатов конвертации'
 $textKind = [Windows.Automation.ControlType]::Text
 
-function Read-ExtraResult([ValidateSet('create','two','three','convert','png','jpeg')][string]$Action) {
+function Read-ExtraResult([ValidateSet('create','two','three','convert','png','jpeg','actions',
+                          'partial','complete','marked','recovered','templates')][string]$Action) {
     $record = python -I (Join-Path $PSScriptRoot 'upgrade_scanner_extra.py') $Action $mode
     if ($LASTEXITCODE -ne 0 -or !$record) { throw "Independent file check failed: $Action" }
     return ($record | ConvertFrom-Json).result
@@ -141,8 +143,12 @@ function Test-ExtraRestart {
     }
 }
 
-function Set-ExtraDestination([string]$Target) {
+function Set-ExtraDestination([string]$Target, [switch]$Batch) {
     New-Item -ItemType Directory -Path $Target | Out-Null
+    if ($Batch) {
+        Invoke-ScanDialog 'Выбрать папку и проверить имена' 'Выберите папку для обработанных PDF' 'Folder' $Target
+        return
+    }
     Invoke-ScanDialog 'Выбрать папку' $folderTitle 'Folder' $Target
     $value = Wait-ScanNode $Target $textKind
     Assert-ScanOwner $value
@@ -220,12 +226,19 @@ function Test-ExtraConvert {
     if ($failure) { throw $failure }
 }
 
-function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi')][string]$Choice) {
-    # These three transitions use the existing PDF/JPEG/PNG and 150/300 lists.
-    # The output reader verifies the actual format and DPI after each conversion.
-    $label = if ($Choice -eq '300 dpi') { 'Разрешение страниц' } else { 'Формат результата' }
-    $key = if ($Choice -eq 'JPEG') { '{UP}' } else { '{END}' }
+function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','Move','Reload','LastFile','PreviousFile')][string]$Choice) {
     $combo = [Windows.Automation.ControlType]::ComboBox
+    if (!$Extended -and $Choice -notin @('PNG','JPEG','300 dpi')) { throw 'Extended actions disabled' }
+    switch ($Choice) {
+        'PNG' { $label = 'Формат результата'; $key = '{END}' }
+        'JPEG' { $label = 'Формат результата'; $key = '{UP}' }
+        '300 dpi' { $label = 'Разрешение страниц'; $key = '{END}' }
+        'Template' { $label = 'Шаблон факсимиле'; $key = '{END}' }
+        'Move' { $label = $activeMark; $key = '+{LEFT}'; $combo = $null }
+        'Reload' { $label = $draftLabel; $key = '{F5}'; $combo = [Windows.Automation.ControlType]::CheckBox }
+        'LastFile' { $label = 'Сохранённый файл'; $key = '{END}' }
+        'PreviousFile' { $label = 'Сохранённый файл'; $key = '{UP}' }
+    }
     $node = Wait-ScanNode $label $combo -Enabled $true
     Assert-ScanOwner $node
     if (!$node.Current.IsKeyboardFocusable) { throw "BLOCKED scanner: $label is not focusable" }
@@ -254,7 +267,7 @@ function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi')][string]$Choice) {
     Start-Sleep -Milliseconds 250
 }
 
-function Test-ExtraFormats {
+function Initialize-ExtraFocus {
     Add-Type -AssemblyName System.Windows.Forms
     if (!('ScannerFormatFocus' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -265,6 +278,9 @@ public static class ScannerFormatFocus {
 }
 '@
     }
+}
+function Test-ExtraFormats {
+    Initialize-ExtraFocus
     Invoke-Scan 'Конвертер файлов'
     Invoke-ScanDialog 'Добавить файлы' 'Выберите файлы для конвертации' 'Open' $inputs[0]
     Wait-ExtraText 'Уже в формате PDF'
@@ -338,6 +354,9 @@ try {
                 $errorsByMode += "$mode $stage $reason"
             }
         }
+    }
+    if ($Extended) {
+        . (Join-Path $PSScriptRoot 'upgrade_scanner_actions.ps1')
     }
 } finally {
     foreach ($key in $previous.Keys) {

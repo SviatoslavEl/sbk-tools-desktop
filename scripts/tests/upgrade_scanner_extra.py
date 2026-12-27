@@ -6,11 +6,13 @@ import io
 import json
 import math
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 
 # The two originals have distinct page counts. Marker, page orientation and
@@ -20,6 +22,8 @@ LANDSCAPE = {3, 5}
 INPUTS = ("Первый документ.pdf", "Второй документ.pdf", "Лист оранжевый.png", "Лист бирюзовый.jpg")
 MERGES = {"two": ("Два документа.pdf", (3, 1, 2)), "three": ("Три документа.pdf", (2, 1, 4, 3))}
 FORMATS = {"png": ("png", 150), "jpeg": ("jpg", 300)}
+QUEUE = {"01 QA": (1,), "02 QA": (2, 1, 2, 1), "03 QA": (3,)}
+MARK = "Метка QA.png"
 
 
 def require(condition, reason):
@@ -110,10 +114,79 @@ def inspect_images(folder, action):
     return proofs
 
 
+def create_actions(root):
+    queue = root / "Очередь QA"
+    queue.mkdir()
+    pages = []
+    for name in INPUTS[:2]:
+        pdf = root / name
+        checksum(pdf)
+        pages.extend(PdfReader(pdf).pages)
+    receipts = []
+    for stem, order in QUEUE.items():
+        target = queue / f"{stem}.pdf"
+        writer = PdfWriter()
+        for index in order:
+            writer.add_page(pages[index - 1])
+        with target.open("xb") as stream:
+            writer.write(stream)
+        receipts.append(inspect_pdf(target, order))
+    with (root / MARK).open("xb") as stream:
+        Image.new("RGB", (250, 100), (175, 14, 195)).save(stream, "PNG")
+    return {"queue": receipts, "colorSample": checksum(root / MARK)}
+
+
+def inspect_batch(folder, complete):
+    expected = list(QUEUE.items())[:3 if complete else 1]
+    outputs = [folder / f"{stem} \u2014 обработано.pdf" for stem, _ in expected]
+    require(folder.resolve(strict=True) == folder and set(folder.iterdir()) == set(outputs),
+            "Unexpected or unfinished batch files")
+    return [dict(name=path.name, **inspect_pdf(path, order))
+            for path, (_, order) in zip(outputs, expected, strict=True)]
+
+
+def inspect_mark(target):
+    receipt = inspect_pdf(target, [1, 2])
+    counts = []
+    for page in PdfReader(target).pages:
+        obj, = page["/Resources"]["/XObject"].values()
+        with Image.open(io.BytesIO(obj.get_object().get_data())) as bitmap:
+            pixels = bitmap.convert("RGB").resize((180, 180)).getdata()
+            counts.append(sum(r > 115 and b > 125 and g < 75 and abs(r - b) < 75 for r, g, b in pixels))
+    require(counts[0] == 0 and counts[1] > 40, "Expected the synthetic mark on the second page only")
+    return dict(**receipt, markPixels=counts)
+
+
+def inspect_templates(root, folder):
+    workspace = folder / "ProductData"
+    db = workspace / "scanner/data.sqlite3"
+    require(db.is_file() and db.resolve(strict=True) == db, "Missing private scanner database")
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        require(conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "Scanner database integrity")
+        rows = list(conn.execute("SELECT id,title,payload FROM records WHERE archived=0 ORDER BY id"))
+        changes, = conn.execute("SELECT COUNT(*) FROM history").fetchone()
+    saved = [json.loads(body) for _, title, body in rows if title == "Метка QA"]
+    require(len(saved) == 1 and saved[0]["kind"] == "facsimile-template", "Expected one test template")
+    attachment = workspace / saved[0]["relativePath"]
+    require(attachment.is_relative_to(workspace) and checksum(attachment) == checksum(root / MARK),
+            "Missing or unexpected synthetic attachment")
+    return dict(records=len(rows), history=changes, attachment=checksum(attachment),
+                digest=hashlib.sha256(json.dumps(rows).encode()).hexdigest())
+
+
 def check(root, action, mode):
     if action == "create":
         return create(root)
+    if action == "actions":
+        return create_actions(root)
     require(mode in ("viewer", "editor"), "Unexpected test role")
+    if action in ("partial", "complete"):
+        return inspect_batch(root / f"{mode}-batch" / "Пакет", action == "complete")
+    if action in ("marked", "recovered", "templates"):
+        folder = root / f"{mode}-marks"
+        if action == "templates":
+            return inspect_templates(root, folder)
+        return inspect_mark(folder / ("Метка.pdf" if action == "marked" else "Черновик.pdf"))
     if action in MERGES:
         name, order = MERGES[action]
         return inspect_pdf(root / f"{mode}-merge" / name, order)
