@@ -123,6 +123,68 @@ if ($assistants -or !$app.CloseMainWindow()) {{ throw 'Unexpected assistant or a
     return {"pid": pid, "readyMs": elapsed, "databases": len(databases)}
 
 
+def wait_tree_name(wizard, tree, expected):
+    # SHBrowseForFolder expands its initial path asynchronously. A deep enough
+    # TVGN_CARET can still be one of the intermediate folders. Read the actual
+    # selected item in this HWND only. Keep all interaction in the PID guard.
+    require(wizard.ready(tree) and wizard.kind(tree) == "systreeview32", "Folder tree disappeared")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    command = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes')
+$owner = Get-Process -Id ([int]$env:SBK_PICKER_PID)
+$handle = [IntPtr]::new([long]$env:SBK_PICKER_TREE)
+$tree = [Windows.Automation.AutomationElement]::FromHandle($handle)
+$timer = [Diagnostics.Stopwatch]::StartNew()
+$matchesInRow = 0
+do {
+    if ($owner.HasExited -or $tree.Current.ProcessId -ne $owner.Id -or
+        $tree.Current.NativeWindowHandle -ne $handle.ToInt32() -or $tree.Current.ClassName -ine 'SysTreeView32') {
+        throw 'Folder tree no longer belongs to the installer'
+    }
+    try {
+        $pattern = $tree.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
+        $items = $pattern.Current.GetSelection()
+        if ($items.Length -eq 1 -and $items[0].Current.ProcessId -eq $owner.Id -and
+            $items[0].Current.Name -ceq $env:SBK_PICKER_EXPECTED) {
+            $matchesInRow++
+            if ($matchesInRow -ge 3) { exit 0 }
+        } else { $matchesInRow = 0 }
+    } catch [Windows.Automation.ElementNotAvailableException] { $matchesInRow = 0 }
+    Start-Sleep -Milliseconds 100
+} while ($timer.ElapsedMilliseconds -lt 10000)
+throw 'The expected folder did not become the stable selection'
+"""
+    env = dict(os.environ, SBK_PICKER_PID=str(wizard.process.pid), SBK_PICKER_TREE=str(tree),
+               SBK_PICKER_EXPECTED=expected)
+    sp.run([shell, "-NoProfile", "-NonInteractive", "-Command", command], check=True, timeout=20, env=env)
+    require(wizard.process.poll() is None and wizard.ready(tree), "Folder tree owner changed")
+    print(f"Picker verified stable tree selection {ascii(expected)}")
+
+
+def check_directory_field(wizard, edit, expected, stage):
+    # The native picker closes before NSIS finishes handling its result.
+    # Require the full path to remain correct, never rewrite the edit to pass.
+    start = time.monotonic()
+    consecutive = 0
+    previous = None
+    while time.monotonic() - start < 5:
+        actual = wizard.text(edit)
+        if actual != previous:
+            previous = actual
+            prefix = str(expected.parents[2]) + "\\"
+            tail = ascii(actual[len(prefix):]) if actual.startswith(prefix) else "<outside test subtree>"
+            print(f"Directory {stage}: expected={len(str(expected))}, actual={len(actual)}, tail={tail}")
+        if actual.removesuffix("\\") == str(expected):
+            consecutive += 1
+            if consecutive == 3:
+                return
+        else:
+            consecutive = 0
+        time.sleep(.1)
+    raise RuntimeError(f"Directory {stage}: did not retain the exact selected path {ascii(str(expected))}")
+
+
 def select_parent(wizard, edit, initial):
     # NSIS initializes the tree to the current directory. Select its existing
     # parent, named exactly like the NSIS suffix, so it must not be added twice.
@@ -144,24 +206,22 @@ def select_parent(wizard, edit, initial):
     def caret():
         return wizard.message(tree, 0x110A, 9)  # TVM_GETNEXTITEM, TVGN_CARET
 
-    def selected_parent():
-        node = caret()
-        if not node:
-            return None
-        parent = wizard.message(tree, 0x110A, 3, node)  # TVGN_PARENT
-        # Ignore the shell's temporary Desktop/root selection while the tree opens.
-        ancestor = parent
-        for _ in range(4):
-            if not ancestor:
-                return None
-            ancestor = wizard.message(tree, 0x110A, 3, ancestor)
-        return parent if ancestor and node == caret() else None
-
-    target = wizard.wait("seeded folder selection", selected_parent)
+    wait_tree_name(wizard, tree, initial.name)
+    seed = caret()
+    require(seed, "Missing initial selection")
+    target = wizard.message(tree, 0x110A, 3, seed)  # TVGN_PARENT
+    ancestor = target
+    for _ in range(4):
+        require(ancestor, "Unexpected shallow folder tree")
+        ancestor = wizard.message(tree, 0x110A, 3, ancestor)
+    require(ancestor and caret() == seed, "Initial folder changed before selecting the parent")
     require(wizard.message(tree, 0x110B, 9, target), "Could not select the parent folder")  # TVM_SELECTITEM
     wizard.wait("selected parent", lambda: caret() == target and wizard.ready(wizard.api.item(picker, 1)))
+    wait_tree_name(wizard, tree, initial.parent.name)
+    require(caret() == target and wizard.message(tree, 0x110A, 3, seed) == target,
+            "Folder tree changed before confirmation")
     wizard.dismiss(picker, 1)
-    require(Path(wizard.text(edit)) == initial.parent, "Picker changed, truncated or duplicated the suffix")
+    check_directory_field(wizard, edit, initial.parent, "after OK")
 
 
 def browse_copy(package, folder, env, logs):
@@ -188,7 +248,7 @@ def browse_copy(package, folder, env, logs):
             wizard.click(wizard.main, 1)
             wizard.control(1032)
             wizard.click(wizard.main, 3)
-            require(Path(wizard.text(wizard.control(1019))) == selected, "Back lost the selected folder")
+            check_directory_field(wizard, wizard.control(1019), selected, "after Back")
             wizard.click(wizard.main, 2)
             wizard.click(wizard.dialog(6, 7), 6)
             wizard.exit(1)
