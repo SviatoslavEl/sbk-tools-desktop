@@ -58,7 +58,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
-  expect(invoke).not.toHaveBeenCalled();
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) => command !== "write_clipboard_text")).toEqual([]);
 });
 
 describe("About", () => {
@@ -83,6 +83,35 @@ describe("About", () => {
     expect(html).toMatch(/class="about-build-info"[^>]*data-network-offline-allowed/);
   });
 
+  it("waits for the Windows clipboard result, selects the summary on lock and retries without WebView2", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.stubGlobal("window", {
+      chrome: { webview: {} },
+      __TAURI_INTERNALS__: { invoke, metadata: { currentWindow: { label: "main" } } },
+    });
+    let refuse!: (error: Error) => void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; })).mockResolvedValueOnce(undefined);
+    render().button.onClick!({ detail: 1 });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("write_clipboard_text", { text: applicationBuild.supportText });
+    expect(render().button.disabled).toBe(true);
+    refuse(new Error("QA-private-path"));
+    await Promise.resolve(); await Promise.resolve();
+    const denied = render();
+    expect(denied.html).toContain("Ctrl+C");
+    expect(denied.html).not.toMatch(/QA-private-path|Информация о сборке скопирована/);
+    expect(denied.details.open).toBe(true);
+    expect(field.focus).toHaveBeenCalledOnce();
+    expect(field.select).toHaveBeenCalledOnce();
+    denied.button.onClick!({ detail: 1 });
+    await Promise.resolve(); await Promise.resolve();
+    const ready = render();
+    expect(ready.html).toContain("Информация о сборке скопирована.");
+    expect(ready.html).not.toContain('role="alert"');
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
   it("allows just one copy while permission is pending and ignores a double click after completion", async () => {
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => { finish = resolve; });
@@ -96,7 +125,7 @@ describe("About", () => {
     expect(copying.button.disabled).toBe(true);
     expect(copying.html).toContain("Копируем");
     expect(copying.html).not.toContain("скопирована.");
-    finish(); await pending;
+    finish(); await pending; await Promise.resolve();
     const ready = render();
     expect(ready.button.disabled).toBeFalsy();
     expect(ready.html).toContain("Информация о сборке скопирована.");
@@ -107,11 +136,12 @@ describe("About", () => {
     expect(writeText).toHaveBeenCalledTimes(2);
   });
 
-  it("reopens the manual fallback on repeated failures when the clipboard API is absent", () => {
+  it("reopens the manual fallback on repeated failures when the clipboard API is absent", async () => {
     vi.stubGlobal("navigator", {});
     for (const count of [1, 2]) {
       disclosure.open = false;
       render().button.onClick!({ detail: 1 });
+      await Promise.resolve();
       expect(disclosure.open).toBe(true);
       expect(field.focus).toHaveBeenCalledTimes(count);
       expect(field.select).toHaveBeenCalledTimes(count);
@@ -123,7 +153,7 @@ describe("About", () => {
     const writeText = vi.fn().mockRejectedValueOnce(reason).mockResolvedValueOnce(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     render().button.onClick!({ detail: 0 });
-    await Promise.resolve();
+    await Promise.resolve(); await Promise.resolve();
     const denied = render();
     expect(denied.html).toContain('role="alert"');
     expect(denied.html).not.toContain("QA-private-folder");
@@ -132,7 +162,7 @@ describe("About", () => {
     expect(field.select).toHaveBeenCalledOnce();
     expect(denied.button.disabled).toBeFalsy();
     denied.button.onClick!({ detail: 1 });
-    await Promise.resolve();
+    await Promise.resolve(); await Promise.resolve();
     const retried = render();
     expect(retried.html).not.toContain('role="alert"');
     expect(retried.html).toContain("Информация о сборке скопирована.");

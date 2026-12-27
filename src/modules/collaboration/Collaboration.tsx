@@ -1,3 +1,4 @@
+import { writeClipboardText } from "../../lib/clipboard";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "../../components/Dialog";
 import { ToolIcon } from "../../components/ToolIcon";
@@ -192,7 +193,7 @@ function PairPanel({ session }: { session: ReturnType<typeof useSession> }) {
     setCopying(true);
     setCopied("");
     try {
-      await navigator.clipboard.writeText(view.code);
+      await writeClipboardText(view.code);
       if (pendingCopy.current === view.code) setCopied("Код скопирован");
     } catch {
       if (pendingCopy.current !== view.code) return;

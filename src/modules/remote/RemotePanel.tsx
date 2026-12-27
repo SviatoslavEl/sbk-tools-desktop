@@ -1,3 +1,4 @@
+import { writeClipboardText } from "../../lib/clipboard";
 import { useEffect, useRef, useState } from "react";
 import { ToolIcon } from "../../components/ToolIcon";
 import { isDesktopRuntime } from "../../lib/networkDiagnostics";
@@ -27,8 +28,9 @@ function Invite({ code }: { code: string }) {
   const [shown, show] = useState(false);
   const [message, tell] = useState("");
   async function copy() {
+    tell("");
     try {
-      await navigator.clipboard.writeText(code);
+      await writeClipboardText(code);
       tell("Код скопирован");
     } catch {
       show(true);
@@ -80,7 +82,8 @@ function ExchangeText({ incoming, publish }: { incoming: string; publish: (v: st
       <label className="sr-field">Полученный текст<textarea ref={received} rows={3} readOnly value={incoming} /></label>
       <div className="sr-row">
         <button type="button" className="secondary small" onClick={async () => {
-          try { await navigator.clipboard.writeText(incoming); setNotice("Скопировано"); }
+          setNotice("");
+          try { await writeClipboardText(incoming); setNotice("Скопировано"); }
           catch { received.current?.focus(); received.current?.select(); setNotice("Скопируйте выделенный текст вручную."); }
         }}>Скопировать текст</button>
         <small role="status">{notice}</small>

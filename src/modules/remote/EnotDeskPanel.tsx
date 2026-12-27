@@ -1,3 +1,4 @@
+import { writeClipboardText } from "../../lib/clipboard";
 import { useEffect, useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -39,7 +40,7 @@ export function saveEnotDeskOrigin(address: string) {
 export async function copyEnotDeskOrigin(address: string) {
   const origin = enotDeskOrigin(address);
   if (!origin || !mainWindow() || networkAccessIsPaused()) throw new Error("Адрес недоступен.");
-  await navigator.clipboard.writeText(origin);
+  await writeClipboardText(origin);
 }
 
 // Returning to the tab can fail before the first status is available. The native
@@ -174,6 +175,7 @@ export function EnotDeskControls({ paused, view, act, refresh }: {
   async function copy() {
     if (disabled || !copyTarget) return;
     const request = ++copyRequest.current;
+    setCopied("");
     setLocalError("");
     try {
       await copyEnotDeskOrigin(copyTarget);

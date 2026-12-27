@@ -55,6 +55,8 @@ use device_access::mesh_assistant;
 use device_access::mesh_portal;
 use device_access::{enotdesk, enotdesk_operator};
 mod bid_package;
+#[cfg(any(windows, test))]
+mod clipboard;
 mod diagnostics;
 mod diagnostics_commands;
 mod file_sync;
@@ -6621,6 +6623,8 @@ pub fn run() {
                     }
                 };
                 let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                    #[cfg(windows)]
+                    clipboard::write_clipboard_text,
                     enotdesk::enotdesk_status,
                     enotdesk::enotdesk_open_operator,
                     enotdesk::enotdesk_close_operator,

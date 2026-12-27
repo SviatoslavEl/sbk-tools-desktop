@@ -1,3 +1,4 @@
+import { writeClipboardText } from "../../lib/clipboard";
 import { useState } from "react";
 import { ToolIcon } from "../../components/ToolIcon";
 import "./jointNotes.css";
@@ -47,8 +48,9 @@ function NewTask({ add }: { add: (text: string) => void }) {
 function CopyMemo({ summary }: { summary: string }) {
   const [copied, setCopied] = useState<boolean>();
   async function copy() {
+    setCopied(undefined);
     try {
-      await navigator.clipboard.writeText(summary);
+      await writeClipboardText(summary);
       setCopied(true);
     } catch { setCopied(false); }
   }

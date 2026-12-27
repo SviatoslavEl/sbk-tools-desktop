@@ -503,15 +503,27 @@ impl Logger {
             return Err(invalid_path());
         }
         let current = root.join(LOG_FILES[0]);
-        let current_size = match regular_file_metadata(&current) {
-            Ok(metadata) => metadata.len(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(error) => return Err(error),
-        };
-        if current_size.saturating_add(bytes.len() as u64) > self.max_log_bytes {
-            rotate(root, self.max_log_bytes)?;
-        }
         let mut file = safe_open(&current, false, true)?;
+        let current_size = file.metadata()?.len();
+        // A crash can leave a partial record or just omit its trailing LF.
+        // Never join it to the next valid event. Do not copy the torn payload.
+        let separator = if current_size > 0 {
+            use std::io::{Seek, SeekFrom};
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            file.read_exact(&mut last)?;
+            last[0] != b'\n'
+        } else {
+            false
+        };
+        let added = bytes.len() as u64 + u64::from(separator);
+        if current_size.saturating_add(added) > self.max_log_bytes {
+            drop(file);
+            rotate(root, self.max_log_bytes)?;
+            file = safe_open(&current, false, true)?;
+        } else if separator {
+            bytes.insert(0, b'\n');
+        }
         file.write_all(&bytes)
     }
 
@@ -1137,6 +1149,48 @@ mod tests {
             records.last().unwrap().outcome,
             Some(Outcome::Success)
         ));
+    }
+
+    #[test]
+    fn interrupted_line_never_swallows_the_next_operation() {
+        for cut_event in [false, true] {
+            let root = TestRoot::new();
+            let logger = root.logger(MAX_LOG_BYTES);
+            logger.set_enabled(true).unwrap();
+            let path = logger.root.as_ref().unwrap().join(LOG_FILES[0]);
+            let mut raw = fs::read(&path).unwrap();
+            if cut_event {
+                raw.extend_from_slice(br#"{"schemaVersion":1,"timestamp":"torn"#);
+            } else {
+                assert_eq!(raw.pop(), Some(b'\n'));
+            }
+            fs::write(&path, raw).unwrap();
+            logger
+                .begin(Operation::Backup)
+                .failure(ErrorCategory::Timeout);
+            let exported = contents(&logger);
+            assert_eq!(exported.lines().count(), 3);
+            assert_eq!(exported.matches("operation_begin").count(), 1);
+            assert_eq!(exported.matches("operation_end").count(), 1);
+            assert!(!exported.contains("torn"));
+            assert_eq!(logger.status().write_failures, 0);
+        }
+    }
+
+    #[test]
+    fn separator_for_an_interrupted_line_counts_towards_rotation() {
+        let root = TestRoot::new();
+        let limit = 2048;
+        let logger = root.logger(limit);
+        logger.set_enabled(true).unwrap();
+        let path = logger.root.as_ref().unwrap().join(LOG_FILES[0]);
+        let event = logger.event(EventKind::SessionStart);
+        let len = serde_json::to_vec(&event).unwrap().len() + 1;
+        fs::write(&path, vec![b'x'; limit as usize - len]).unwrap();
+        logger.append_checked(&event).unwrap();
+        assert_eq!(fs::metadata(path).unwrap().len(), len as u64);
+        assert!(logger.root.as_ref().unwrap().join(LOG_FILES[1]).exists());
+        assert_eq!(contents(&logger).lines().count(), 1);
     }
 
     #[test]

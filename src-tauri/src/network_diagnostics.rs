@@ -224,6 +224,7 @@ pub(crate) fn local_command(command: &str) -> bool {
     matches!(
         command,
         "network_access_status"
+            | "write_clipboard_text"
             | "enotdesk_status"
             | "enotdesk_close_operator"
             | "enotdesk_close_help"
@@ -371,6 +372,7 @@ mod tests {
         }
         for command in [
             "network_access_status",
+            "write_clipboard_text",
             "device_access_status",
             "enotdesk_status",
             "enotdesk_close_operator",

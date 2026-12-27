@@ -1,3 +1,4 @@
+import { manualCopyHint, writeClipboardText } from "../../lib/clipboard";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ToolIcon, type ToolIconName } from "../../components/ToolIcon";
 import { ConfirmDialog, Dialog } from "../../components/Dialog";
@@ -326,8 +327,10 @@ export function IntelligenceChat({ workspaceRoot, profile, apiKey, tools, attach
     selectThread(id, viewFor(target));
   };
   const copy = async (id: string, text: string) => {
-    try { await navigator.clipboard.writeText(text); setCopied(id); }
-    catch { setError("Буфер обмена недоступен. Выделите текст и скопируйте вручную."); }
+    setCopied("");
+    setError((message) => message === manualCopyHint ? "" : message);
+    try { await writeClipboardText(text); setCopied(id); }
+    catch { setError(manualCopyHint); }
   };
   const stop = async () => {
     const id = request.current;

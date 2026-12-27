@@ -1257,6 +1257,49 @@ describe("unified intelligence workflow", () => {
     expect(actualSchema.properties.items.items.properties.evidence.items.properties.sourceId.enum).toEqual(selectedSourceIds);
     expect(runtime.analyze.mock.calls[0][1]).toContain("14 дней");
   });
+  it("offers only the selected manual prompt on clipboard refusal and clears it on editing or retry", async () => {
+    const writeText = vi.fn().mockRejectedValueOnce("QA_PRIVATE_PATH").mockRejectedValueOnce("denied").mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await selectGoals("proposals"); await addText("КП", "Учебная заявка");
+    await click("Скопировать запрос для другой модели");
+    const fallback = control("iw-manual-prompt");
+    expect(fallback.props.readOnly).toBe(true);
+    expect(fallback.props.value).toBe(writeText.mock.calls[0][0]);
+    expect(text()).toContain("скопируйте вручную");
+    expect(text()).not.toContain("QA_PRIVATE_PATH");
+    await edit("iw-instruction", "Изменённый запрос");
+    expect(nodes().some(node => node.props.id === "iw-manual-prompt")).toBe(false);
+    await click("Скопировать запрос для другой модели");
+    expect(control("iw-manual-prompt").props.value).toContain("Изменённый запрос");
+    await click("Скопировать запрос для другой модели");
+    expect(nodes().some(node => node.props.id === "iw-manual-prompt")).toBe(false);
+    expect(text()).toContain("Буфер обмена содержит тексты документов");
+    expect(runtime.analyze).not.toHaveBeenCalled();
+    expect(runtime.invoke).not.toHaveBeenCalled();
+    expect(localValues.size).toBe(0);
+  });
+
+  it("retains the original response for manual copying when clipboard access fails", async () => {
+    const writeText = vi.fn().mockRejectedValueOnce("QA_PRIVATE_PATH").mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await addText();
+    const bad = result([{ ...procurement, sourceIds: ["unknown-qa"] }]);
+    await edit("iw-response", bad); await click("Разобрать ответ");
+    const details = { open: false };
+    const field = { focus: vi.fn(), select: vi.fn(), closest: () => details };
+    control("iw-failed-response").props.ref!.current = field;
+    await click("Скопировать исходный ответ");
+    expect(details.open).toBe(true);
+    expect(field.focus).toHaveBeenCalledOnce();
+    expect(field.select).toHaveBeenCalledOnce();
+    expect(text()).toContain("скопируйте вручную");
+    expect(text()).not.toContain("QA_PRIVATE_PATH");
+    await click("Скопировать исходный ответ");
+    expect(text()).not.toContain("скопируйте вручную");
+    expect(text()).toContain("скопирован без изменений");
+    expect(writeText.mock.calls).toEqual([[bad], [bad]]);
+  });
+
   it("copies the same bounded facts and source-bound schema for a manually connected model", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined); vi.stubGlobal("navigator", { clipboard: { writeText } });
     await selectGoals("proposals"); await addText("КП", "Дата КП: 02.10.2026. Срок действия предложения: 14 дней.");

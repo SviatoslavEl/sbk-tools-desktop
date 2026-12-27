@@ -276,3 +276,75 @@ fn unreadable_reference_or_external_link_cancels_cleanup_and_deletion() {
     drop((db, editor));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn busy_database_explains_retry_without_changing_records_history_or_files() {
+    let (root, editor) = fixture();
+    let db = open_database(&root, "staff").unwrap();
+    let path = "attachments/staff/archived/private.txt";
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"preserve").unwrap();
+    seed(&db, "active", false, &json!({}));
+    seed(
+        &db,
+        "archived",
+        true,
+        &json!({"documents":[{"relativePath":path}]}),
+    );
+    let active = ["active".into()];
+    let archived = ["archived".into()];
+    let versions = ["v1".into()];
+
+    // Hold a real writer reservation on a second SQLite connection.
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for result in [
+        set_archived(&editor, "staff", &active, true),
+        set_archived(&editor, "staff", &archived, false),
+        delete(&editor, "staff", &archived, Some(&versions)),
+    ] {
+        assert_eq!(
+            result.unwrap_err(),
+            "База данных занята. Подождите несколько секунд и повторите действие."
+        );
+    }
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(history(&db), ["created", "created"]);
+    for (id, flag) in [("active", false), ("archived", true)] {
+        let row = get(&db, id);
+        assert_eq!(row.archived, flag);
+        assert_eq!(row.updated_at, "v1");
+    }
+    assert_eq!(fs::read(&file).unwrap(), b"preserve");
+
+    assert_eq!(
+        delete(&editor, "staff", &archived, Some(&versions)).unwrap(),
+        1
+    );
+    assert!(!file.exists());
+    assert_eq!(set_archived(&editor, "staff", &active, true).unwrap(), 1);
+    assert_eq!(set_archived(&editor, "staff", &active, false).unwrap(), 1);
+    assert!(!get(&db, "active").archived);
+    assert_eq!(history(&db), ["created", "archived", "restored"]);
+    drop((db, editor));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wrapped_database_errors_preserve_access_and_unrelated_failures() {
+    for message in [
+        "Не удалось включить безопасный журнал: database is locked",
+        "database table is locked: records",
+        "SQLITE_BUSY",
+    ] {
+        assert_eq!(database_message(message.into()), DATABASE_BUSY);
+    }
+    for message in [
+        "Блокировка общей папки потеряна",
+        "Не удалось настроить ожидание блокировки: invalid value",
+        "database disk image is malformed",
+        "Записи удалены. Часть файлов осталась в хранилище.",
+    ] {
+        assert_eq!(database_message(message.into()), message);
+    }
+}

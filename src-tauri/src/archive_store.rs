@@ -1,7 +1,30 @@
 //! Single and bulk actions use the same transaction. The caller holds AppState.maintenance.
 use super::*;
+use crate::diagnostics::ErrorCategory;
 
 const CONFLICT: &str = "Состав или состояние записей изменилось. Обновите архив и проверьте выбор.";
+
+const DATABASE_BUSY: &str = "База данных занята. Подождите несколько секунд и повторите действие.";
+
+fn sqlite_error(error: rusqlite::Error) -> String {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    match error.sqlite_error_code() {
+        Some(DatabaseBusy | DatabaseLocked) => DATABASE_BUSY.into(),
+        _ => error.to_string(),
+    }
+}
+
+// Shared database helpers already return strings. Leave editor lock and
+// access failures untouched so the UI can still invalidate a lost session.
+fn database_message(message: String) -> String {
+    if ErrorCategory::from_message(&message) == ErrorCategory::Locked
+        && (message.contains("database ") || message.contains("SQLITE_"))
+    {
+        DATABASE_BUSY.into()
+    } else {
+        message
+    }
+}
 
 fn validate_ids(ids: &[String]) -> Result<(), String> {
     if ids.len() > 50_000 {
@@ -26,8 +49,8 @@ pub(super) fn set_archived(
     if ids.is_empty() {
         return Ok(0);
     }
-    let mut db = open_database(&workspace.root, module)?;
-    let tx = db.transaction().map_err(|e| e.to_string())?;
+    let mut db = open_database(&workspace.root, module).map_err(database_message)?;
+    let tx = db.transaction().map_err(sqlite_error)?;
     let now = Utc::now().to_rfc3339();
     let action = if archived { "archived" } else { "restored" };
     {
@@ -35,28 +58,28 @@ pub(super) fn set_archived(
             .prepare(
                 "UPDATE records SET archived = ?1, updated_at = ?2 WHERE id = ?3 AND archived = ?4",
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(sqlite_error)?;
         let mut history = tx.prepare(
             "INSERT INTO history(record_id, action, snapshot, created_at) VALUES (?1, ?2, NULL, ?3)"
-        ).map_err(|e| e.to_string())?;
+        ).map_err(sqlite_error)?;
         for id in ids {
             let count = update
                 .execute(params![archived, now, id, !archived])
-                .map_err(|e| e.to_string())?;
+                .map_err(sqlite_error)?;
             if count != 1 {
                 return Err(CONFLICT.into());
             }
             history
                 .execute(params![id, action, now])
-                .map_err(|e| e.to_string())?;
+                .map_err(sqlite_error)?;
         }
     }
-    tx.commit().map_err(|e| e.to_string())?;
+    tx.commit().map_err(sqlite_error)?;
     Ok(ids.len())
 }
 
 fn check_payments(db: &Connection, ids: &[String]) -> Result<(), String> {
-    let Some(ledger) = payment_store::read(db)? else {
+    let Some(ledger) = payment_store::read(db).map_err(database_message)? else {
         return Ok(());
     };
     let selected: HashSet<_> = ids.iter().map(String::as_str).collect();
@@ -93,14 +116,14 @@ fn read_paths(
             vec![],
         ),
     };
-    let mut statement = db.prepare(query).map_err(|e| e.to_string())?;
+    let mut statement = db.prepare(query).map_err(sqlite_error)?;
     let rows = statement
         .query_map(rusqlite::params_from_iter(params), |row| {
             row.get::<_, String>(0)
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(sqlite_error)?;
     for row in rows {
-        let text = row.map_err(|e| e.to_string())?;
+        let text = row.map_err(sqlite_error)?;
         let value: Value = serde_json::from_str(&text)
             .map_err(|_| "Не удалось проверить ссылки на вложения. Проверьте целостность базы.")?;
         for path in attachments::managed_paths(&value) {
@@ -127,7 +150,9 @@ fn cleanup_plan(
         };
         if module == other {
             read_paths(tx, None, &mut keep)?;
-        } else if let Some(db) = open_optional_database_read_only(root, other)? {
+        } else if let Some(db) =
+            open_optional_database_read_only(root, other).map_err(database_message)?
+        {
             read_paths(&db, None, &mut keep)?;
         }
     }
@@ -160,8 +185,8 @@ pub(super) fn delete(
     if ids.is_empty() {
         return Ok(0);
     }
-    let mut db = open_database(&workspace.root, module)?;
-    let tx = db.transaction().map_err(|e| e.to_string())?;
+    let mut db = open_database(&workspace.root, module).map_err(database_message)?;
+    let tx = db.transaction().map_err(sqlite_error)?;
     if module == "contract-experience" {
         check_payments(&tx, ids)?;
     }
@@ -171,7 +196,7 @@ pub(super) fn delete(
         let valid: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND archived=1 AND (?2 IS NULL OR updated_at=?2))",
             params![id, expected], |row| row.get(0),
-        ).map_err(|e| e.to_string())?;
+        ).map_err(sqlite_error)?;
         if !valid {
             return Err(CONFLICT.into());
         }
@@ -186,13 +211,13 @@ pub(super) fn delete(
             }
         })?;
         tx.execute("DELETE FROM history WHERE record_id=?1", [id])
-            .map_err(|e| e.to_string())?;
+            .map_err(sqlite_error)?;
         tx.execute("DELETE FROM records WHERE id=?1", [id])
-            .map_err(|e| e.to_string())?;
+            .map_err(sqlite_error)?;
     }
     let plan = cleanup_plan(&workspace.root, module, &tx, files)?;
     workspace.require_editor()?;
-    tx.commit().map_err(|e| e.to_string())?;
+    tx.commit().map_err(sqlite_error)?;
     // SQL rollback must never strand a live record without its files.
     let mut failed = false;
     for file in plan {

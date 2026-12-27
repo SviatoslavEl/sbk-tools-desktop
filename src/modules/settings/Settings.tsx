@@ -1,3 +1,4 @@
+import { writeClipboardText } from "../../lib/clipboard";
 import { confirmAction } from "../../lib/confirmAction";
 import { formatRussianCount } from "../../lib/russianCount";
 import { fileSize } from "../../lib/fileSize";
@@ -910,7 +911,7 @@ export function About() {
     copying.current = true;
     setCopyState("copying");
     try {
-      await navigator.clipboard.writeText(applicationBuild.supportText);
+      await writeClipboardText(applicationBuild.supportText);
       setCopyState("copied");
     } catch {
       setCopyState("error");

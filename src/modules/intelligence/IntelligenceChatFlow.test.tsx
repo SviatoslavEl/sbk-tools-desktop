@@ -128,6 +128,22 @@ beforeEach(async () => {
 afterEach(() => { unmount(); vi.unstubAllGlobals(); });
 
 describe("assistant chat handlers", () => {
+  it("clears prior clipboard success when a later copy fails and allows retry", async () => {
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce("QA_PRIVATE_PATH").mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await input("Какая сумма?"); await submit();
+    await click("Копировать");
+    expect(text()).toContain("Скопировано");
+    await click("Скопировано");
+    expect(text()).not.toContain("Скопировано");
+    expect(text()).toContain("скопируйте вручную");
+    expect(text()).not.toContain("QA_PRIVATE_PATH");
+    await click("Копировать");
+    expect(text()).not.toContain("скопируйте вручную");
+    expect(writeText).toHaveBeenCalledTimes(3);
+    expect(io.chat).toHaveBeenCalledOnce();
+  });
+
   it("keeps registry commands and their attachments out of inference, including both draft entry points", async () => {
     await render({ profile: remote });
     await click("Файлы");
