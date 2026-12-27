@@ -95,6 +95,7 @@ function Invoke-InstalledWindow([switch]$Seed) {
         . "$PSScriptRoot/upgrade_ui.ps1" -Child $ownerId -Revision $env:CANDIDATE_COMMIT -Phase initialize
         if ($Seed) {return}
         $errors = [Collections.Generic.List[string]]::new()
+        $passes = 0
         foreach ($role in @('editor','viewer')) {
             if ($role -eq 'viewer') {
                 Use-Control 'Настройки'
@@ -125,6 +126,7 @@ function Invoke-InstalledWindow([switch]$Seed) {
                         [SbkUpgradeDisplay]::GetDpiForWindow($handle) -ne $expectedDpi) {
                         throw 'Display changed during the test'
                     }
+                    $passes++
                     Write-Host "PASS scaled $size at $Percent% $role DPI $dpi"
                 } catch {
                     Write-Warning $_
@@ -139,6 +141,7 @@ function Invoke-InstalledWindow([switch]$Seed) {
             }
         }
         if ($errors.Count) {throw ($errors -join ' | ')}
+        if ($passes -lt 2) {throw "Missing verified layouts"}
     } finally {
         $childApp.Refresh()
         if (!$childApp.HasExited -and (!$childApp.CloseMainWindow() -or !$childApp.WaitForExit(20000))) {
@@ -177,8 +180,9 @@ try {
     $initial = Get-Scale
     Write-Host "Initial scale $initial% on $($target.key)"
     if ($initial -ne 100) { throw 'Original selector not at 100%' }
-    if (!(Set-Scale $Percent)) {Write-Host "BLOCKED $Percent% is not available on this display"; return}
+    if (!(Set-Scale $Percent)) {throw "BLOCKED $Percent% is not available on this display"}
     Write-Host "Scale selector confirmed $Percent%"
+    if ($Installed) { Invoke-InstalledWindow }
 } finally {
     try {
         if ($initial -eq 100 -and (Get-Scale) -ne $initial) {
