@@ -200,12 +200,7 @@ jobs:
       - name: Verify file replacement, merge order and conversion in the installed scanner
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
-        run: |
-          if ($env:ONLY_NATIVE_DIALOGS -eq 'true') {
-            ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Extended -MarksOnly
-          } else {
-            ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Extended
-          }
+        run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Extended
       - name: Drag a test stamp in both roles and guard the converter against a second dialog
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
