@@ -1,4 +1,5 @@
 """Verify the installed company editor against a private SQLite backup."""
+from base64 import b64decode
 from contextlib import closing
 import hashlib
 import json
@@ -15,9 +16,17 @@ ADDRESS = "Учебная улица, дом 17"
 CUSTOMER = "33333333-3333-4333-8333-333333333333"
 PERFORMER = "22222222-2222-4222-8222-222222222222"
 SAMPLES = ("Образец 01.rtf", "Образец 02.rtf")
+# Two 4x3 PNGs of equal size and different colours. Check against immutable bytes.
+POWERS = ("Доверенность 01.png", "Доверенность 02.png")
+PNG = (
+    b64decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGMQLN8NRww4OQAffA8lFSUVHAAAAABJRU5ErkJggg=="),
+    b64decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGPYXS4IRww4OQAvbA8lr0eXbwAAAABJRU5ErkJggg=="),
+)
 LIMIT = 100 * 1024 * 1024
-FILE_PHASES = {"prepare": 0, "empty": 0, "pending": 0, "added": 1, "replaced": 2, "saved": 2, "viewer": 2,
-               "removed": 3, "limit": 3, "restart": 3}
+FILE_PHASES = {"prepare": 0, "empty": 0, "pending": 0, "added": 1, "replaced": 2, "signer-pending": 2,
+               "signer-added": 3, "signer-cancelled": 3, "signer-replaced": 4, "saved": 4, "viewer": 4,
+               "removed": 5, "limit": 5, "signer-removed": 6, "restart": 6}
+EDIT_ORDER = (CUSTOMER, CUSTOMER, PERFORMER, PERFORMER, CUSTOMER, PERFORMER)
 
 
 def read_only(path):
@@ -58,6 +67,8 @@ def verify(before, after, saved):
 
 
 def create_samples(root):
+    for name, data in zip(POWERS, PNG, strict=True):
+        (root / name).write_bytes(data)
     for i, name in enumerate(SAMPLES, 1):
         (root / name).write_bytes((r"{\rtf1\ansi QA company " + str(i) + "}").encode())
     (root / "Пустой.rtf").touch(exist_ok=False)
@@ -78,10 +89,18 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def verify_stored(stored, doc, source):
+    assert doc["fileName"] == source.name and doc["sizeBytes"] == source.stat().st_size
+    assert doc["relativePath"].startswith("attachments/contract-experience/")
+    path = stored.pop(doc["relativePath"])
+    assert digest(path) == digest(source) == doc["sha256"].lower()
+    return path
+
+
 def verify_files(root, before, after, phase):
     workspace = root / "ProductData"
     # A discard removes the temporary file asynchronously after the drawer unmounts.
-    pending = {"pending": SAMPLES[0], "limit": "Предел.rtf"}.get(phase)
+    pending = {"pending": SAMPLES[0], "limit": "Предел.rtf", "signer-pending": POWERS[0]}.get(phase)
     staging = workspace / "attachment-staging/contract-experience"
     deadline = time.monotonic() + 4
     while True:
@@ -94,17 +113,25 @@ def verify_files(root, before, after, phase):
         assert files[0].name.endswith("-" + pending) and digest(files[0]) == digest(root / pending)
     count = FILE_PHASES[phase]
     original = json.loads(before[2][0])
-    customer = original["companies"][0]
+    customer, performer = original["companies"]
     current = json.loads(after[2][0])
     history = after[3][len(before[3]):]
     assert after[:2] == before[:2] and after[3][:len(before[3])] == before[3]
-    assert len(history) == count and all(r[:2] == ("company:" + CUSTOMER, "updated") for r in history)
+    edits = EDIT_ORDER[:count]
+    assert [r[:2] for r in history] == [("company:" + key, "updated") for key in edits]
+    cards = {c["id"]: c for c in current["companies"]}
+    assert set(cards) == {CUSTOMER, PERFORMER}
     if not count:
         verify(before, after, False)
     else:
         assert history[-1][3] == after[2][1]
-        assert current == dict(original, companies=[current["companies"][0], original["companies"][1]])
-    versions = [json.loads(row[2]) for row in history] + [current["companies"][0]]
+        order = (CUSTOMER, PERFORMER) if edits[-1] == CUSTOMER else (PERFORMER, CUSTOMER)
+        assert current == dict(original, companies=[cards[key] for key in order])
+
+    def timeline(key):
+        return [json.loads(row[2]) for row in history if row[0] == "company:" + key] + [cards[key]]
+
+    versions = timeline(CUSTOMER)
     assert versions[0] == customer
     stored = {f.relative_to(workspace).as_posix(): f for f in (workspace / "attachments").rglob("*") if f.is_file()}
     for i, version in enumerate(versions[1:]):
@@ -116,18 +143,33 @@ def verify_files(root, before, after, phase):
         doc, = version["documents"]
         source = root / SAMPLES[i]
         assert doc["id"] and doc["id"] == versions[1]["documents"][0]["id"]
-        assert doc["name"] == source.stem and doc["fileName"] == source.name
-        assert doc["type"] == "Учредительный документ" and doc["sizeBytes"] == source.stat().st_size
-        assert doc["relativePath"].startswith("attachments/contract-experience/")
-        path = stored.pop(doc["relativePath"])
-        assert digest(path) == digest(source) == doc["sha256"].lower()
+        assert doc["name"] == source.stem and doc["type"] == "Учредительный документ"
+        verify_stored(stored, doc, source)
+    versions = timeline(PERFORMER)
+    assert versions[0] == performer
+    for i, version in enumerate(versions[1:]):
+        assert version["updatedAt"] != versions[i]["updatedAt"]
+        signers = version["authorizedSigners"]
+        assert version == dict(performer, authorizedSigners=signers, updatedAt=version["updatedAt"])
+        if i == 2:
+            assert signers == []
+            continue
+        signer, = signers
+        assert signer["id"] and signer["id"] == versions[1]["authorizedSigners"][0]["id"]
+        assert signer == dict(id=signer["id"], fullName="Учебный подписант", powerOfAttorneyNumber="QA-01",
+                              position="", notes="", issuedAt="", expiresAt="", document=signer["document"])
+        path = verify_stored(stored, signer["document"], root / POWERS[i])
+        assert path.read_bytes() == PNG[i], "Unexpected power of attorney contents"
     assert not stored, "Unreferenced permanent copy"
-    # Capture once in the editor, then compare after process exit and again on restart.
-    if phase == "replaced":
-        with (root / "saved.json").open("x", encoding="utf-8") as file:
+    # Compare exact snapshots across a failed save, a cancelled picker and process exits.
+    checkpoints = {"signer-pending": "replaced", "signer-cancelled": "signer-added",
+                   "saved": "signer-replaced", "viewer": "signer-replaced", "restart": "signer-removed"}
+    if phase in checkpoints.values():
+        with (root / f"{phase}.json").open("x", encoding="utf-8") as file:
             json.dump(after[2:], file)
-    elif phase in {"saved", "viewer"}:
-        assert json.dumps(after[2:]) == (root / "saved.json").read_text(encoding="utf-8"), f"Unexpected change at {phase}"
+    elif phase in checkpoints:
+        expected = (root / f"{checkpoints[phase]}.json").read_text(encoding="utf-8")
+        assert json.dumps(after[2:]) == expected, f"Unexpected change at {phase}"
     print(f"PASS companies files {phase}: {count} edits, metadata, SHA256, history copies, staging and SQLite")
 
 

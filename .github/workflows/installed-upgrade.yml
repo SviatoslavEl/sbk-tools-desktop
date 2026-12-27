@@ -118,7 +118,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_procurement.ps1
       - name: Verify calendar navigation, staff assignment, cancellation and persistence
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calendar.ps1
       - name: Verify proposal persistence, cancellation and exports through the installed app
@@ -132,7 +132,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1
       - name: Validate attachments, replacement and cancellation in the company directory
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Attachments
       - name: Reopen the original private offline history after the update
@@ -156,13 +156,21 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_payments.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify keyboard focus, clipboard and search in both installed roles
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_help_keys.ps1
       - name: Check PDF processing through the installed scanner and its own file dialogs
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_ui.ps1 -Revision $env:CANDIDATE_COMMIT
+      - name: Verify local support text during an application network pause
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_about.ps1
+      - name: Initialize isolated scanner folder for the extra-only run
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS == 'true' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'qa-upgrade\ScannerNative') -ErrorAction Stop | Out-Null
       - name: Verify file replacement, merge order and conversion in the installed scanner
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
@@ -180,7 +188,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_staff_exchange.ps1
       - name: Confirm removal only after explicit consent in the installed update
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_staff_confirm.ps1 -Phase update
       - name: Save synthetic proposal checks

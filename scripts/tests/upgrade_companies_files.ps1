@@ -1,8 +1,13 @@
 ﻿# Dot-sourced by upgrade_companies.ps1 -Attachments. Own window only.
 # "Open" below accepts a selection in the native picker. Never invoke the document viewer.
-function Select-CompanyFile([string]$Name = '', [switch]$Replace) {
-    $command = if ($Replace) { 'Заменить файл' } else { 'Добавить файлы' }
-    $title = if ($Replace) { 'Выберите замену документа' } else { 'Выберите документы компании' }
+function Select-CompanyFile([string]$Name = '', [switch]$Replace, [switch]$Signer) {
+    if ($Signer) {
+        $command = if ($Replace) { 'Заменить доверенность' } else { 'Загрузить доверенность' }
+        $title = 'Выберите доверенность'
+    } else {
+        $command = if ($Replace) { 'Заменить файл' } else { 'Добавить файлы' }
+        $title = if ($Replace) { 'Выберите замену документа' } else { 'Выберите документы компании' }
+    }
     Invoke-CompanyNode $command
     if ($Name) {
         Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $title -Action Open -Path (Join-Path $root $Name)
@@ -63,6 +68,55 @@ function Test-CompanyFileLimits {
     Test-CompanyData removed
     Write-Host 'PASS company unsupported TXT did not stage, dirty or save a document'
 }
+function Test-CompanySigner([string]$Stage) {
+    $signer = 'Учебный подписант'
+    if ($Stage -eq 'editor') {
+        Open-CompanyEditor $performer ''
+        Invoke-CompanyNode 'Добавить подписанта'
+        Select-CompanyFile 'Доверенность 01.png' -Signer
+        $null = Wait-CompanyNode 'Открытие после сохранения'
+        Invoke-CompanyNode $save
+        $null = Wait-CompanyNode 'Укажите ФИО каждого подписанта по доверенности.'
+        Test-CompanyData signer-pending
+        Set-CompanyValue 'ФИО *' $signer
+        Set-CompanyValue 'Номер доверенности' 'QA-01'
+        Close-CompanyFiles
+        Test-CompanyData signer-added
+
+        Open-CompanyEditor $performer ''
+        Invoke-CompanyNode "Раскрыть: $signer"
+        Select-CompanyFile -Signer -Replace
+        $null = Wait-CompanyNode 'Карточка без несохранённых изменений'
+        $null = Wait-CompanyNode 'Открыть' $button -Enabled $true
+        Test-CompanyData signer-cancelled
+        Select-CompanyFile 'Доверенность 02.png' -Signer -Replace
+        $null = Wait-CompanyNode 'Открытие после сохранения'
+        Close-CompanyFiles
+        Test-CompanyData signer-replaced
+        Write-Host 'PASS company signer: missing name rejected, saved, cancelled replacement, same signer and new PNG bytes'
+    } elseif ($Stage -eq 'viewer') {
+        Invoke-CompanyNode "Открыть контрагента $performer"
+        $null = Wait-CompanyNode $signer
+        $null = Wait-CompanyNode 'QA-01'
+        $null = Wait-CompanyNode 'Открыть Доверенность 02.png' $button -Enabled $true
+        foreach ($name in @('Открыть Доверенность 01.png', 'Добавить подписанта', 'Заменить доверенность', 'Удалить подписанта', $save)) {
+            Wait-CompanyNode $name $button -Gone
+        }
+        Invoke-CompanyNode 'Закрыть просмотр'
+        Wait-CompanyNode 'Закрыть просмотр' $button -Gone
+        Test-CompanyData viewer
+        Write-Host 'PASS company signer after restart: current file and identity only, no editing or viewer launch'
+    } elseif ($Stage -eq 'remove') {
+        Open-CompanyEditor $performer ''
+        Invoke-CompanyNode "Раскрыть: $signer"
+        Invoke-CompanyNode 'Удалить подписанта'
+        $null = Wait-CompanyNode 'Подписанты по доверенности не указаны.'
+        Test-CompanyData removed
+        Close-CompanyFiles
+        Test-CompanyData signer-removed
+        Write-Host 'PASS company signer removed only on save, both PNG files and previous versions intact'
+    } else { throw "Unknown signer stage: $Stage" }
+}
 function Test-CompanyFiles([bool]$Restart) {
     $first = 'Образец 01'
     $second = 'Образец 02'
@@ -105,6 +159,7 @@ function Test-CompanyFiles([bool]$Restart) {
         Close-CompanyFiles
         Test-CompanyData replaced
         Write-Host 'PASS company replaced source under the same ID, original bytes available from history'
+        Test-CompanySigner editor
         return
     }
 
@@ -119,6 +174,7 @@ function Test-CompanyFiles([bool]$Restart) {
     Wait-CompanyNode 'Закрыть просмотр' $button -Gone
     Test-CompanyData viewer
     Write-Host 'PASS company viewer after restart: one replacement, no mutations or viewer launch'
+    Test-CompanySigner viewer
 
     Open-CompanyRegistry $true
     Open-CompanyEditor $customer ''
@@ -136,4 +192,5 @@ function Test-CompanyFiles([bool]$Restart) {
     Test-CompanyData removed
     Write-Host 'PASS company unlink cancelled, confirmed and explicitly saved, both history files intact'
     Test-CompanyFileLimits
+    Test-CompanySigner remove
 }
