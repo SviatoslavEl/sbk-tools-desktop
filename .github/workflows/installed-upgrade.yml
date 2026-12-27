@@ -132,7 +132,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1
       - name: Validate attachments, replacement and cancellation in the company directory
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Attachments
       - name: Reopen the original private offline history after the update
@@ -164,15 +164,11 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_ui.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify local support text during an application network pause
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_about.ps1
-      - name: Initialize isolated scanner folder for the extra-only run
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS == 'true' && steps.installed_update.outcome == 'success' }}
-        shell: powershell
-        run: New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'qa-upgrade\ScannerNative') -ErrorAction Stop | Out-Null
       - name: Verify file replacement, merge order and conversion in the installed scanner
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Check packaged OCR on synthetic pages in ASCII and Cyrillic folders
@@ -191,6 +187,14 @@ jobs:
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_staff_confirm.ps1 -Phase update
+      - name: Check archive recovery, conflicts and shared attachments after restart
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_archive_ui.ps1
+      - name: Verify status details, concurrent changes and restart
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_status.ps1
       - name: Save synthetic proposal checks
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
