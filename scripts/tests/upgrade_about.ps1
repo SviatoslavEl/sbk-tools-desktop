@@ -28,10 +28,52 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.W
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
+
+// An independent clipboard reader in this disposable job. Never empty it or
+// change any permissions. The reader always releases it, even if UIA hangs.
+public sealed class AboutClipboardReader : IDisposable {
+    [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr window);
+    [DllImport("user32.dll")] static extern bool CloseClipboard();
+    readonly ManualResetEvent ready = new ManualResetEvent(false);
+    readonly ManualResetEvent stop = new ManualResetEvent(false);
+    readonly Thread worker;
+    volatile bool active;
+    bool closed = true;
+    public bool Active { get { return active; } }
+
+    public AboutClipboardReader() {
+        worker = new Thread(Read) { IsBackground = true };
+        worker.Start();
+        if (!ready.WaitOne(2000) || !active) {
+            Dispose();
+            throw new InvalidOperationException("Unable to start the temporary clipboard reader");
+        }
+    }
+    void Read() {
+        bool opened = OpenClipboard(IntPtr.Zero);
+        try {
+            active = opened;
+            ready.Set();
+            if (opened) stop.WaitOne(2500);
+        } finally {
+            active = false;
+            if (opened) closed = CloseClipboard();
+        }
+    }
+    public void Dispose() {
+        stop.Set();
+        if (!worker.Join(3500)) throw new InvalidOperationException("Clipboard reader did not finish");
+        ready.Dispose();
+        stop.Dispose();
+        if (!closed) throw new InvalidOperationException("Could not release the clipboard");
+    }
+}
+
 public static class AboutDesktop {
     [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point pt);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint kind);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
@@ -163,57 +205,86 @@ function Test-AboutHover([string]$Mode) {
     Write-Host "PASS about $Mode copy button hover changed and restored its background"
 }
 function Test-AboutFallback([string]$Mode) {
-    # Ask WebView2 to write from an inactive document. Never change OS or browser permissions.
+    # Mount a fresh component to exclude the previous copy's success notice.
+    Invoke-AboutItem 'Главная'
+    Find-AboutItem $copy $button -Gone
+    Invoke-AboutItem 'О программе'
+    Set-AboutFocus $copy $button
+    Find-AboutItem $done -Gone
+    Find-AboutItem $denial -Gone
+    Find-AboutItem $info $edit -Gone
     $sentinel = [guid]::NewGuid().ToString()
     [Windows.Forms.Clipboard]::SetText($sentinel)
-    $node = Find-AboutItem $copy $button
-    $invoke = $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
-    $holder = [Windows.Forms.Form]::new()
-    $holder.Text = 'QA focus'
-    $holder.ShowInTaskbar = $false
+    if ([Windows.Forms.Clipboard]::GetText() -cne $sentinel) { throw 'Clipboard control value missing' }
+    $before = [AboutDesktop]::GetClipboardSequenceNumber()
+    if (!$before) { throw 'Clipboard sequence number unavailable' }
+    $ok = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$done)
+    $failed = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$denial)
+    $seen = ''
+    $duringLock = $false
+    $reader = [AboutClipboardReader]::new()
     try {
-        $holder.Show()
-        $holder.Activate()
-        [Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 250
-        Assert-AboutWindow
-        if ([AboutDesktop]::GetForegroundWindow() -ne $holder.Handle) {
-            Write-Warning "BLOCKED about $Mode inactive clipboard: test form could not acquire focus"
-            return
-        }
-        $invoke.Invoke()
-        $deadline = [Diagnostics.Stopwatch]::StartNew()
-        $failed = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$denial)
+        Send-AboutKey $copy '{ENTER}' $button
+        # Keep the reader open for the entire bounded interval. A JS promise
+        # can resolve before the browser process attempts the native write.
         do {
-            [Windows.Forms.Application]::DoEvents()
             Assert-AboutWindow
-            if ($window.FindFirst($scope,$failed)) { break }
-            if (([Windows.Forms.Clipboard]::GetText() -replace '\r\n', [char]10) -ceq $expected) {
-                Write-Warning "BLOCKED about $Mode inactive clipboard: WebView2 allowed the background write"
-                return
+            if (!$seen) {
+                if ($window.FindFirst($scope,$failed)) { $seen = 'denied' }
+                elseif ($window.FindFirst($scope,$ok)) { $seen = 'success' }
+                if ($seen) { $duringLock = $reader.Active }
             }
-            if ($deadline.Elapsed.TotalSeconds -gt 6) { throw 'No expected refusal guidance or successful clipboard write' }
-            Start-Sleep -Milliseconds 100
-        } while ($true)
-        if ([Windows.Forms.Clipboard]::GetText() -cne $sentinel) { throw 'Clipboard changed despite refusal' }
-    } finally {
-        $holder.Close()
-        $holder.Dispose()
-        $null = [AboutDesktop]::SetForegroundWindow($handle)
-        Start-Sleep -Milliseconds 250
+            Start-Sleep -Milliseconds 80
+        } while ($reader.Active)
+    } finally { $reader.Dispose() }
+    # Allow a queued native write to finish, then check the *real* clipboard
+    # and its sequence number. Never log the contents or the random value.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-AboutWindow
+        if ($window.FindFirst($scope,$failed)) { $seen = 'denied' }
+        elseif ($window.FindFirst($scope,$ok)) { $seen = 'success' }
+        $actual = [Windows.Forms.Clipboard]::GetText() -replace '\r\n', [char]10
+        if ($seen -and ($actual -ceq $expected -or $clock.ElapsedMilliseconds -ge 2500)) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt 7)
+    $after = [AboutDesktop]::GetClipboardSequenceNumber()
+    Write-Host "CHECK about $Mode result=$seen duringLock=$duringLock sequenceChanged=$($before -ne $after) controlIntact=$($actual -ceq $sentinel) exactSummary=$($actual -ceq $expected)"
+    if (!$seen -or !$after) { throw 'No copy result or clipboard sequence' }
+    if ($seen -eq 'success' -and $actual -ceq $expected -and $before -ne $after) {
+        Write-Warning "BLOCKED about $Mode clipboard write succeeded after the temporary reader closed"
+        return
     }
-    Find-AboutItem $done -Gone
-    Assert-AboutValue
-    # No Ctrl+A or SetFocus here. The application must select the whole summary itself.
-    Send-AboutKey $info '^c' $edit
-    Assert-AboutClipboard
+    if ($actual -cne $sentinel -or $after -ne $before) { throw 'Unexpected clipboard change during contention' }
+    if ($seen -eq 'success') {
+        # Verify the mismatch remains present, then test normal copying again.
+        $null = Find-AboutItem $done
+        Find-AboutItem $denial -Gone
+        if ([Windows.Forms.Clipboard]::GetText() -cne $sentinel -or
+            [AboutDesktop]::GetClipboardSequenceNumber() -ne $before) { throw 'Clipboard changed during confirmation' }
+        $message = "FAIL about $Mode false copy confirmation: fresh success notice, unchanged clipboard sequence and control text"
+        $copyFailures.Add($message)
+        Write-Warning $message
+        Invoke-AboutItem 'Главная'
+        Find-AboutItem $copy $button -Gone
+        Invoke-AboutItem 'О программе'
+        Find-AboutItem $done -Gone
+    } else {
+        $null = Find-AboutItem $denial
+        Find-AboutItem $done -Gone
+        Assert-AboutValue
+        # No Ctrl+A or SetFocus. The app must have selected its entire summary.
+        Send-AboutKey $info '^c' $edit
+        Assert-AboutClipboard
+        Write-Host "PASS about $Mode denied write, guidance, focused selection and exact manual Ctrl+C"
+    }
     [Windows.Forms.Clipboard]::SetText($sentinel)
     Set-AboutFocus $copy $button
     Send-AboutKey $copy '{ENTER}' $button
     $null = Find-AboutItem $done
     Find-AboutItem $denial -Gone
     Assert-AboutClipboard
-    Write-Host "PASS about $Mode refused inactive write, focused selection, Ctrl+C and successful retry"
+    Write-Host "PASS about $Mode fresh clipboard write after the reader closed"
 }
 function Set-AboutTestOwner {
     Invoke-AboutItem 'Настройки'
@@ -265,6 +336,7 @@ foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_A
 }
 New-Item -ItemType Directory -Path $root | Out-Null
 New-Item -ItemType Directory -Path $data,$profilePath,$tempPath | Out-Null
+$copyFailures = [Collections.Generic.List[string]]::new()
 $testPassword = [guid]::NewGuid().ToString('N')
 $app = $null
 try {
@@ -298,6 +370,7 @@ try {
         $null = Find-AboutItem $chip $button
         Test-AboutOffline $mode
     }
+    if ($copyFailures.Count) { throw ($copyFailures -join " | ") }
 } finally {
     $testPassword = $null
     try {

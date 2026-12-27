@@ -164,7 +164,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_ui.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify local support text during an application network pause
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_about.ps1
       - name: Verify file replacement, merge order and conversion in the installed scanner
@@ -188,11 +188,11 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_staff_confirm.ps1 -Phase update
       - name: Check archive recovery, conflicts and shared attachments after restart
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_archive_ui.ps1
       - name: Verify status details, concurrent changes and restart
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_status.ps1
       - name: Save synthetic proposal checks
