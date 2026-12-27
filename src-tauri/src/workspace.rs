@@ -83,6 +83,7 @@ pub(crate) struct Workspace {
     // from the recovery notice and refreshed after successful validation.
     pub(crate) recovery_view: bool,
     recovery_notice: Mutex<Option<String>>,
+    legacy_without_proposals: AtomicBool,
     pub(crate) writable: bool,
     access_controlled: AtomicBool,
     editor_lease: Mutex<EditorLease>,
@@ -1219,8 +1220,16 @@ pub(crate) fn open_workspace_at(
         fs::create_dir_all(&attachment_staging)
             .map_err(|error| format!("Не удалось подготовить временные вложения: {error}"))?;
     }
+    // Only a viewer that actually saw a seven-module share before a restore
+    // may accept that same legacy layout afterwards. Missing data under an
+    // active recovery claim is not proof of an old workspace.
+    let legacy_without_proposals = !editor
+        && !recovery_view
+        && fs::symlink_metadata(root.join("commercial-proposals"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     Ok(Workspace {
         root,
+        legacy_without_proposals: AtomicBool::new(legacy_without_proposals),
         runtime_root,
         runtime_guard: Some(runtime_guard),
         backup_secret: Mutex::new(None),
@@ -1252,6 +1261,16 @@ fn cleanup_stale_partial_backups(root: &Path) {
 }
 
 impl Workspace {
+    pub(crate) fn remember_proposals(&self) {
+        self.legacy_without_proposals.store(false, Ordering::SeqCst);
+    }
+
+    pub(crate) fn permits_legacy_layout(&self) -> bool {
+        self.legacy_without_proposals.load(Ordering::SeqCst)
+            && fs::symlink_metadata(self.root.join("commercial-proposals"))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    }
+
     pub(crate) fn recovery_notice(&self) -> Option<String> {
         self.recovery_notice
             .lock()
@@ -1268,6 +1287,13 @@ impl Workspace {
             .recovery_notice
             .lock()
             .map_err(|_| "Состояние восстановления недоступно")?;
+        // Only old shares need this extra observation. Another editor can add
+        // proposals while this viewer stays open, before a later restore.
+        if self.legacy_without_proposals.load(Ordering::SeqCst)
+            && fs::symlink_metadata(self.root.join("commercial-proposals")).is_ok()
+        {
+            self.remember_proposals();
+        }
         // An existing viewer can observe a restore that started in a different
         // process. Remember the failed probe until the whole set is validated.
         if let Err(message) = check_write_allowed(&self.root) {
@@ -1281,7 +1307,7 @@ impl Workspace {
         // read-only reconnect. The ordinary login still has to take both locks.
         let result = (|| {
             validate_workspace_layout(&self.root)?;
-            crate::validate_existing_databases(&self.root, true)?;
+            crate::validate_existing_databases(&self.root, Some(self))?;
             self.refresh_access_control_read_only()?;
             check_write_allowed(&self.root)
         })();
@@ -1669,6 +1695,7 @@ impl Workspace {
             warning: None,
             recovery_view: false,
             recovery_notice: Mutex::new(None),
+            legacy_without_proposals: AtomicBool::new(false),
             writable: editor,
             access_controlled: AtomicBool::new(false),
             editor_lease: Mutex::new(lease),

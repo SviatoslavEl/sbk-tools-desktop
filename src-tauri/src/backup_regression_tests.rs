@@ -1429,3 +1429,108 @@ fn restore_rejects_valid_sqlite_with_missing_fields_and_supports_v1_without_draf
         .unwrap();
     validate_restore_schema(&db, "staff", 3).unwrap();
 }
+
+#[test]
+fn recovery_never_confuses_a_lost_proposals_database_with_an_old_workspace() {
+    for directory in [false, true] {
+        let (root, editor) = fixture("restore-proposals");
+        linked_example(&root);
+        let viewer = workspace::open_workspace_at(root.clone(), false, true).unwrap();
+        editor.release_editor_on_exit().unwrap();
+        let marker = root.join(".sbk-restore-pending");
+        fs::create_dir(&marker).unwrap();
+        fs::write(marker.join("op.json"), b"{}").unwrap();
+        assert!(viewer.refresh_after_restore().is_err());
+        let target = if directory {
+            root.join("commercial-proposals")
+        } else {
+            root.join("commercial-proposals/data.sqlite3")
+        };
+        let saved = root.with_extension("before");
+        fs::rename(&target, &saved).unwrap();
+        let during = workspace::open_workspace_at(root.clone(), false, true).unwrap();
+        fs::remove_file(marker.join("op.json")).unwrap();
+        let before = snapshot(&root);
+        for client in [&viewer, &during] {
+            assert!(reconnect_workspace_read_only(client).is_err());
+            assert!(client.acquire_editor_with_password("").is_err());
+            assert!(!client.can_write());
+        }
+        assert!(!target.exists());
+        assert_eq!(snapshot(&root), before);
+        fs::rename(&saved, &target).unwrap();
+        reconnect_workspace_read_only(&viewer).unwrap();
+        viewer.acquire_editor_with_password("").unwrap();
+        viewer.release_editor_on_exit().unwrap();
+        drop(during);
+        drop(viewer);
+        drop(editor);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn previously_confirmed_seven_module_viewer_can_return_to_the_same_legacy_layout() {
+    let (root, editor) = fixture("restore-old-layout");
+    linked_example(&root);
+    fs::remove_dir_all(root.join("commercial-proposals")).unwrap();
+    let viewer = workspace::open_workspace_at(root.clone(), false, true).unwrap();
+    assert!(viewer.permits_legacy_layout());
+    editor.release_editor_on_exit().unwrap();
+    let marker = root.join(".sbk-restore-pending");
+    fs::create_dir(&marker).unwrap();
+    fs::write(marker.join("op.json"), b"{}").unwrap();
+    assert!(viewer.refresh_after_restore().is_err());
+    fs::remove_file(marker.join("op.json")).unwrap();
+    let before = snapshot(&root);
+    reconnect_workspace_read_only(&viewer).unwrap();
+    assert!(viewer.can_write() && !viewer.is_editor());
+    assert_eq!(snapshot(&root), before);
+    viewer.acquire_editor_with_password("").unwrap();
+    viewer.release_editor_on_exit().unwrap();
+    drop(viewer);
+    drop(editor);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_viewer_remembers_proposals_added_by_a_second_client() {
+    for channel in ["read", "reconnect", "poll"] {
+        let (root, editor) = fixture("late-proposals");
+        linked_example(&root);
+        let module = "commercial-proposals";
+        let directory = root.join(module);
+        let saved = root.with_extension("later");
+        fs::rename(&directory, &saved).unwrap();
+        let viewer = workspace::open_workspace_at(root.clone(), false, true).unwrap();
+        assert!(viewer.permits_legacy_layout());
+        fs::rename(&saved, &directory).unwrap();
+        match channel {
+            "read" => assert!(
+                open_workspace_database_read_only(&viewer, module)
+                    .unwrap()
+                    .is_some()
+            ),
+            "reconnect" => reconnect_workspace_read_only(&viewer).unwrap(),
+            _ => {
+                viewer.refresh_after_restore().unwrap();
+            }
+        }
+        editor.release_editor_on_exit().unwrap();
+        let marker = root.join(".sbk-restore-pending");
+        fs::create_dir(&marker).unwrap();
+        fs::write(marker.join("op.json"), b"{}").unwrap();
+        fs::rename(&directory, &saved).unwrap();
+        assert!(viewer.refresh_after_restore().is_err());
+        fs::remove_file(marker.join("op.json")).unwrap();
+        assert!(!viewer.permits_legacy_layout());
+        assert!(viewer.acquire_editor_with_password("").is_err());
+        assert!(!directory.exists());
+        fs::rename(saved, directory).unwrap();
+        reconnect_workspace_read_only(&viewer).unwrap();
+        assert!(viewer.can_write());
+        drop(viewer);
+        drop(editor);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

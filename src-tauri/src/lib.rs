@@ -885,7 +885,7 @@ fn initialize_workspace_in_background(startup: Arc<StartupWorkspace>) {
             let result = if workspace.is_editor() {
                 initialize_module(&workspace.root, module)
             } else {
-                open_optional_database_read_only(&workspace.root, module).map(|_| ())
+                open_workspace_database_read_only(&workspace, module).map(|_| ())
             };
             if let Err(error) = result {
                 diagnostic.failure(diagnostics::ErrorCategory::from_message(&error));
@@ -1058,7 +1058,7 @@ fn reconnect_workspace_read_only(workspace: &Workspace) -> Result<(), String> {
     validate_workspace_layout(&workspace.root)?;
     workspace.refresh_access_control_read_only()?;
     for module in MODULES {
-        let _ = open_optional_database_read_only(&workspace.root, module)?;
+        let _ = open_workspace_database_read_only(workspace, module)?;
     }
     if workspace.is_editor() || workspace.editor_cleanup_pending() {
         return Err("Для подключения сначала завершите освобождение собственной сессии".into());
@@ -1197,7 +1197,8 @@ fn switch_workspace_mode_inner(
     // the editor guard. If opening it fails, do not strand a new lease.
     let result = workspace
         .require_editor()
-        .and_then(|()| initialize_module(&workspace.root, "commercial-proposals"));
+        .and_then(|()| initialize_module(&workspace.root, "commercial-proposals"))
+        .map(|()| workspace.remember_proposals());
     if let Err(error) = &result
         && !already_editor
         && workspace.is_editor()
@@ -1417,16 +1418,22 @@ fn validate_restore_schema(
     Ok(())
 }
 
-fn validate_existing_databases(root: &Path, after_restore: bool) -> Result<(), String> {
+fn validate_existing_databases(root: &Path, recovery: Option<&Workspace>) -> Result<(), String> {
     for module in MODULES {
         let Some(connection) = open_optional_database_read_only(root, module)? else {
+            if recovery.is_some_and(|workspace| !workspace.permits_legacy_layout()) {
+                return Err("После восстановления не найдена база КП. Проверьте комплект данных и страховочную копию. Запись отключена.".into());
+            }
             continue;
         };
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if after_restore {
+        if let Some(workspace) = recovery {
             validate_restore_schema(&connection, module, version)?;
+            if module == "commercial-proposals" {
+                workspace.remember_proposals();
+            }
         }
         if version > SCHEMA_VERSION {
             return Err(format!(
@@ -1459,7 +1466,7 @@ fn configure_workspace_location(selected: &Path, pointer: &Path) -> Result<Strin
             initialize_module(&root, module)?;
         }
     } else {
-        validate_existing_databases(&root, false)?;
+        validate_existing_databases(&root, None)?;
     }
     if let Some(parent) = pointer.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -2040,6 +2047,17 @@ fn initialize_module(root: &Path, module: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn open_workspace_database_read_only(
+    workspace: &Workspace,
+    module: &str,
+) -> Result<Option<Connection>, String> {
+    let db = open_optional_database_read_only(&workspace.root, module)?;
+    if module == "commercial-proposals" && db.is_some() {
+        workspace.remember_proposals();
+    }
+    Ok(db)
+}
+
 fn open_optional_database_read_only(
     root: &Path,
     module: &str,
@@ -2162,7 +2180,7 @@ fn list_records_inner(
     module: String,
     include_archived: Option<bool>,
 ) -> Result<Vec<StoredRecord>, String> {
-    let Some(connection) = open_optional_database_read_only(&state.workspace.root, &module)? else {
+    let Some(connection) = open_workspace_database_read_only(&state.workspace, &module)? else {
         return Ok(Vec::new());
     };
     let sql = if include_archived.unwrap_or(false) {
@@ -2184,7 +2202,7 @@ fn get_record(
     module: String,
     id: String,
 ) -> Result<Option<StoredRecord>, String> {
-    let Some(connection) = open_optional_database_read_only(&state.workspace.root, &module)? else {
+    let Some(connection) = open_workspace_database_read_only(&state.workspace, &module)? else {
         return Ok(None);
     };
     connection
@@ -2203,7 +2221,7 @@ fn record_history(
     module: String,
     id: String,
 ) -> Result<Vec<HistoryEntry>, String> {
-    let Some(connection) = open_optional_database_read_only(&state.workspace.root, &module)? else {
+    let Some(connection) = open_workspace_database_read_only(&state.workspace, &module)? else {
         return Ok(Vec::new());
     };
     let mut statement = connection.prepare(
@@ -3481,7 +3499,7 @@ fn read_draft(
     module: String,
     key: String,
 ) -> Result<Option<Value>, String> {
-    let Some(connection) = open_optional_database_read_only(&state.workspace.root, &module)? else {
+    let Some(connection) = open_workspace_database_read_only(&state.workspace, &module)? else {
         return Ok(None);
     };
     let payload: Option<String> = connection
@@ -6485,7 +6503,7 @@ pub fn run() {
                     panic!("SBK Tools could not initialize {module}: {error}")
                 });
             } else {
-                open_optional_database_read_only(&workspace.root, module)
+                open_workspace_database_read_only(&workspace, module)
                     .unwrap_or_else(|error| panic!("SBK Tools could not read {module}: {error}"));
             }
         }
