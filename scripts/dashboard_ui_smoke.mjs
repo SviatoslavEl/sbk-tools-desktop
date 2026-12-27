@@ -29,7 +29,7 @@ async function prepare(page, editor, emptyCalendar = false) {
   await page.goto(origin);
   await page.locator(".dashboard-module").waitFor();
   // Seed once, outside addInitScript: subsequent reloads must read what the UI actually saved.
-  await page.evaluate(async ({ records, ledger, companies }) => {
+  const sample = await page.evaluate(async ({ records, ledger, companies }) => {
     const { emptyProcurement } = await import("/src/modules/procurement/types.ts");
     const { emptyStaff } = await import("/src/modules/staff/types.ts");
     const { emptyTenderSchedule } = await import("/src/modules/tender-calendar/types.ts");
@@ -57,9 +57,11 @@ async function prepare(page, editor, emptyCalendar = false) {
       localStorage.setItem("sbk-tools:records:" + module, JSON.stringify(rows));
     for (const [key, value] of [["payments-ledger-v1", ledger], ["company-directory-v1", companies]])
       localStorage.setItem("sbk-tools:draft:contract-experience:" + key, JSON.stringify({ value, savedAt: stamp }));
+    return plans[0];
   }, fixture);
   if (emptyCalendar) await page.evaluate(key => localStorage.setItem(key, "[]"), calendarKey);
   await page.reload();
+  return sample;
 }
 
 async function run(editor) {
@@ -593,7 +595,7 @@ async function calendarToolbar(editor) {
   const large = { width: 2560, height: 1440 };
   const page = await browser.newPage({ viewport: large, deviceScaleFactor: 1.5, timezoneId: "Europe/Moscow", locale: "ru-RU" });
   try {
-    await prepare(page, editor, true);
+    const sample = await prepare(page, editor, true);
     const calendar = page.locator(".dashboard-calendar");
     const toolbar = calendar.locator(".calendar-toolbar");
     const tabs = toolbar.locator(".chart-tabs");
@@ -604,8 +606,16 @@ async function calendarToolbar(editor) {
       const { top, bottom } = bar.getBoundingClientRect();
       const bounds = pane.getBoundingClientRect();
       return { top, visible: top >= bounds.top && bottom <= bounds.bottom,
-        height: pane.scrollHeight, remaining: pane.scrollHeight - pane.clientHeight - pane.scrollTop };
+        scroll: pane.scrollTop, height: pane.scrollHeight, remaining: pane.scrollHeight - pane.clientHeight - pane.scrollTop };
     });
+    const checkTab = async name => {
+      assert.equal(await tabs.locator(".active").innerText(), name);
+      const hint = calendar.getByText(/^Чтобы назначить закупку,/);
+      if (editor && name === "Календарь") {
+        assert.ok(await hint.isVisible());
+        assert.ok(await toolbar.evaluate(bar => bar.nextElementSibling?.classList.contains("help-text")));
+      } else assert.equal(await hint.count(), 0);
+    };
     await calendar.locator(".calendar-day").last().waitFor();
     await page.evaluate(() => document.fonts.ready);
     assert.equal(await page.locator(".workspace-access-chip strong").innerText(), mode);
@@ -628,20 +638,90 @@ async function calendarToolbar(editor) {
         const control = btn(tabs, name);
         const key = await control.evaluate(e => window.qaTarget(e));
         await control.click();
-        assert.equal(await tabs.locator(".active").innerText(), name);
+        await checkTab(name);
         if (name === "Календарь") assert.equal(await calendar.locator(".calendar-day").count(), 42);
         else if (name === "Распределение") await calendar.getByText("Календарь пока пуст", { exact: true }).waitFor();
         else await calendar.getByText("В этом месяце нагрузка ещё не распределена.", { exact: true }).waitFor();
         const end = await position();
         const evidence = JSON.stringify({ mode, size, name, start, end });
         assert.ok(end.visible && Math.abs(end.top - start.top) <= 1, evidence);
-        if (name === "Календарь") assert.equal(end.height, start.height, evidence);
-        else assert.ok(end.remaining <= 1, evidence);
+        if (name === "Календарь") {
+          assert.equal(end.height, start.height, evidence);
+          assert.equal(await calendar.locator(".tender-calendar-module").evaluate(node => node.style.minHeight), "");
+        } else assert.ok(end.remaining <= 1, evidence);
         console.log("PASS calendar toolbar", evidence);
         results.push([...key, "положение панели после смены вкладки", size.width, size.height]);
       }
     }
+    // With only the calendar visible there is no scroll offset to compensate for a disappearing hint.
+    await page.setViewportSize(large);
+    await page.evaluate(async key => {
+      const { standardLayout } = await import("/src/modules/dashboard/layout.ts");
+      localStorage.setItem(key, JSON.stringify({ ...standardLayout, hidden: standardLayout.order.filter(id => id !== "calendar") }));
+    }, layoutKey);
+    await page.reload();
+    await page.locator(".dashboard-module > .dashboard-calendar:only-child .calendar-day").last().waitFor();
+    await checkTab("Календарь");
+    await btn(tabs, "Календарь").focus();
+    const first = await position();
+    assert.equal(first.scroll, 0);
+    for (const [direction, name, key] of [
+      ["Tab", "Распределение", "Space"], ["Tab", "Загрузка специалистов", "Enter"],
+      ["Shift+Tab", "Распределение", "Enter"], ["Shift+Tab", "Календарь", "Space"],
+    ]) {
+      const control = btn(tabs, name);
+      await page.keyboard.press(direction);
+      assert.ok(await control.evaluate(e => e === document.activeElement));
+      await page.keyboard.press(key);
+      await checkTab(name);
+      const end = await position();
+      const evidence = JSON.stringify({ mode, name, direction, key, first, end });
+      assert.ok(await control.evaluate(e => e === document.activeElement), evidence);
+      assert.ok(end.visible && Math.abs(end.top - first.top) <= 1 && end.scroll === 0 && end.remaining <= 1, evidence);
+      results.push([...await control.evaluate(e => window.qaTarget(e)), direction + " и " + key + ", только календарь", large.width, large.height]);
+      console.log("PASS calendar only, keyboard", evidence);
+    }
     assert.equal(await page.evaluate(k => localStorage.getItem(k), calendarKey), "[]");
+
+    // In both lists 32 separate assignments extend well below the monthly grid.
+    const expected = await page.evaluate(({ calendarKey, layoutKey, sample }) => {
+      const staffKey = "sbk-tools:records:staff";
+      const [person] = JSON.parse(localStorage.getItem(staffKey));
+      const staff = Array.from({ length: 32 }, (_, i) => {
+        const fullName = "Специалист " + (i + 1);
+        return { ...person, id: "staff-" + i, title: fullName, payload: { ...person.payload, fullName } };
+      });
+      const plans = staff.map(({ id }, i) => {
+        const title = "План " + (i + 1);
+        const assignment = { ...sample.payload.assignments[0], id: "assignment-" + i, staffId: id };
+        return { ...sample, id: "plan-" + i, title, payload: { ...sample.payload, procurementTitle: title, assignments: [assignment] } };
+      });
+      localStorage.removeItem(layoutKey);
+      localStorage.setItem(staffKey, JSON.stringify(staff));
+      localStorage.setItem(calendarKey, JSON.stringify(plans));
+      return JSON.stringify(plans);
+    }, { calendarKey, layoutKey, sample });
+    await page.reload();
+    await calendar.locator(".calendar-stats strong").first().filter({ hasText: /^32$/ }).waitFor();
+    assert.equal(await page.locator(".workspace-access-chip strong").innerText(), mode);
+    for (const [name, rows] of [["Распределение", "tbody tr"], ["Загрузка специалистов", ".workload-row"]]) {
+      await btn(tabs, name).click();
+      await checkTab(name);
+      assert.equal(await calendar.locator(rows).count(), 32);
+      await toolbar.evaluate(bar => { bar.closest(".tool-content").scrollTop += bar.getBoundingClientRect().top - 100; });
+      const start = await position();
+      assert.ok(start.visible && Math.abs(start.top - 100) <= 1 && start.remaining > 0, JSON.stringify(start));
+      const back = btn(tabs, "Календарь");
+      await back.click();
+      await checkTab("Календарь");
+      assert.equal(await calendar.locator(".calendar-day").count(), 42);
+      const end = await position();
+      const evidence = JSON.stringify({ mode, name, start, end });
+      assert.ok(end.visible && Math.abs(end.top - start.top) <= 1 && end.remaining <= 1, evidence);
+      results.push([...await back.evaluate(e => window.qaTarget(e)), "возврат из " + name + ", 32 строки", large.width, large.height]);
+      console.log("PASS calendar return from 32 rows", evidence);
+    }
+    assert.equal(await page.evaluate(k => localStorage.getItem(k), calendarKey), expected);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 }

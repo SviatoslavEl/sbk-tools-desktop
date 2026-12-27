@@ -1,5 +1,5 @@
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
 import { DrawerBackdrop } from "../../components/DrawerBackdrop";
 import { useRecords } from "../../hooks/useRecords";
@@ -29,7 +29,6 @@ type View = "calendar" | "distribution" | "load";
 
 import { calendarDate } from "../procurement/deadlines";
 
-const useCommitEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 const monthLabel = (value: Date) =>
   value.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
 const dateKey = (value: Date) =>
@@ -71,32 +70,31 @@ export function TenderCalendar() {
   const procurements = useRecords<ProcurementData>("procurement");
   const staff = useRecords<StaffData>("staff");
   const [view, setView] = useState<View>("calendar");
-  const toolbar = useRef<HTMLDivElement>(null);
-  const previousTop = useRef<number | null>(null);
+  const calendar = useRef<HTMLDivElement>(null);
   const [minHeight, setMinHeight] = useState<number>();
   const changeView = (next: View) => {
     if (next === view) return;
-    const bar = toolbar.current;
-    const section = bar?.parentElement;
-    const pane = bar?.closest(".tool-content");
-    if (bar && section && pane) {
-      previousTop.current = bar.getBoundingClientRect().top;
-      // Preserve only the part already visible, excluding all content below the viewport.
+    const section = calendar.current;
+    const pane = section?.closest(".tool-content");
+    // A long distribution or workload list can also be taller than the month.
+    // Keep only the height required to avoid clamping the current scroll position.
+    if (section && pane && pane.scrollTop > 0) {
       const below = Math.max(0, pane.scrollHeight - pane.clientHeight - pane.scrollTop);
-      setMinHeight(next === "calendar" || !pane.scrollTop ? undefined : Math.max(0, section.offsetHeight - below));
+      setMinHeight(Math.max(0, section.offsetHeight - below));
+    } else {
+      setMinHeight(undefined);
     }
     setView(next);
   };
-  useCommitEffect(() => {
-    const bar = toolbar.current;
-    const pane = bar?.closest(".tool-content");
-    if (bar && pane && previousTop.current !== null) {
-      // Switching tabs also hides or restores the editor hint above the toolbar.
-      pane.scrollTop += bar.getBoundingClientRect().top - previousTop.current;
-      previousTop.current = null;
-    }
+  useEffect(() => {
     if (!minHeight) return;
     const reset = () => setMinHeight(undefined);
+    const section = calendar.current;
+    const content = section?.lastElementChild;
+    if (section && content && Math.ceil(content.getBoundingClientRect().bottom - section.getBoundingClientRect().top) >= minHeight) {
+      reset();
+      return;
+    }
     window.addEventListener("resize", reset);
     return () => window.removeEventListener("resize", reset);
   }, [view, minHeight]);
@@ -165,11 +163,8 @@ export function TenderCalendar() {
   const errors = sources.filter(({ data }) => data.error);
   const create = () => { setSelectedDate(""); setEditing("new"); };
 
-  return (<>
-    {!readOnly && view === "calendar" && (
-      <p className="help-text">Чтобы назначить закупку, дважды щёлкните по дню или выберите его и нажмите Enter.</p>
-    )}
-    <div className="module-stack tender-calendar-module" style={{ minHeight, alignContent: "start" }}>
+  return (
+    <div ref={calendar} className="module-stack tender-calendar-module" style={{ minHeight, alignContent: "start" }}>
       <div className="stats-row calendar-stats">
         <div className="stat">
           <span>Активных заявок</span>
@@ -203,7 +198,7 @@ export function TenderCalendar() {
           <span>{workspaceAccess.message}</span>
         </div>
       )}
-      <div className="surface calendar-toolbar" ref={toolbar}>
+      <div className="surface calendar-toolbar">
         <div className="chart-tabs">
           <button
             className={view === "calendar" ? "active" : ""}
@@ -263,6 +258,9 @@ export function TenderCalendar() {
         </div>
       </div>
 
+      {!readOnly && view === "calendar" && (
+        <p className="help-text" style={{ margin: 0 }}>Чтобы назначить закупку, дважды щёлкните по дню или выберите его и нажмите Enter.</p>
+      )}
       {loading && <div role="status">Загружаем календарь и связанные данные…</div>}
       {errors.map(({ name, data }) => (
         <div className="notice error" role="alert" key={name}>
@@ -532,7 +530,7 @@ export function TenderCalendar() {
         />
       )}
     </div>
-  </>);
+  );
 }
 
 function EmptyCalendar({ onCreate }: { onCreate: () => void }) {
