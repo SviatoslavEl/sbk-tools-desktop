@@ -12,6 +12,11 @@ import uuid
 
 TITLE = "Учебный расчёт 047"
 PHASES = {"prepare", "draft", "created", "updated", "restart", "viewer", "closed"}
+EXCHANGE_PHASES = {"copy", "cancel", "export", "invalid", "imported", "roundtrip", "exit"}
+IMPORTED = "Учебный расчёт 048"
+SUBFOLDER = Path("Пример обмена расчётами", "Проверка длинного пути с пробелами", "Стоимость и налоги")
+FIRST, INVALID, CHANGED, FINAL = ("Исходный.sbkcalc.json", "Неверная ставка.sbkcalc.json",
+                                  "Другая цена.sbkcalc.json", "Повторный экспорт.sbkcalc.json")
 
 
 def snapshot(path):
@@ -62,8 +67,76 @@ def verify(data, phase, root):
         assert json.dumps(data) == (root / "updated.json").read_text(encoding="utf-8"), "Unexpected write after save"
 
 
-def main(phase):
-    if (sys.platform != "win32" or not __debug__ or phase not in PHASES or os.getenv("GITHUB_ACTIONS") != "true"
+def check_result(doc, expected):
+    # Validate the recalculated amounts independently, even when the file imported
+    # with a modified price still contains the original cached result.
+    assert doc["version"] == 2 and doc["data"] == expected
+    result = doc["result"]
+    assert result["valid"] is True and not result["issues"]
+    values = tuple(result[k] for k in ("priceGross", "priceNet", "outputVat", "fullCosts", "profit"))
+    assert values == {
+        183000.61: (183000.61, 150000.50, 33000.11, 100000.40, 50000.10),
+        244000.61: (244000.61, 200000.50, 44000.11, 100000.40, 100000.10),
+    }[expected["proposedPrice"]]
+    assert abs(result["margin"] - 100 * values[4] / values[1]) < 1e-8
+
+
+def check_exchange(phase, role, root, target):
+    frozen = root / "ProductData/calculator/data.sqlite3"
+    sandbox = root / "Exchange" / role
+    folder = sandbox / SUBFOLDER
+    if any(p.resolve() != p for p in (frozen, folder)):
+        raise RuntimeError("Unexpected calculation directory")
+    before = snapshot(frozen)
+    verify(before, "closed", root)
+    if phase == "copy":
+        sandbox.mkdir(parents=True, exist_ok=False)
+        folder.mkdir(parents=True)
+        (sandbox / "BrowserProfile").mkdir()
+        target.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(frozen.as_uri() + "?mode=ro", uri=True)) as src, closing(sqlite3.connect(target)) as dst:
+            src.backup(dst)
+    after = snapshot(target)
+    original = json.loads(before[0][0][2])
+    # The migration adds the optional percentage base to older expense rows.
+    for row in original["expenses"]:
+        row.setdefault("customBase", 0)
+    revised = dict(original, name=IMPORTED, proposedPrice=244000.61)
+    if role == "editor" and phase in {"imported", "roundtrip", "exit"}:
+        assert after[0] == before[0] and after[2] == before[2], "Import modified the saved calculation or history"
+        (key, payload, stamp), = after[1]
+        assert key == "new" and stamp and json.loads(payload) == revised, "Imported draft mismatch"
+    else:
+        assert after == before, "Unexpected write during read-only operation"
+    files = {f.name for f in folder.iterdir()}
+    if phase in {"copy", "cancel"}:
+        assert not files, "Cancellation created a file"
+    else:
+        expected = {FIRST} if phase == "export" else {FIRST, INVALID, CHANGED}
+        if phase in {"roundtrip", "exit"}:
+            expected.add(FINAL)
+        assert files == expected, "Unexpected file list in isolated exchange folder"
+        for name in expected:
+            path = folder / name
+            assert path.resolve(strict=True) == path and path.is_file() and 0 < path.stat().st_size < 1_000_000
+        initial = json.loads((folder / FIRST).read_text(encoding="utf-8-sig"))
+        check_result(initial, original)
+        for name, payload in ((INVALID, dict(original, priceVatRate=31)), (CHANGED, revised)):
+            doc = dict(initial, data=payload)
+            if phase == "export":
+                with (folder / name).open("x", encoding="utf-8") as file:
+                    json.dump(doc, file, ensure_ascii=False)
+            else:
+                assert json.loads((folder / name).read_text(encoding="utf-8")) == doc, "Test input changed"
+        if FINAL in expected:
+            check_result(json.loads((folder / FINAL).read_text(encoding="utf-8-sig")), revised)
+    print(f"PASS calculator exchange {role} {phase}: files={len(list(folder.iterdir()))}, "
+          f"drafts={len(after[1])}, unchanged record, history and integrity")
+
+
+def main(phase, role=None):
+    valid_phase = phase in PHASES if role is None else role in {"editor", "viewer"} and phase in EXCHANGE_PHASES
+    if (sys.platform != "win32" or not __debug__ or not valid_phase or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_OS") != "Windows" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or not re.fullmatch("[0-9a-f]{40}", os.getenv("CANDIDATE_COMMIT", ""))):
         raise RuntimeError("Dedicated Windows candidate required")
@@ -71,7 +144,8 @@ def main(phase):
     marker = base / "ProductData/staff/attachments/qa-proof.txt"
     source = base / "ProductData/calculator/data.sqlite3"
     root = base / "CalculatorCheck"
-    profile, workspace = root / "BrowserProfile", root / "ProductData"
+    sandbox = root / "Exchange" / role if role else root
+    profile, workspace = sandbox / "BrowserProfile", sandbox / "ProductData"
     target = workspace / "calculator/data.sqlite3"
     binary = base / "App/SBK-Tools-Fast.exe"
     if (not binary.is_file() or any(p.resolve() != p for p in (binary, source, marker, target, profile))
@@ -80,6 +154,8 @@ def main(phase):
             or marker.read_bytes() != "Свидетельство № 001. Учебный набор".encode()):
         raise RuntimeError("Expected the upgraded synthetic fixture and a separate calculator profile")
     verify(snapshot(source), "prepare", root)
+    if role:
+        return check_exchange(phase, role, root, target)
     if phase == "prepare":
         root.mkdir(exist_ok=False)
         profile.mkdir()
@@ -104,4 +180,4 @@ def main(phase):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

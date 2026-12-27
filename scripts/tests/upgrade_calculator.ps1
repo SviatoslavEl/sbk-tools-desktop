@@ -13,6 +13,8 @@ if ((Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $binary -PathTyp
     (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) { throw 'Closed app and a fresh calculator directory required' }
 $sourceHash = (Get-FileHash -LiteralPath $original).Hash
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
+. (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
+. (Join-Path $PSScriptRoot 'upgrade_calculator_extra.ps1')
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -32,8 +34,9 @@ $save = 'Сохранить в базу'
 $editorChip = 'Режим редактора. Открыть настройки доступа'
 $viewerChip = 'Режим просмотра. Открыть настройки доступа'
 
-function Test-CalculatorData([string]$Phase) {
-    python -I (Join-Path $PSScriptRoot 'upgrade_calculator.py') $Phase
+function Test-CalculatorData([string]$Phase, [string]$Role) {
+    $scriptPath = Join-Path $PSScriptRoot 'upgrade_calculator.py'
+    if ($Role) { python -I $scriptPath $Phase $Role } else { python -I $scriptPath $Phase }
     if ($LASTEXITCODE -ne 0) { throw "Calculator database mismatch at $Phase" }
 }
 function Assert-CalculatorChild {
@@ -107,7 +110,7 @@ function Get-CalculatorFocus([string]$Label, $Kind) {
 }
 function Send-CalculatorKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focus) {
     $keys = @{ Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Enter='{ENTER}'; Up='{UP}'; Down='{DOWN}'
-        SelectAll='^a'; Delete='{DELETE}'; End='{END}' }
+        SelectAll='^a'; Delete='{DELETE}'; End='{END}'; Esc='{ESC}' }
     if (!$keys.ContainsKey($Key)) { throw 'Unexpected calculator key' }
     if ($Focus) { $node = Get-CalculatorFocus $Label $Kind }
     else { $node = Wait-CalculatorNode $Label $Kind $true }
@@ -138,7 +141,7 @@ function Test-CalculatorField([string]$Label, [string]$Expected, [switch]$Write)
     } while ($clock.ElapsedMilliseconds -lt 3500)
     throw "Calculator input mismatch for $Label. Expected $Expected, received $actual"
 }
-function Assert-CalculatorText([string[]]$Expected) {
+function Assert-CalculatorText([string[]]$Expected, [switch]$Gone) {
     # This pinned installer predates the Russian decimal separator in percent().
     # Keep the precise amount and the locale contract for every newer build.
     if ($env:CANDIDATE_COMMIT -ceq '7b8c091e35e9bb99a89747cb716db1156c6fcb54') {
@@ -159,12 +162,14 @@ function Assert-CalculatorText([string[]]$Expected) {
         finally { $active.Dispose() }
         $text = (($nodes | ForEach-Object { $_.Cached.Name }) -join '') -replace '\s','' -replace '−','-'
         $missing = @($Expected | Where-Object { !$text.Contains(($_ -replace '\s','')) })
-        if (!$missing.Count) {
+        if ($Gone -and $missing.Count -eq $Expected.Count) { return }
+        if (!$Gone -and !$missing.Count) {
             Write-Host "PASS calculator UIA: $($Expected -join ', ')"
             return
         }
         Start-Sleep -Milliseconds 110
     } while ($timer.ElapsedMilliseconds -lt 4500)
+    if ($Gone) { throw "Calculator text still visible: $($Expected -join ', ')" }
     $margins = [regex]::Matches($text, 'Маржа-?[0-9]+[.,][0-9]+%') | ForEach-Object { $_.Value }
     throw "Calculator UI readback failed. Missing $($missing -join ', '). Displayed margins: $($margins -join ', ')"
 }
@@ -237,7 +242,7 @@ function Test-CalculatorRestart {
     Test-CalculatorData viewer
     Write-Host 'PASS calculator viewer recalculated loss -50000.40 and net 50000, warning and disabled save, no writes'
 }
-function Start-CalculatorSession([bool]$Restart) {
+function Start-CalculatorSession([bool]$Restart, [string]$ExchangeRole) {
     if (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) { throw 'Previous application still running' }
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
@@ -263,7 +268,9 @@ function Start-CalculatorSession([bool]$Restart) {
         Write-Host "PASS calculator installed $env:CANDIDATE_COMMIT restart=$Restart ready=$ready ms"
         $null = Wait-CalculatorNode $editorChip
         Invoke-CalculatorNode 'Калькулятор'
-        if ($Restart) { Test-CalculatorRestart } else { Test-CalculatorEditor }
+        if ($ExchangeRole) { Test-CalculatorExchange $ExchangeRole }
+        elseif ($Restart) { Test-CalculatorRestart }
+        else { Test-CalculatorEditor }
     } finally {
         $app.Refresh()
         if (!$app.HasExited -and ($app.Path -ne $binary -or !$app.CloseMainWindow() -or !$app.WaitForExit(15000))) {
@@ -285,6 +292,8 @@ try {
     Test-CalculatorData prepare
     Start-CalculatorSession $false
     Start-CalculatorSession $true
+    Test-CalculatorData closed
+    Test-CalculatorCopies
     Test-CalculatorData closed
 } finally {
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }

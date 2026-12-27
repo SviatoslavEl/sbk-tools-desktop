@@ -1,18 +1,28 @@
 """One private registry for the installed Windows UIA procurement test."""
 from contextlib import closing
 from datetime import datetime, timedelta
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
 import sys
+from uuid import UUID
+import xml.etree.ElementTree as ET
+import zipfile
 
 
 COUNT = 301
 TARGET = 151
 SAVED = "Уточнение 151-Б"
 MARKER = "Свидетельство № 001. Учебный набор".encode("utf-8")
+NEW = dict(name="Запрос цены QA302", customer="Учебный заказчик 302",
+           subject="Обследование QA302", procedureId="КП-302", status="Черновик", nmc=0)
+PROOF = "Представить отчёт QA302"
+LOCATION = "ТЗ, пункт 7"
+DOC = "qa302.docx"
+LINKS = {"team": "staff", "experience": "contract-experience"}
 CRITERIA = (
     ("licenses", "Лицензии и сертификаты", True), ("experience", "Релевантный опыт", False),
     ("team", "Доступность команды", False), ("cooperation", "Субподряд, ГПХ и консорциум", False),
@@ -61,10 +71,128 @@ def seed(db):
                        (key, name, json.dumps(data, ensure_ascii=False), stamp, stamp))
 
 
-def verify(db, changed):
+def resources(original, work, prepare=False):
+    """One synthetic contract and one staff record. Neither registry is edited by this test."""
+    sources = {}
+    for key, module in LINKS.items():
+        source, copy = (root / module / "data.sqlite3" for root in (original, work))
+        assert source.resolve(strict=True) == source and copy.resolve() == copy
+        with closing(read_only(source)) as src:
+            query = "SELECT id,title,payload,archived,created_at,updated_at FROM records"
+            [row] = src.execute(query).fetchall()
+            record, title, raw, archived, _, _ = row
+            data = json.loads(raw)
+            assert not archived
+            if key == "team":
+                assert title == "Учебная карточка обновления" and data["disclosureAllowed"] is False
+                [certificate] = data["documents"]
+                assert certificate["sha256"] == hashlib.sha256(MARKER).hexdigest()
+            else:
+                assert data["number"] == "00042" and data["customer"] == "АО «Пример»"
+            if prepare:
+                copy.parent.mkdir()
+                with closing(sqlite3.connect(copy)) as dst:
+                    src.backup(dst)
+                if key == "team":
+                    (copy.parent / "attachments").mkdir()
+                    (copy.parent / "attachments" / "qa-proof.txt").write_bytes(MARKER)
+            with closing(read_only(copy)) as dst:
+                assert dst.execute(query).fetchall() == [row]
+                assert dst.execute("SELECT * FROM history ORDER BY id").fetchall() == src.execute(
+                    "SELECT * FROM history ORDER BY id").fetchall()
+                assert dst.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            sources[key] = record, title, data
+    assert (work / "staff/attachments/qa-proof.txt").read_bytes() == MARKER
+    return sources
+
+
+def verify_identity(data):
+    assert all(data[k] == v for k, v in NEW.items()) and data["nmcNotRequired"] is True
+
+
+def verify_package(work, record, data):
+    sources = resources(work.parent.parent / "ProductData", work)
+    for field, module in LINKS.items():
+        [link] = data[field]
+        assert link["sourceModule"] == module and link["capturedAt"]
+        assert (link["sourceId"], link["title"], link["snapshot"]) == sources[field], module
+    [plan] = data["participationScenarios"]
+    assert plan["customerPriceGross"] == 1220000 and plan["vatRate"] == 22 and plan["directCosts"] == 900000
+    [version] = data["documentVersions"]
+    source = (work.parent / DOC).read_bytes()
+    digest = hashlib.sha256(source).hexdigest()
+    assert version["sha256"] == digest and version["sizeBytes"] == len(source) and version["fileName"] == DOC
+    copied = work / version["relativePath"]
+    assert copied.resolve(strict=True) == copied and copied.parent == work / "attachments" / "procurement" / record
+    assert copied.read_bytes() == source
+    assert not any(p.is_file() for p in (work / "attachment-staging/procurement").rglob("*"))
+    [row] = data["requirements"]
+    assert row["text"] == PROOF and row["source"] == LOCATION and row["status"] == "Не подтверждено"
+    [link] = row["evidenceLinks"]
+    assert link["sourceSha256"] == digest and link["stale"] is False and PROOF in link["excerpt"]
+    assert link["versionId"] == version["versionId"] and link["documentId"] == version["documentId"]
+    assert any(part["locator"] == link["locator"] and PROOF in part["text"] for part in version["fragments"])
+    [task] = data["checklist"]
+    assert task["text"] == PROOF and not task["done"] and task["responsible"] == "Инженер QA302"
+    print("PASS procurement", record, "DOCX bytes, SHA256, extracted source and linked requirement,"
+          " one open task after two actions, exact staff and contract snapshots, financial inputs")
+
+
+def verify_exports(folder, role):
+    html = (folder / f"{role}.html").read_text(encoding="utf-8-sig")
+    for value in (NEW["name"], NEW["subject"], NEW["customer"], "Сводка закупки", "НМЦ:</b> Заказчик не установил",
+                  "Матрица соответствия", "Инженер QA302", LOCATION, "Не подтверждено", "☐ " + PROOF):
+        assert value in html, value
+    assert html.count("<td>" + PROOF + "</td>") == 1
+    assert all(term not in html for term in ("Учебная карточка обновления", "qa-proof.txt", "00042", "900000", "900 000"))
+    with zipfile.ZipFile(folder / f"{role}.xlsx") as book:
+        assert book.testzip() is None
+        sheets = ET.fromstring(book.read("xl/workbook.xml")).findall(".//{*}sheet")
+        assert [sheet.get("name") for sheet in sheets] == ["Чек-лист"]
+        texts = []
+        if "xl/sharedStrings.xml" in book.namelist():
+            texts = ["".join(si.itertext()) for si in ET.fromstring(book.read("xl/sharedStrings.xml"))]
+        xml = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        assert not xml.findall(".//{*}f")
+        table = {}
+        for cell in xml.findall(".//{*}sheetData/{*}row/{*}c"):
+            value = cell.findtext("{*}v", "")
+            if cell.get("t") == "s":
+                value = texts[int(value)]
+            elif cell.get("t") == "inlineStr":
+                value = "".join(cell.find("{*}is").itertext())
+            if value:
+                table[cell.get("r")] = value
+        assert table == dict(A1="Готово", B1="Пункт", C1="Ответственный", D1="Срок",
+                             A2="Нет", B2=PROOF, C2="Инженер QA302"), "Unexpected checklist cells"
+    print("PASS procurement", role, "HTML identity, no ceiling, open requirement and source, XLSX exact cells and CRC")
+
+
+def verify(db, changed, work=None, new=False, package=False):
     assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
     rows = {r[0]: r[1:] for r in db.execute(
         "SELECT id,title,payload,archived,created_at,updated_at FROM records ORDER BY updated_at DESC")}
+    history = db.execute("SELECT record_id,action,snapshot,created_at FROM history ORDER BY id").fetchall()
+    if new:
+        record = next(iter(rows))
+        assert str(UUID(record)) == record
+        title, payload, archived, start, end = rows.pop(record)
+        data = json.loads(payload)
+        assert not archived and title == NEW["name"]
+        verify_identity(data)
+        assert history[1] == (record, "created", None, start)
+        if package:
+            assert len(history) == 3 and history[2][:2] == (record, "updated") and history[2][3] == end
+            original = json.loads(history[2][2])
+            verify_identity(original)
+            assert original["revision"] < data["revision"] and start < end
+            verify_package(work, record, data)
+        else:
+            assert len(history) == 2 and start == end
+            original = data
+        for field in ("documentVersions", "requirements", "checklist", "participationScenarios", *LINKS):
+            assert not original[field]
+        history = history[:1]
     expected_order = list(range(1, COUNT + 1))
     if changed:
         expected_order.remove(TARGET)
@@ -82,7 +210,6 @@ def verify(db, changed):
         else:
             assert updated == stamp, i
         assert actual == expected, (i, [k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k)])
-    history = db.execute("SELECT record_id,action,snapshot,created_at FROM history ORDER BY id").fetchall()
     if changed:
         key, _, previous, _ = bid(TARGET)
         assert len(history) == 1 and history[0][:2] == (key, "updated"), "Expected exactly one edit"
@@ -113,20 +240,28 @@ def main(phase):
         assert src.execute("PRAGMA user_version").fetchone() == (3,)
         for table in ("records", "history"):
             assert src.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,), "Expected empty synthetic registry"
+        new = phase in ("created", "package", "exported", "review")
         if phase == "prepare":
+            from docx import Document
             isolated.mkdir(exist_ok=False)
             target.parent.mkdir(parents=True, exist_ok=False)
             profile.mkdir(exist_ok=False)
+            resources(original, work, True)
+            document = Document()
+            document.add_paragraph(PROOF)
+            document.save(isolated / DOC)
             with closing(sqlite3.connect(target)) as dst:
                 src.backup(dst)
                 seed(dst)
                 verify(dst, False)
-        elif phase in ("cancelled", "saved", "restart"):
+        elif phase in ("cancelled", "saved", "restart") or new:
             with closing(read_only(target)) as dst:
-                verify(dst, phase != "cancelled")
+                verify(dst, phase != "cancelled", work, new, phase in ("package", "exported", "review"))
+            if phase in ("exported", "review"):
+                verify_exports(isolated, "editor" if phase == "exported" else "viewer")
         else:
             raise ValueError("Invalid phase")
-    print(f"PASS procurement SQLite {phase}: {COUNT} IDs, payloads, timestamps, order, history, integrity")
+    print(f"PASS procurement SQLite {phase}: {COUNT + int(new)} IDs, payloads, timestamps, order, history, integrity")
 
 
 if __name__ == "__main__":

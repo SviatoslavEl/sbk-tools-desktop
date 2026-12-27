@@ -259,7 +259,32 @@ function Test-ArchiveWindow([string]$Phase) {
                 }
             }
             Write-Host ('QA_ARCHIVE_TIME ' + (ConvertTo-Json -Compress -Depth 4 -InputObject @{
-                revision=$revision; phase=$Measure; records=1001; milliseconds=$timings
+                revision=$revision; phase=$Measure; mode='editor'; records=1001; milliseconds=$timings
+            }))
+            Invoke-ArchiveNode 'Настройки'
+            Invoke-ArchiveNode 'Перейти в режим просмотра'
+            $null = Get-ArchiveNode 'Войти в режим редактирования'
+            $readings = @()
+            $text = [Windows.Automation.ControlType]::Text
+            foreach ($sample in 1..3) {
+                $timer.Restart()
+                Invoke-ArchiveNode 'Архив'
+                $null = Get-ArchiveNode 'Большой архив 0001' $text
+                $first = $timer.ElapsedMilliseconds
+                $null = Get-ArchiveNode 'Большой архив 1001' $text
+                $last = $timer.ElapsedMilliseconds
+                $null = Get-ArchiveNode 'Большой архив 0501' $text
+                $readings += @{first=$first; last=$last; sample=$sample}
+                foreach ($id in '0001','0501','1001') { Get-ArchiveNode "Выбрать Большой архив $id" $check -Gone }
+                Get-ArchiveNode 'Выбрать все' $check -Gone
+                if ($sample -lt 3) {
+                    Invoke-ArchiveNode 'О программе'
+                    $null = Get-ArchiveNode 'Техническая справка о сборке'
+                    Get-ArchiveNode 'Большой архив 0001' $text -Gone
+                }
+            }
+            Write-Host ('QA_ARCHIVE_TIME ' + (ConvertTo-Json -Compress -Depth 4 -InputObject @{
+                revision=$revision; phase=$Measure; mode='viewer'; records=1001; milliseconds=$readings
             }))
             return
         }
