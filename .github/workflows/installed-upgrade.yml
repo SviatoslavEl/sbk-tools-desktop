@@ -17,7 +17,7 @@ jobs:
   verify:
     env:
       ONLY_NATIVE_DIALOGS: ${{ startsWith(github.event.head_commit.message, 'Отладить диалоги Windows') }}
-    if: "!startsWith(github.event.head_commit.message, 'Испытать установщик без ярлыка') && !startsWith(github.event.head_commit.message, 'Испытать установщик отдельно')"
+    if: "!startsWith(github.event.head_commit.message, 'Проверить масштаб Windows') && !startsWith(github.event.head_commit.message, 'Испытать установщик без ярлыка') && !startsWith(github.event.head_commit.message, 'Испытать установщик отдельно')"
     runs-on: windows-latest
     timeout-minutes: 45
     steps:

@@ -364,6 +364,81 @@ function Test-LayoutAccess([string]$Label, $Record) {
         if ($edit -and $edit.Current.IsEnabled) { throw 'Viewer can edit the synthetic staff card' }
     }
 }
+# Measure the real installed WebView. Only open and dismiss preselected,
+# read-only routes inside the known disposable fixture. Never invoke a write.
+function Test-StaffModalLayout($Frame) {
+    $inEditor = $accessMode -eq 'editor'
+    $dismiss = if ($inEditor) { 'Закрыть карточку сотрудника' } else { 'Закрыть просмотр' }
+    $primary = if ($inEditor) { 'Сохранить карточку' } else { 'Открыть qa-proof.txt' }
+    $checks = @(
+        @{dialog='card'; open=$staffCommand; close=$dismiss; target=$primary},
+        @{dialog='picker'; open='Подбор под закупку'; close='Закрыть окно «Подбор кадров под закупку»'; target='Разобрать исключения (1)'}
+    )
+    if ($inEditor) {
+        $checks += @{dialog='archive'; open='Архивировать Учебная карточка обновления'; close='Закрыть окно «Переместить карточку в архив?»'; target='В архив'}
+    }
+    foreach ($case in $checks) {
+        $log = [ordered]@{
+            revision=$Revision; mode=$accessMode; profile=$layoutProfile; dialog=$case.dialog
+            screen=$Frame.Screen; dpi=$Frame.Dpi; client=$Frame.Client; target=$case.target; status='error'
+        }
+        try {
+            $opener = Wait-LayoutNode $case.open
+            if ($layoutRoot.Current.ProcessId -ne $Child -or $childProcess.HasExited -or
+                $childProcess.MainWindowHandle -ne $hwnd -or !$opener.Current.IsEnabled -or
+                $opener.Current.ControlType -ne [Windows.Automation.ControlType]::Button) {
+                throw 'Expected a direct card or dialog command in the personnel registry'
+            }
+            $opener.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            try {
+                $null = Wait-LayoutNode $case.close
+                $null = Wait-LayoutNode $case.target
+                Start-Sleep -Milliseconds 180
+                $target = Wait-LayoutNode $case.target
+                $log.initial = Read-LayoutBox $target $Frame
+                $log.action = Wait-LayoutContent $case.target $Frame
+                $log.close = Read-LayoutBox (Wait-LayoutNode $case.close) $Frame
+                $log.enabled = $target.Current.IsEnabled
+                if (!$log.enabled -or $target.Current.ControlType -ne [Windows.Automation.ControlType]::Button) {
+                    throw 'Target is not an enabled button'
+                }
+                foreach ($box in @($log.action,$log.close)) {
+                    if (!$box.visible -or $box.x -lt -2 -or $box.y -lt -2 -or
+                        $box.x+$box.w -gt $Frame.Client[0]+2 -or $box.y+$box.h -gt $Frame.Client[1]+2) {
+                        throw 'An action or dismiss button is outside the client area'
+                    }
+                }
+                $a = $log.action
+                $b = $log.close
+                if ($a.x -lt $b.x+$b.w -and $b.x -lt $a.x+$a.w -and
+                    $a.y -lt $b.y+$b.h -and $b.y -lt $a.y+$a.h) { throw 'Actions overlap' }
+                if (!$inEditor -and $case.dialog -eq 'card') {
+                    $save = Find-LayoutNode 'Сохранить карточку'
+                    if ($save -and $save.Current.IsEnabled) { throw 'Viewer can edit an employee' }
+                }
+            } finally {
+                $close = Wait-LayoutNode $case.close
+                if ($layoutRoot.Current.ProcessId -ne $Child -or $childProcess.HasExited -or
+                    $close.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
+                    !$close.Current.IsEnabled) { throw 'Cannot safely dismiss the personnel dialog' }
+                $close.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                while ((Find-LayoutNode $case.close) -and $timer.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 90 }
+                if (Find-LayoutNode $case.close) { throw 'Personnel dialog stayed open' }
+                $null = Wait-LayoutNode $staffCommand
+                $null = Wait-LayoutNode $accessChip
+            }
+            $log.status = 'pass'
+        } catch {
+            $log.reason = $_.Exception.Message
+            $failures.Add("$layoutProfile / staff $($case.dialog) / $($log.reason)")
+            if (Find-LayoutNode $case.close) { throw }
+        } finally {
+            Write-Host ('QA_WINDOW_STAFF_DIALOG ' + (ConvertTo-Json -InputObject $log -Depth 4 -Compress))
+        }
+    }
+}
+
 function Test-LayoutRoute([string]$Label, $Expected) {
     $frame = [SbkUpgradeWindow]::Read($hwnd,$Child)
     $record = [ordered]@{
@@ -382,6 +457,7 @@ function Test-LayoutRoute([string]$Label, $Expected) {
         if ($Phase -eq 'update' -and $Label -eq 'Главная') {
             & (Join-Path $PSScriptRoot 'upgrade_dashboard_layout.ps1') -Child $Child -Revision $Revision -Phase $Phase -Mode $accessMode -ProfileName $layoutProfile
         }
+        if ($Phase -eq 'update' -and $Label -eq 'Кадры') { Test-StaffModalLayout $frame }
         if ($Label -eq 'Калькулятор') { Test-CalculatorSwitch $frame }
         $after = [SbkUpgradeWindow]::Read($hwnd,$Child)
         if ($after.Minimized -or $after.Maximized -ne $Expected.Maximized -or

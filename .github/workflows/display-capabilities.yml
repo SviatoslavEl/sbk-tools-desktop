@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/display-capabilities.yml"
       - "scripts/tests/probe_windows_scaling.ps1"
+      - "scripts/tests/upgrade_layout.ps1"
 permissions:
   contents: read
 env:
