@@ -16,7 +16,7 @@ const compact = value => value.replace(/\s/g, "");
 const hide = locator => locator.waitFor({ state: "hidden" });
 const btn = (root, name) => root.getByRole("button", { name, exact: true });
 
-async function prepare(page, editor) {
+async function prepare(page, editor, emptyCalendar = false) {
   await collectInteractions(page);
   page.setDefaultTimeout(7500);
   page.on("pageerror", e => errors.push(String(e)));
@@ -58,6 +58,7 @@ async function prepare(page, editor) {
     for (const [key, value] of [["payments-ledger-v1", ledger], ["company-directory-v1", companies]])
       localStorage.setItem("sbk-tools:draft:contract-experience:" + key, JSON.stringify({ value, savedAt: stamp }));
   }, fixture);
+  if (emptyCalendar) await page.evaluate(key => localStorage.setItem(key, "[]"), calendarKey);
   await page.reload();
 }
 
@@ -586,6 +587,65 @@ async function run(editor) {
   assert.deepEqual(await snapshot(), before);
   await page.close();
 }
+// 3840 × 2160 at 150% in Chromium. A short tab must neither displace the
+// buttons under the pointer nor leave a full off-screen month of blank space.
+async function calendarToolbar(editor) {
+  const large = { width: 2560, height: 1440 };
+  const page = await browser.newPage({ viewport: large, deviceScaleFactor: 1.5, timezoneId: "Europe/Moscow", locale: "ru-RU" });
+  try {
+    await prepare(page, editor, true);
+    const calendar = page.locator(".dashboard-calendar");
+    const toolbar = calendar.locator(".calendar-toolbar");
+    const tabs = toolbar.locator(".chart-tabs");
+    const mode = editor ? "Режим редактора" : "Режим просмотра";
+    const position = () => toolbar.evaluate(async bar => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const pane = bar.closest(".tool-content");
+      const { top, bottom } = bar.getBoundingClientRect();
+      const bounds = pane.getBoundingClientRect();
+      return { top, visible: top >= bounds.top && bottom <= bounds.bottom,
+        height: pane.scrollHeight, remaining: pane.scrollHeight - pane.clientHeight - pane.scrollTop };
+    });
+    await calendar.locator(".calendar-day").last().waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    assert.equal(await page.locator(".workspace-access-chip strong").innerText(), mode);
+    assert.equal(await calendar.locator(".calendar-stats strong").first().innerText(), "0");
+    for (const size of [large, viewport]) {
+      if (size === large) {
+        await btn(tabs, "Календарь").press("End");
+        await page.waitForFunction(() => {
+          const pane = document.querySelector(".dashboard-calendar").closest(".tool-content");
+          return pane.scrollTop > 0 && pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 1;
+        });
+      } else {
+        await page.setViewportSize(size);
+        await toolbar.evaluate(bar => bar.scrollIntoView({ block: "start" }));
+      }
+      const start = await position();
+      assert.ok(start.visible, JSON.stringify(start));
+      if (size !== large) assert.ok(start.remaining > 0, "Only part of the month should be visible");
+      for (const name of ["Распределение", "Загрузка специалистов", "Календарь", "Загрузка специалистов", "Распределение", "Календарь"]) {
+        const control = btn(tabs, name);
+        const key = await control.evaluate(e => window.qaTarget(e));
+        await control.click();
+        assert.equal(await tabs.locator(".active").innerText(), name);
+        if (name === "Календарь") assert.equal(await calendar.locator(".calendar-day").count(), 42);
+        else if (name === "Распределение") await calendar.getByText("Календарь пока пуст", { exact: true }).waitFor();
+        else await calendar.getByText("В этом месяце нагрузка ещё не распределена.", { exact: true }).waitFor();
+        const end = await position();
+        const evidence = JSON.stringify({ mode, size, name, start, end });
+        assert.ok(end.visible && Math.abs(end.top - start.top) <= 1, evidence);
+        if (name === "Календарь") assert.equal(end.height, start.height, evidence);
+        else assert.ok(end.remaining <= 1, evidence);
+        console.log("PASS calendar toolbar", evidence);
+        results.push([...key, "положение панели после смены вкладки", size.width, size.height]);
+      }
+    }
+    assert.equal(await page.evaluate(k => localStorage.getItem(k), calendarKey), "[]");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+
 // Use a clean page and a running timer for each screen. The fixed-time suite above
 // must remain independent. Yekaterinburg is two hours ahead of the tender's clock.
 async function deadlineTransition(editor, tool) {
@@ -719,6 +779,7 @@ async function deadlineTransition(editor, tool) {
 }
 
 try {
+  for (const editor of [false, true]) await calendarToolbar(editor);
   for (const editor of [false, true]) await run(editor);
   for (const editor of [false, true]) {
     await deadlineTransition(editor, "dashboard");

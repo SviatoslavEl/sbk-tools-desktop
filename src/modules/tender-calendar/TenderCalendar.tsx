@@ -1,5 +1,5 @@
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
 import { DrawerBackdrop } from "../../components/DrawerBackdrop";
 import { useRecords } from "../../hooks/useRecords";
@@ -29,6 +29,7 @@ type View = "calendar" | "distribution" | "load";
 
 import { calendarDate } from "../procurement/deadlines";
 
+const useCommitEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 const monthLabel = (value: Date) =>
   value.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
 const dateKey = (value: Date) =>
@@ -70,6 +71,35 @@ export function TenderCalendar() {
   const procurements = useRecords<ProcurementData>("procurement");
   const staff = useRecords<StaffData>("staff");
   const [view, setView] = useState<View>("calendar");
+  const toolbar = useRef<HTMLDivElement>(null);
+  const previousTop = useRef<number | null>(null);
+  const [minHeight, setMinHeight] = useState<number>();
+  const changeView = (next: View) => {
+    if (next === view) return;
+    const bar = toolbar.current;
+    const section = bar?.parentElement;
+    const pane = bar?.closest(".tool-content");
+    if (bar && section && pane) {
+      previousTop.current = bar.getBoundingClientRect().top;
+      // Preserve only the part already visible, excluding all content below the viewport.
+      const below = Math.max(0, pane.scrollHeight - pane.clientHeight - pane.scrollTop);
+      setMinHeight(next === "calendar" || !pane.scrollTop ? undefined : Math.max(0, section.offsetHeight - below));
+    }
+    setView(next);
+  };
+  useCommitEffect(() => {
+    const bar = toolbar.current;
+    const pane = bar?.closest(".tool-content");
+    if (bar && pane && previousTop.current !== null) {
+      // Switching tabs also hides or restores the editor hint above the toolbar.
+      pane.scrollTop += bar.getBoundingClientRect().top - previousTop.current;
+      previousTop.current = null;
+    }
+    if (!minHeight) return;
+    const reset = () => setMinHeight(undefined);
+    window.addEventListener("resize", reset);
+    return () => window.removeEventListener("resize", reset);
+  }, [view, minHeight]);
   const [expandedDay, setExpandedDay] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
   const scheduleDay = (date: string) => {
@@ -139,7 +169,7 @@ export function TenderCalendar() {
     {!readOnly && view === "calendar" && (
       <p className="help-text">Чтобы назначить закупку, дважды щёлкните по дню или выберите его и нажмите Enter.</p>
     )}
-    <div className="module-stack tender-calendar-module">
+    <div className="module-stack tender-calendar-module" style={{ minHeight, alignContent: "start" }}>
       <div className="stats-row calendar-stats">
         <div className="stat">
           <span>Активных заявок</span>
@@ -173,26 +203,26 @@ export function TenderCalendar() {
           <span>{workspaceAccess.message}</span>
         </div>
       )}
-      <div className="surface calendar-toolbar">
+      <div className="surface calendar-toolbar" ref={toolbar}>
         <div className="chart-tabs">
           <button
             className={view === "calendar" ? "active" : ""}
             type="button"
-            onClick={() => setView("calendar")}
+            onClick={() => changeView("calendar")}
           >
             Календарь
           </button>
           <button
             className={view === "distribution" ? "active" : ""}
             type="button"
-            onClick={() => setView("distribution")}
+            onClick={() => changeView("distribution")}
           >
             Распределение
           </button>
           <button
             className={view === "load" ? "active" : ""}
             type="button"
-            onClick={() => setView("load")}
+            onClick={() => changeView("load")}
           >
             Загрузка специалистов
           </button>
