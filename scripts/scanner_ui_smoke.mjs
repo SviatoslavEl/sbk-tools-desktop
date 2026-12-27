@@ -378,8 +378,25 @@ async function facsimileKeyboard({tool,button,check,pick,click,page,editor}) {
   await click(saved,"Открыть факсимиле на листе",()=>active.waitFor());
   await nudge("После щелчка по зафиксированной метке");
   for (const drag of [false,true]) {
-    await preset.click();
-    assert.ok(await preset.evaluate(e=>document.activeElement===e));
+    const label = drag ? "" : "Метка «Отдел» № 12.5 / QA " + "Данные ".repeat(24);
+    const beforeName = await position(active);
+    await click(preset,"Фокус на названии пресета",async field=>{
+      await settle();
+      assert.ok(await field.evaluate(e=>document.activeElement===e));
+      assert.equal((await position(active)).focused,false);
+    });
+    await check(preset,"input",drag?"Очистить название пресета":"Ввести длинное название и выделить последний символ",field=>field.fill(label),async field=>{
+      if (label) {
+        await page.keyboard.press("End");
+        await page.keyboard.press("Shift+ArrowLeft");
+        assert.deepEqual(await field.evaluate(el=>[el.selectionStart,el.selectionEnd]),[label.length-1,label.length]);
+      }
+      await settle();
+      assert.equal(await field.inputValue(),label);
+      assert.ok(await field.evaluate(e=>document.activeElement===e));
+      samePlacement(beforeName,await position(active));
+      assert.equal(await button("Сохранить готовый пресет").isEnabled(),editor);
+    });
     await active.scrollIntoViewIfNeeded();
     // Click the ink away from the rotate and resize handles.
     const point = await active.evaluate(el=>{
