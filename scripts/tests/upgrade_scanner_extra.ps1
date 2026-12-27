@@ -26,6 +26,7 @@ $folderTitle = 'Выберите папку для результатов кон
 $textKind = [Windows.Automation.ControlType]::Text
 
 function Read-ExtraResult([ValidateSet('create','neighbors','two','three','convert','png','jpeg','actions','repeat',
+                          'probe-direct','probe-tab','probe-click',
                           'cancelled','partial','complete','marked','recovered','templates','print')][string]$Action) {
     $record = python -I (Join-Path $PSScriptRoot 'upgrade_scanner_extra.py') $Action $mode
     if ($LASTEXITCODE -ne 0 -or !$record) { throw "Independent file check failed: $Action" }
@@ -418,19 +419,48 @@ public static class ScannerFormatFocus {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiState state);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint kind);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n);
+    [StructLayout(LayoutKind.Sequential)] struct GuiState {
+        public int size, flags;
+        public IntPtr active, focus, capture, menu, move, caret;
+        public int left, top, right, bottom;
+    }
+    public static string NativeFocus(IntPtr window) {
+        GuiState state=new GuiState { size=Marshal.SizeOf(typeof(GuiState)) };
+        if (GetForegroundWindow()!=window || !GetGUIThreadInfo(0,ref state)) return "unavailable";
+        if (state.focus==IntPtr.Zero) return "none";
+        if (state.focus==window) return "root";
+        if (GetAncestor(state.focus,2)!=window) return "other";
+        var s=new System.Text.StringBuilder(128);
+        GetClassName(state.focus,s,s.Capacity);
+        return s.ToString().StartsWith("Chrome_") ? s.ToString() : "other-child";
+    }
     // INPUT contains a union whose largest member is MOUSEINPUT (32 bytes on Windows x64).
     [StructLayout(LayoutKind.Explicit, Size=40)] struct Input {
         [FieldOffset(0)] public uint type;
         [FieldOffset(8)] public ushort key;
         [FieldOffset(12)] public uint flags;
     }
-    public static uint ShiftLeft(IntPtr window,int child) {
+    static void Check(IntPtr window,int child) {
         int pid;
         if (IntPtr.Size!=8 || window==IntPtr.Zero || GetForegroundWindow()!=window ||
             GetWindowThreadProcessId(window,out pid)==0 || pid!=child)
             throw new InvalidOperationException("BLOCKED unexpected scanner keyboard owner or architecture");
-        foreach (int key in new int[]{0x10,0x11,0x12,0x25,0x5B,0x5C})
+        foreach (int key in new int[]{9,0x10,0x11,0x12,0x25,0x5B,0x5C})
             if (GetAsyncKeyState(key)<0) throw new InvalidOperationException("BLOCKED a key is already down");
+    }
+    public static void Tab(IntPtr window,int child) {
+        Check(window,child);
+        int size=Marshal.SizeOf(typeof(Input));
+        Input[] keys = { new Input { type=1, key=9 }, new Input { type=1, key=9, flags=2 } };
+        uint sent=SendInput(2,keys,size);
+        if(sent==1) SendInput(1,new Input[]{keys[1]},size);
+        if(sent!=2) throw new InvalidOperationException("Incomplete Tab event");
+    }
+    public static uint ShiftLeft(IntPtr window,int child) {
+        Check(window,child);
         Input[] keys = {
             new Input { type=1, key=0x10 },          // Shift down
             new Input { type=1, key=0x25, flags=1 }, // extended Left down
@@ -624,6 +654,10 @@ public static class ScannerPointer {
         Ready(h,owner,x,y);
         Send(2,4,2,4);
     }
+    public static void Click(IntPtr h,int owner,int x,int y) {
+        Ready(h,owner,x,y);
+        Send(2,4);
+    }
     public static void Drag(IntPtr h,int owner,int x,int y,int dx,int dy) {
         Ready(h,owner,x,y);
         Check(h,owner,x+dx,y+dy);
@@ -657,10 +691,10 @@ public static class ScannerPointer {
 '@
 }
 
-function Get-ScannerPoint($Node) {
+function Get-ScannerPoint($Node,[switch]$NoFocus) {
     Assert-ScanOwner $Node
     $scroll = $null
-    if ($Node.Current.IsKeyboardFocusable) { $Node.SetFocus() }
+    if (!$NoFocus -and $Node.Current.IsKeyboardFocusable) { $Node.SetFocus() }
     if ($Node.Current.IsOffscreen -and $Node.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
         $scroll.ScrollIntoView()
     }
@@ -695,7 +729,22 @@ function Get-MarkBox {
     return @{ x=($m.Left-$p.Left)/$p.Width; y=($m.Top-$p.Top)/$p.Height;
               width=$m.Width/$p.Width; height=$m.Height/$p.Height; pageWidth=$p.Width; pageHeight=$p.Height }
 }
-function Move-ScannerStampLeft($Node) {
+function Get-StampFocus {
+    if ($app.HasExited -or [ScannerFormatFocus]::GetForegroundWindow() -ne $handle) {
+        throw 'BLOCKED foreground changed while checking the scanner focus'
+    }
+    $stampControl = Find-ScanNode $activeMark
+    $canvas = Find-ScanNode 'Полотно документа'
+    Assert-ScanOwner $stampControl
+    Assert-ScanOwner $canvas
+    $focused = [Windows.Automation.AutomationElement]::FocusedElement
+    $target = if ($focused -and [Windows.Automation.Automation]::Compare($stampControl,$focused)) { 'stamp' }
+              elseif ($focused -and [Windows.Automation.Automation]::Compare($canvas,$focused)) { 'page' }
+              else { 'other' }
+    return @{ target=$target; stamp=$stampControl.Current.HasKeyboardFocus; page=$canvas.Current.HasKeyboardFocus;
+              native=[ScannerFormatFocus]::NativeFocus($handle) }
+}
+function Move-ScannerStampLeft($Node,[ValidateSet('direct','tab','click')][string]$Method = 'direct') {
     # Focusing the editable mark can scroll the page on the next animation frame.
     # Measure after focus, and wait for a stable UIA result without repeating input.
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -712,8 +761,13 @@ function Move-ScannerStampLeft($Node) {
     } while ($stable -lt 3 -and $clock.ElapsedMilliseconds -lt 4000)
     Assert-ScanOwner $Node
     $live = Find-ScanNode $activeMark
+    $focus = Get-StampFocus
+    Write-ScanEvent 'extra-before-shift-left' 'observed' @{ method=$Method; box=$baseline; focus=$focus }
+    # In the click probe only, a cancelled pointer default can leave focus
+    # on the document itself. Measure this case without refocusing the stamp.
+    $onPage = $Method -eq 'click' -and $focus.target -eq 'page' -and $focus.page
     if ($stable -ne 3 -or !$live -or ![Windows.Automation.Automation]::Compare($live,$Node) -or
-        !$live.Current.IsEnabled -or !$live.Current.HasKeyboardFocus) {
+        !$live.Current.IsEnabled -or (!$live.Current.HasKeyboardFocus -and !$onPage)) {
         throw 'BLOCKED scanner: stamp focus or geometry changed before Shift+Left'
     }
     $sent = [ScannerFormatFocus]::ShiftLeft($handle,$app.Id)
@@ -736,10 +790,14 @@ function Move-ScannerStampLeft($Node) {
         else { $stable = 1 }
         $last = $sample
     } while ($stable -lt 3 -and $clock.ElapsedMilliseconds -lt 5000)
-    $proof = @{ initial=$baseline; adjusted=$sample; movedBy=[math]::Round($pixels,3); expectedPx=$expected;
+    $proof = @{ method=$Method; focus=$focus; afterFocus=(Get-StampFocus);
+        initial=$baseline; adjusted=$sample; movedBy=[math]::Round($pixels,3); expectedPx=$expected;
         events=$sent; stableSamples=$stable; elapsedMs=$clock.ElapsedMilliseconds }
-    if ($stable -lt 3) {
+    if ($stable -lt 3 -or $onPage) {
         Write-ScanEvent 'extra-keyboard-move' 'error' $proof
+        # In marks sessions save the failed result for an independent pixel
+        # measurement. Test-ExtraMark still fails for every invalid movement.
+        if ($scenario -eq 'marks') { return $proof }
         throw "Expected one Shift+Left movement ($expected px), measured $pixels px"
     }
     Write-ScanEvent 'extra-keyboard-move' 'pass' $proof

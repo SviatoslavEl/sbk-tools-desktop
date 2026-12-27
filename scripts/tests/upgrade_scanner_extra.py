@@ -218,15 +218,22 @@ def inspect_mark(target):
     return dict(**receipt, markPixels=counts, box=box)
 
 
-def inspect_moved_mark(folder, recovered):
+def measure_mark_motion(folder, name):
     baseline = inspect_mark(folder / "Образец.pdf")
-    result = inspect_mark(folder / ("Черновик.pdf" if recovered else "Метка.pdf"))
+    result = inspect_mark(folder / name)
     original, moved = baseline["box"], result["box"]
     # One Shift+Left is 1% of page width. Allow rounding on the sampled grid.
-    require(abs((original["x"] - moved["x"]) - .01) <= 2/720 and
-            all(abs(original[field] - moved[field]) <= 2/720 for field in ("y", "width", "height")),
-            f"Expected a single leftward stamp move in the saved PDF: {original} -> {moved}")
-    return dict(**result, referenceBox=original)
+    delta = original["x"] - moved["x"]
+    valid = abs(delta - .01) <= 2/720 and all(
+        abs(original[field] - moved[field]) <= 2/720 for field in ("y", "width", "height"))
+    return dict(**result, referenceBox=original, deltaX=delta, singleMove=valid)
+
+
+def inspect_moved_mark(folder, recovered):
+    proof = measure_mark_motion(folder, "Черновик.pdf" if recovered else "Метка.pdf")
+    require(proof["singleMove"], "Expected a single leftward stamp move in the saved PDF: "
+            f"{proof['referenceBox']} -> {proof['box']}")
+    return proof
 
 
 def inspect_templates(root, folder):
@@ -242,7 +249,11 @@ def inspect_templates(root, folder):
     attachment = workspace / saved[0]["relativePath"]
     require(attachment.is_relative_to(workspace) and checksum(attachment) == checksum(root / MARK),
             "Missing or unexpected synthetic attachment")
-    return dict(records=len(rows), history=changes, attachment=checksum(attachment),
+    preset = saved[0]["facsimilePreset"]
+    require(preset["applyTo"] == "current" and preset["rotation"] == 0, "Unexpected template page or rotation")
+    pose = {key: preset[key] for key in ("x", "y", "width")}
+    require(.01 <= pose["x"] and pose["x"] + pose["width"] <= 1, "Template clipped before Shift+Left")
+    return dict(records=len(rows), history=changes, attachment=checksum(attachment), preset=pose,
                 digest=hashlib.sha256(json.dumps(rows).encode()).hexdigest())
 
 
@@ -264,6 +275,9 @@ def check(root, action, mode):
         return proof
     if action == "print":
         return inspect_pdf(root / f"{mode}-print" / "Проверка отмены.pdf", [1, 2])
+    probes = {"probe-direct": "Метка.pdf", "probe-tab": "Фокус-Tab.pdf", "probe-click": "Фокус-Мышь.pdf"}
+    if action in probes:
+        return measure_mark_motion(root / f"{mode}-marks", probes[action])
     if action in ("marked", "recovered", "templates"):
         folder = root / f"{mode}-marks"
         if action == "templates":

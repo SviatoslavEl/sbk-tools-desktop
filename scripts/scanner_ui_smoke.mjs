@@ -55,7 +55,7 @@ async function installMocks(page, editor) {
         if (cmd === "scanner_source_revision") return "a".repeat(64);
         if (cmd === "delete_runtime_file" || cmd === "scanner_cancel") return;
         if (cmd === "read_scanner_preview") return bytes;
-        if (cmd === "read_binary_file") return image;
+        if (cmd === "read_binary_file") return qa.stampPng ?? image;
         if (cmd === "scanner_plan_outputs") return args.names.map(name => args.directory + "/" + name);
         if (cmd === "open_scanner_output") {
           calls.push({operation:"open",config:args});
@@ -297,6 +297,101 @@ async function batch({tool,button,pick,click,page,calls,journal,editor}) {
   });
 }
 
+async function facsimileKeyboard({tool,button,check,pick,click,page,editor}) {
+  const active = tool.getByRole("button",{name:/^Факсимиле: перемещайте/});
+  const saved = button("Изменить зафиксированное факсимиле Метка QA.png");
+  const preset = tool.getByRole("textbox",{name:"Название пресета",exact:true});
+  const settle = () => page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const position = mark => mark.evaluate(el => {
+    const sheet = el.closest(".document-page").getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return {x:(box.left-sheet.left)/sheet.width, y:(box.top-sheet.top)/sheet.height,
+      width:box.width/sheet.width, height:box.height/sheet.height,
+      focused:document.activeElement===el, focusTag:document.activeElement?.tagName};
+  });
+  const samePlacement = (a,b,dx=0) => {
+    assert.ok(Math.abs(a.x+dx-b.x)<0.0005,"Unexpected horizontal displacement");
+    for (const key of ["y","width","height"]) assert.ok(Math.abs(a[key]-b[key])<0.0005,key);
+  };
+  // Run every entry path even if one of them fails to transfer keyboard focus.
+  const misses = [];
+  const nudge = async source => {
+    await active.waitFor();
+    await settle();
+    const before = await position(active);
+    try {
+      // Locator.press() would focus the stamp and hide the very defect under test.
+      await check(active,"Shift+ArrowLeft",source,()=>page.keyboard.press("Shift+ArrowLeft"),async()=>{
+        await settle();
+        const after = await position(active);
+        console.log("QA_SCANNER_NUDGE",JSON.stringify({editor,viewport:page.viewportSize(),source,before,after}));
+        assert.ok(before.focused && after.focused,"Фокус вне факсимиле");
+        samePlacement(before,after,-0.01);
+      });
+    } catch (e) { misses.push(e.message); }
+  };
+  await pick(button("Выбрать файл"),"one",first,"Открыть лист для факсимиле",async()=>{
+    await tool.getByRole("img",{name:"Обработка страницы 1",exact:true}).waitFor();
+    await button("Добавить факсимиле").waitFor();
+  });
+  await page.evaluate(()=>{
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#143fb1";
+    ctx.fillRect(0,0,128,128);
+    window.scannerQa.stampPng = canvas.toDataURL("image/png");
+  });
+  await pick(button("Добавить факсимиле"),"one","/qa/Метка QA.png","Добавить одноцветную метку",async()=>{
+    await active.waitFor();
+    assert.deepEqual(await active.locator("img").evaluate(async img=>{
+      await img.decode(); return [img.naturalWidth,img.naturalHeight];
+    }),[128,128]);
+    assert.equal(await button("Сохранить готовый пресет").isEnabled(),editor);
+  });
+  const commit = async name => {
+    const current = await position(active);
+    await click(button(name),name+" без смещения и дублирования",async()=>{
+      await saved.waitFor();
+      assert.equal(await active.count(),0);
+      assert.equal(await saved.count(),1);
+      samePlacement(current,await position(saved));
+    });
+  };
+  await nudge("После добавления");
+  await commit("Зафиксировать");
+  await click(button("Изменить",tool.locator(".facsimile-saved-row")),"Изменить через список",()=>active.waitFor());
+  await nudge("После кнопки «Изменить»");
+  await commit("Сохранить изменения");
+  await click(saved,"Открыть факсимиле на листе",()=>active.waitFor());
+  await nudge("После щелчка по зафиксированной метке");
+  for (const drag of [false,true]) {
+    await preset.click();
+    assert.ok(await preset.evaluate(e=>document.activeElement===e));
+    await active.scrollIntoViewIfNeeded();
+    // Click the ink away from the rotate and resize handles.
+    const point = await active.evaluate(el=>{
+      const box = el.getBoundingClientRect();
+      const x = Math.round(box.left+box.width*.22), y = Math.round(box.top+box.height*.65);
+      return {x,y,hit:document.elementFromPoint(x,y)===el};
+    });
+    assert.ok(point.hit,"Точка ввода вне метки");
+    const before = await position(active);
+    await page.mouse.move(point.x,point.y);
+    await page.mouse.down();
+    if (drag) await page.mouse.move(point.x-16,point.y,{steps:4});
+    await page.mouse.up();
+    await settle();
+    const moved = await position(active);
+    if (drag) assert.ok(moved.x<before.x-0.005,"Перетаскивание не сдвинуло факсимиле влево");
+    else samePlacement(before,moved);
+    await nudge(drag?"После перетаскивания":"После щелчка по активной метке");
+  }
+  await commit("Сохранить изменения");
+  assert.deepEqual(misses,[]);
+}
+
 async function documentSettings({tool,button,check,pick,click,select,page,calls,journal,editor}) {
   const open=button("Выбрать файл");
   await pick(open,"one",null,"Отмена открытия оставляет стартовый экран",async()=>{
@@ -475,7 +570,7 @@ async function documentSettings({tool,button,check,pick,click,select,page,calls,
 try {
   for (const editor of [false,true]) {
     for (const viewport of [{width:1366,height:768},{width:1024,height:640},{width:1920,height:1080}]) {
-      for (const scenario of [converter, merge, batch, documentSettings]) {
+      for (const scenario of [converter, merge, batch, documentSettings, facsimileKeyboard]) {
         try { await exercise(editor,viewport,scenario); }
         catch (error) {
           const info=[scenario.name,editor,viewport.width,viewport.height,error.message.slice(0,600)];

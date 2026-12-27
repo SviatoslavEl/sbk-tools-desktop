@@ -371,7 +371,41 @@ function New-ExtraTemplate {
     Write-ScanEvent 'prepared-synthetic-template' 'pass' @{ role='editor'; seededFor=$mode }
 }
 
-function Test-ExtraMark {
+function Move-StampFromPage([ValidateSet('tab','click')][string]$Method) {
+    $canvas = Wait-ScanNode 'Полотно документа' -Enabled $true
+    Assert-ScanOwner $canvas
+    $canvas.SetFocus()
+    Start-Sleep -Milliseconds 350
+    $node = Wait-ScanNode $activeMark -Enabled $true
+    Assert-ScanOwner $node
+    $initial = Get-MarkBox
+    if ($Method -eq 'click') {
+        Initialize-ScannerPointer
+        $point = Get-ScannerPoint $node -NoFocus
+    }
+    $pageFocus = Get-StampFocus
+    if (!$pageFocus.page -or $pageFocus.target -ne 'page') {
+        Write-ScanEvent "extra-focus-$Method" 'blocked' $pageFocus
+        throw 'BLOCKED failed to focus scanner page before the native action'
+    }
+    if ($Method -eq 'tab') {
+        [ScannerFormatFocus]::Tab($handle,$app.Id)
+    } else {
+        [ScannerPointer]::Click($handle,$app.Id,$point.X,$point.Y)
+    }
+    Start-Sleep -Milliseconds 450
+    $afterFocus = Get-StampFocus
+    $after = Get-MarkBox
+    Write-ScanEvent "extra-focus-$Method" 'observed' @{ initial=$initial; after=$after; from=$pageFocus; to=$afterFocus }
+    if ($initial.x -ne $after.x -or $initial.y -ne $after.y -or $initial.width -ne $after.width -or
+        $initial.pageWidth -ne $after.pageWidth -or $initial.pageHeight -ne $after.pageHeight) {
+        throw "Unexpected stamp movement before Shift+Left via $Method"
+    }
+    # Do not call SetFocus on the stamp. The key must reach the native target.
+    return (Move-ScannerStampLeft $node $Method)
+}
+
+function Test-ExtraMark([ValidateSet('direct','tab','click')][string]$Method = 'direct') {
     Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
     Select-ExtraTemplate
     Invoke-Scan 'Зафиксировать'
@@ -379,17 +413,26 @@ function Test-ExtraMark {
     $null = Wait-ScanNode $fixed
     Invoke-Scan 'Изменить'
     $null = Wait-ScanNode 'Сохранить изменения' $button -Enabled $true
-    $movement = Set-ExtraOption 'Move'
+    $movement = if ($Method -eq 'direct') { Set-ExtraOption 'Move' } else { Move-StampFromPage $Method }
     Invoke-Scan 'Сохранить изменения'
     $null = Wait-ScanNode $fixed
     Wait-ExtraText 'Зафиксировано факсимиле: 1'
-    $target = Join-Path $folder 'Метка.pdf'
+    $names = @{ direct='Метка.pdf'; tab='Фокус-Tab.pdf'; click='Фокус-Мышь.pdf' }
+    $target = Join-Path $folder $names[$Method]
     Invoke-ScanDialog 'Сохранить PDF' $saveTitle 'Save' $target
     $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
-    $proof = Read-ExtraResult 'marked'
+    $proof = Read-ExtraResult "probe-$Method"
+    Write-ScanEvent "extra-motion-pdf-$Method" 'observed' @{ input=$movement; file=$proof; preset=$original.preset }
+    Assert-MarkBox $original.preset $proof.referenceBox -Preset
     Assert-MarkBox $movement.initial $proof.referenceBox
     Assert-MarkBox $movement.adjusted $proof.box
     Assert-ExtraInputs
+    if ($movement.stableSamples -lt 3 -or !$proof.singleMove -or !$movement.focus.stamp -or
+        $movement.focus.target -ne 'stamp') {
+        throw "Stamp input via $Method failed. Focus=$($movement.focus.target), UI=$($movement.movedBy)px, PDF delta=$($proof.deltaX)"
+    }
+    if ($Method -ne 'direct') { return }
+    $proof = Read-ExtraResult 'marked'
     Write-ScanEvent 'selected-moved-and-saved' 'pass' @{ movedBy=$movement.movedBy; file=$proof }
 
     $kind = [Windows.Automation.ControlType]::CheckBox
@@ -438,6 +481,7 @@ function Test-ExtraClosedDraft {
 }
 
 foreach ($mode in @('editor','viewer')) {
+    $original = $null
     foreach ($scenario in @('batch','marks')) {
         if ($MarksOnly -and $scenario -ne 'marks') { continue }
         try {
@@ -463,6 +507,27 @@ foreach ($mode in @('editor','viewer')) {
             $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
             Write-ScanEvent "extra-session-$scenario" $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
             $errorsByMode += "$mode $scenario $reason"
+        }
+    }
+    # Extra focus probes never substitute for the original edit / recovery
+    # scenario. Reopen the same preset in a fresh application for each input.
+    if ($MarksOnly -and $original) {
+        foreach ($focusMethod in @('tab','click')) {
+            try {
+                Test-ScanSession $mode -Restart -Run { Test-ExtraMark $focusMethod }
+                $post = Read-ExtraResult 'templates'
+                if ($post.attachment -ne $original.attachment -or
+                    ($mode -eq 'viewer' -and ($post.digest -ne $original.digest -or $post.history -ne $original.history))) {
+                    throw 'Scanner template or viewer database changed after the focus probe'
+                }
+                Assert-ExtraInputs
+                Write-ScanEvent "extra-closed-$focusMethod" 'pass' $post
+            } catch {
+                $reason = $_.Exception.Message
+                $status = if ($reason -match 'BLOCKED') { 'blocked' } else { 'error' }
+                Write-ScanEvent "extra-closed-$focusMethod" $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
+                $errorsByMode += "$mode $focusMethod $reason"
+            }
         }
     }
 }
