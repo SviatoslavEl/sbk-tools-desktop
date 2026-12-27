@@ -17,6 +17,11 @@ if ($Phase -eq 'Analysis') {
         $env:SBK_AI_CHECK_ENDPOINT -cnotmatch '^http://127\.0\.0\.1:[0-9]{4,5}/[a-f0-9]{32}$') {
         throw 'Analysis requires the isolated loopback fixture'
     }
+    # Load the Desktop utility module explicitly before the first SHA256 check.
+    Import-Module -Name (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
+    $hasher = Get-Command Get-FileHash -ErrorAction Stop
+    if ($hasher.ModuleName -ne 'Microsoft.PowerShell.Utility') { throw 'Unexpected file hash provider' }
+    Write-Host "AI $env:SBK_AI_CHECK_ROLE hash provider $($hasher.ModuleName) in PowerShell $($PSVersionTable.PSVersion)"
     $root = Join-Path $base ('AiAnalysis-' + $env:SBK_AI_CHECK_ROLE)
     $fixtures = Join-Path $base 'AiAnalysis'
     . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')

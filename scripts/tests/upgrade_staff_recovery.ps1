@@ -24,6 +24,14 @@ function Start-StaffRecoveryPair([ValidateSet('Recovery','Upload')][string]$Case
             Test-StaffRecoveryData $Case saved
             Start-StaffInputTest ($Case + 'Restart')
             Test-StaffRecoveryData $Case restart
+            if ($Case -eq 'Upload' -and $failures.Count -eq $before) {
+                Start-StaffInputTest 'UploadDate'
+                if ($failures.Count -eq $before) {
+                    Test-StaffRecoveryData 'Upload' dateSaved
+                    Start-StaffInputTest 'UploadDateRestart'
+                    Test-StaffRecoveryData 'Upload' dateRestart
+                }
+            }
         } else {
             Write-Warning "Staff $Case failed before completing the cycle. No restart credited."
         }
@@ -58,7 +66,8 @@ function Wait-StaffState([string]$Label,$Kind=$button,[bool]$Enabled=$true,[int]
         } catch [Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 120
     } while ($timer.Elapsed.TotalSeconds -lt $Seconds)
-    throw "Timeout for $Label (enabled=$Enabled)"
+    $last = if (!$item) { 'absent' } else { "enabled=$($item.Current.IsEnabled), offscreen=$($item.Current.IsOffscreen)" }
+    throw "Timeout for $Label (enabled=$Enabled, last state=$last)"
 }
 function Set-StaffOwnerField([ValidateSet('Новый пароль владельца','Повторите пароль владельца','Пароль владельца для отключения')][string]$Label) {
     if ($env:SBK_TOOLS_WORKSPACE -ne (Join-Path $copy 'Recovery\ProductData') -or
@@ -104,11 +113,25 @@ function Hide-StaffDiagnostics {
     $null = Get-StaffTestNode $close $button
 }
 function Assert-StaffDraftAccess([ValidateSet('paused','viewer','regained')][string]$State) {
+    $text = 'Редактирование недоступно. Введённые данные сохранены в открытой форме; не закрывайте её, если хотите продолжить после возврата доступа.'
+    $null = Wait-StaffState $close
+    $null = Get-StaffTestNode 'Есть несохранённые изменения'
+    if ($State -eq 'paused') {
+        # The workspace boundary sets inert during a network pause. In WebView2,
+        # inert controls leave the accessibility tree. Read back the grade as
+        # soon as the ordinary viewer can see it again, before editor login.
+        $null = Get-StaffTestNode $text
+        Get-StaffTestNode 'Сохранить карточку' $button -Gone
+        Get-StaffTestNode 'Грейд' $edit -Gone
+        $null = Wait-StaffState $close
+        Test-StaffRecoveryData 'Recovery' paused
+        Write-Host 'PASS staff Recovery paused dirty drawer remains open with warning, grade and Save absent from UIA'
+        return
+    }
     $enabled = $State -eq 'regained'
     $null = Wait-StaffState 'Сохранить карточку' $button $enabled
     $null = Wait-StaffState 'Грейд' $edit $enabled
     Assert-StaffField 'Грейд' 'Контроль 3'
-    $text = 'Редактирование недоступно. Введённые данные сохранены в открытой форме; не закрывайте её, если хотите продолжить после возврата доступа.'
     if (!$enabled) {
         $null = Get-StaffTestNode $text
     } else {
@@ -254,6 +277,63 @@ function Test-StaffUploadRestart {
     Invoke-StaffTestNode $close $button
     Get-StaffTestNode $close $button -Gone
     Write-Host 'PASS staff Upload restart shows the committed replacement and unchanged grade'
+}
+
+function Assert-StaffDateFilters([string]$Mode) {
+    $file = 'Проверка 2.1.PnG'
+    $label = 'Контрольный документ'
+    $null = Get-StaffTestNode 'Действуют · 0'
+    $null = Get-StaffTestNode 'Есть файл · 1'
+    $null = Get-StaffTestNode 'Нет согласия · 1'
+    $null = Get-StaffTestNode 'Готовы к заявке · 0'
+    $null = Get-StaffTestNode 'Срок неизвестен'
+    $null = Get-StaffTestNode $file
+    Get-StaffTestNode 'до 01.01.2029' -Gone
+    (Get-StaffTestValue 'Поиск').SetValue('нетсовпадений96512')
+    $null = Get-StaffTestNode 'Есть файл · 0'
+    Get-StaffTestNode $label $button -Gone
+    (Get-StaffTestValue 'Поиск').SetValue($label)
+    $null = Wait-StaffState $label
+    $null = Get-StaffTestNode 'Есть файл · 1'
+    Assert-StaffField 'Поиск' $label
+    Invoke-StaffTestNode 'Действуют · 0'
+    $null = Wait-StaffState 'Показать все виды'
+    Get-StaffTestNode $label $button -Gone
+    Invoke-StaffTestNode 'Есть файл · 1'
+    $null = Wait-StaffState $label
+    $null = Get-StaffTestNode $file
+    $null = Get-StaffTestNode 'Срок неизвестен'
+    Get-StaffTestNode 'до 01.01.2029' -Gone
+    Get-StaffTestNode 'Показать все виды' -Gone
+    Invoke-StaffTestNode $label $button
+    $null = Wait-StaffState 'Указать дату: Срок действия'
+    Get-StaffTestNode 'Очистить дату: Срок действия' $button -Gone
+    Assert-StaffField 'Серия / номер' '001'
+    Invoke-StaffTestNode 'Все файлы' $button
+    $null = Get-StaffTestNode $file
+    Invoke-StaffTestNode $close $button
+    Get-StaffTestNode $close $button -Gone
+    Write-Host "PASS staff Upload $Mode cleared expiry, unmatched and matched searches, active=0/file=1, old date absent and committed PNG retained"
+}
+function Test-StaffClearExpiry {
+    $today = [datetime]::Today
+    if ($today -lt [datetime]::new(2026,1,1) -or $today -gt [datetime]::new(2029,1,1)) {
+        throw 'BLOCKED: fixture certificate is not current on this date'
+    }
+    Invoke-StaffTestNode 'Сертификаты'
+    $null = Get-StaffTestNode 'Действуют · 1'
+    $null = Get-StaffTestNode 'до 01.01.2029'
+    $null = Get-StaffTestNode 'Проверка 2.1.PnG'
+    Invoke-StaffTestNode 'Контрольный документ' $button
+    Assert-StaffField 'Серия / номер' '001'
+    Invoke-StaffTestNode 'Очистить дату: Срок действия' $button
+    $null = Wait-StaffState 'Указать дату: Срок действия'
+    Save-StaffCheckedCard 'UploadDate'
+    Assert-StaffDateFilters 'save'
+}
+function Test-StaffClearExpiryRestart {
+    Invoke-StaffTestNode 'Сертификаты'
+    Assert-StaffDateFilters 'restart'
 }
 
 # Sample a small patch around the exact control. Do not retain screenshots,

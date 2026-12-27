@@ -238,7 +238,7 @@ jobs:
         shell: pwsh
         run: python -I scripts/tests/upgrade_ai_analysis.py
       - name: Check company documents on a separate fixture
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Extra
       - name: Verify status details, concurrent changes and restart

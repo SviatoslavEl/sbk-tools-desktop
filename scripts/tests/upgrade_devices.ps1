@@ -55,8 +55,17 @@ function Test-DeviceInputs([ValidateSet('editor','viewer')][string]$Role) {
     $null = Wait-AccessItem 'Запускать RustDesk вместе с СБК' $check $false
     Assert-AccessText @('Клиент не запущен') @('Проверяем клиент…','Изменить файл')
     Write-Host "PASS devices $Role status refresh and cancel executable picker, autostart off and unavailable"
-    Test-AccessTab 'Выбрать RustDesk.exe' 'Обновить статус' Tab
-    Test-AccessTab 'Обновить статус' 'Выбрать RustDesk.exe' BackTab
+    # Move from the group into the list with Tab. Calling SetFocus on either
+    # client command directly is not a measurement of the actual tab order.
+    try {
+        $null = Send-AccessKey 'Совместная работа' Tab
+        Wait-AccessFocus 'Выбрать RustDesk.exe'
+        [Windows.Forms.SendKeys]::SendWait('{TAB}')
+        Wait-AccessFocus 'Обновить статус'
+        [Windows.Forms.SendKeys]::SendWait('+{TAB}')
+        Wait-AccessFocus 'Выбрать RustDesk.exe'
+        Write-Host "PASS devices $Role physical Tab through client controls and Shift+Tab back"
+    } catch { Add-AccessInputFailure "Client navigation in $Role failed: $($_.Exception.Message)" }
     Test-AccessTab 'RustDesk' 'EnotDesk' Tab
     $null = Send-AccessKey 'EnotDesk' Space
     Assert-AccessText @('Разовая помощь · EnotDesk') @('Проверяем состояние окна…')

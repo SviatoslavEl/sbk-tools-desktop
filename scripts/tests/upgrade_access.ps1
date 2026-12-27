@@ -293,10 +293,14 @@ function Test-AccessCreation {
         $null = Wait-AccessItem $label $button $false
     }
     $null = Wait-AccessItem 'Проверить файл'
+    $null = Wait-AccessItem $viewer
+    Assert-AccessText @("★ $name") $idle
     $inputMethod = Send-AccessKey 'Проверить' Enter
-    Assert-AccessText @("Проверена в этом сеансе: $name",'В режиме просмотра результат не записывается в общий журнал.',
+    Assert-AccessText @("Проверена в этом сеансе: $name",
         'Копия проверена: 8 разделов, 9 файлов','Повреждений не обнаружено.') ($idle + @('Ошибка проверки:','Ошибка комплектности'))
+    $null = Wait-AccessItem $viewer
     Test-AccessFiles viewer
+    Assert-AccessText @('В режиме просмотра результат не записывается в общий журнал.') $idle
     Write-Host "PASS access viewer verification via $inputMethod did not rewrite receipt, six mutation controls disabled"
     Invoke-AccessButton 'Рабочая папка'
     Invoke-AccessButton 'Войти в режим редактирования'

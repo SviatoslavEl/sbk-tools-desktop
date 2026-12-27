@@ -88,8 +88,8 @@ function Invoke-ContractNode([string]$Label, $Kind = $null) {
     $node = Wait-ContractNode $Label $Kind -Enabled
     if (!$node.Current.IsEnabled) { throw "Disabled contract command: $Label" }
     $action = $null
-    # WebView2 exposes the build details <summary> as a disclosure, not a button.
-    $buildDetails = $Label -ceq 'Техническая справка о сборке'
+    # WebView2 exposes the build details and the export menu as a disclosure, not a button.
+    $buildDetails = $Label -cin @('Техническая справка о сборке','Экспорт (1001)')
     if ($buildDetails -and $node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$action)) {
         $action.Expand()
     } elseif ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$action)) {

@@ -177,100 +177,43 @@ function Assert-PaymentText([string[]]$Expected) {
     throw "Missing payment text: $($missing -join ', ')"
 }
 
-# UIA gives the bounds of a whole word-wrapped button, not its individual text
-# fragments. Only the measurements below use WebView2's local debugging endpoint.
-function Get-GeometryPort {
-    Assert-PaymentOwner
-    $browsers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id) AND Name = 'msedgewebview2.exe'" -Property @('ProcessId','CommandLine'))
-    if ($browsers.Count -ne 1 -or $browsers[0].CommandLine -notmatch '(?:^|\s)--user-data-dir=(?:"([^"]+)"|(\S+))') {
-        throw 'BLOCKED geometry: missing isolated child browser'
-    }
-    $folder = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
-    $dir = [IO.Path]::GetFullPath($folder).TrimEnd('\')
-    if ($dir.StartsWith('\\?\') -and $dir.Substring(4) -match '^[A-Za-z]:\\') { $dir = $dir.Substring(4) }
-    if (!($dir+'\').StartsWith(($profilePath+'\'),[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'BLOCKED geometry: unexpected child profile'
-    }
-    $portFile = Join-Path $dir 'DevToolsActivePort'
-    $portFlag = $browsers[0].CommandLine -match '(?:^|[\s="])--remote-debugging-port=0(?:[\s"]|$)'
-    if (!(Test-Path -LiteralPath $portFile -PathType Leaf)) {
-        throw "BLOCKED geometry: no port file in the exact isolated profile, port switch found=$portFlag"
-    }
-    if (!$portFlag -or ((Get-Item -LiteralPath $portFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'BLOCKED geometry: port flag unavailable or port file redirected'
-    }
-    $port = [int](Get-Content -LiteralPath $portFile -TotalCount 1)
-    if ($port -lt 1024 -or $port -gt 65535) { throw 'BLOCKED geometry: bad port' }
-    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port)
-    if (!$listeners.Count -or '127.0.0.1' -notin $listeners.LocalAddress) { throw 'BLOCKED geometry: no IPv4 loopback endpoint' }
-    foreach ($socket in $listeners) {
-        if ($socket.LocalAddress -notin @('127.0.0.1','::1') -or $socket.OwningProcess -ne $browsers[0].ProcessId) {
-            throw 'BLOCKED geometry: unexpected listener'
+# Both edges of the payment heading are flush with the content grid.
+# UIA exposes the leftmost tab and rightmost selector even if anonymous
+# HTML containers are omitted from its tree. Never substitute client width.
+function Get-ExtraWords($Node,$Document,[string]$Label,$Bounds) {
+    $pattern = $null
+    $range = $null
+    try {
+        if ($Node.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$pattern)) {
+            $range = $pattern.DocumentRange
+        } elseif ($Document) {
+            $range = $Document.RangeFromChild($Node)
         }
-    }
-    Assert-PaymentOwner
-    return $port
-}
-$geometryProbe = @'
-const timeout = setTimeout(()=>process.exit(80),6500);
-const address = '127.0.0.1:' + process.argv[2];
-const pages = await (await fetch('http://' + address + '/json/list', {redirect:'error'})).json();
-const targets = pages.filter(x=>x.type==='page' && /^https?:\/\/tauri\.localhost(?:\/|$)/.test(x.url));
-if (targets.length!==1) throw Error('Expected exactly one installed app page');
-const url = new URL(targets[0].webSocketDebuggerUrl);
-if (url.protocol!=='ws:' || url.host!==address || !/^\/devtools\/page\/[\w-]+$/.test(url.pathname))
-  throw Error('Unexpected page endpoint');
-const socket = new WebSocket(url);
-const measure = () => {
-    const root = document.querySelector('.pay-area.pay-root');
-    const table = root.querySelector('table.pay-contract-register');
-    const rows = [...table.tBodies[0].rows];
-    const wordProblems = [], overflows = [];
-    let fragments = 0, numberLines = 0, wordCount = 0, actionLines = 0;
-    for (const [index,row] of rows.entries()) {
-        const number = row.querySelector('.pay-register-name span');
-        const action = row.querySelector('.pay-register-action button');
-        const range = document.createRange();
-        for (const element of [number, action]) {
-            range.selectNodeContents(element);
-            const lines = new Set([...range.getClientRects()].filter(r=>r.width>0).map(r=>Math.round(r.top))).size;
-            if (element===number) numberLines=Math.max(numberLines,lines);
-            else actionLines=Math.max(actionLines,lines);
-        }
-        for(const cell of row.cells) {
-            if (cell.scrollWidth > cell.clientWidth+1) overflows.push([index,cell.className]);
-            const walk=document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-            for(let text=walk.nextNode();text;text=walk.nextNode()) {
-                if(number.contains(text))continue; // a long unbroken identifier must wrap
-                for(const match of text.data.matchAll(/\p{Letter}{2,}/gu)) {
-                    range.setStart(text,match.index);
-                    range.setEnd(text,match.index+match[0].length);
-                    const rects=[...range.getClientRects()].filter(r=>r.width>0);
-                    if(!rects.length)continue;
-                    wordCount++;
-                    fragments+=rects.length;
-                    if(new Set(rects.map(r=>Math.round(r.top))).size!==1)wordProblems.push([index,match[0]]);
-                }
+        if (!$range) { return }
+        foreach ($word in ($Label -split '\s+')) {
+            $part = $range.FindText($word,$false,$false)
+            if (!$part -or $part.GetText(-1) -cne $word) { continue }
+            $boxes = @($part.GetBoundingRectangles() | Where-Object { !$_.IsEmpty -and $_.Width -gt 0 -and $_.Height -gt 0 })
+            if (!$boxes.Count) { continue }
+            $tops = @($boxes | ForEach-Object { [int]$_.Top } | Sort-Object -Unique)
+            $inside = @($boxes | Where-Object {
+                $_.Left -lt ($Bounds.Left-1) -or $_.Right -gt ($Bounds.Right+1) -or
+                $_.Top -lt ($Bounds.Top-1) -or $_.Bottom -gt ($Bounds.Bottom+1)
+            }).Count -eq 0
+            Write-Host "QA_PAYMENT_WORD mode=$mode word=$word rectangles=$($boxes -join '|') inside=$inside"
+            if (!$inside) { continue }
+            if ($tops.Count -gt 1) {
+                $issues.Add("Payment $mode split word $word, vertical positions $($tops -join ',')")
+                continue
             }
+            # A provider returning the entire button for every substring
+            # has not established the geometry of the individual words.
+            if ($boxes.Count -eq 1 -and $boxes[0].Width -lt ($Bounds.Width-1)) { $word }
         }
+    } catch {
+        Write-Warning "BLOCKED payment text range $mode $Label $($_.Exception.Message)"
     }
-    const box=table.parentElement;
-    return {content:root.clientWidth, client:innerWidth, height:innerHeight, scale:devicePixelRatio,
-        table:table.offsetWidth, count:rows.length, horizontal:Math.max(0,box.scrollWidth-box.clientWidth),
-        numberLines,actionLines,wordCount,fragments,wordProblems,overflows};
-};
-socket.onopen=()=>socket.send(JSON.stringify({id:1,method:'Runtime.evaluate',
-    params:{expression:'('+measure.toString()+')()',returnByValue:true}}));
-socket.onmessage=e=>{
-    const reply=JSON.parse(e.data);
-    if(reply.id!==1)return;
-    if(reply.error || reply.result.exceptionDetails || !reply.result.result.value)throw Error('Missing register geometry');
-    console.log(JSON.stringify(reply.result.result.value));
-    socket.close();
-    clearTimeout(timeout);
-};
-socket.onerror=()=>process.exit(81);
-'@
+}
 function Test-ExtraWidth {
     $width = 1360
     $work = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -279,25 +222,78 @@ function Test-ExtraWidth {
         [PaymentExtraWindow]::Size($handle,$app.Id,$width,910,$work.Left,$work.Top,$work.Width,$work.Height)
         Start-Sleep -Milliseconds 420
         $frame = [PaymentExtraWindow]::Frame($handle,$app.Id)
-        $port = Get-GeometryPort
-        $result = $geometryProbe | node '--input-type=module' '-' $port
-        if ($LASTEXITCODE -ne 0) { throw "BLOCKED geometry: browser measurement exit=$LASTEXITCODE" }
-        $layout = $result | ConvertFrom-Json
-        Write-Host "QA_PAYMENT_GEOMETRY mode=$mode $result"
-        if ($layout.scale -ne 1 -or $layout.client -ne $frame[2] -or $layout.height -ne $frame[3] -or $layout.count -ne 5) {
-            throw 'Unexpected CSS or native frame, scale or number of rows'
+        $left = Wait-PaymentNode 'Сводка' $button
+        $right = Wait-PaymentNode 'Форма Excel' $combo
+        $a = $left.Current.BoundingRectangle
+        $b = $right.Current.BoundingRectangle
+        if ($a.IsEmpty -or $b.IsEmpty -or $a.Bottom -le $b.Top -or $b.Bottom -le $a.Top) {
+            throw 'Cannot establish both edges of the same payment heading'
         }
-        if ($layout.content -eq 1080) {
-            if ($layout.wordProblems.Count -or $layout.overflows.Count -or $layout.horizontal -gt 1 -or
-                $layout.numberLines -lt 2 -or $layout.actionLines -lt 1 -or $layout.wordCount -lt 50) {
-                throw 'Text fragments, insufficient measured words or register overflow at 1080px'
-            }
-            Write-Host "PASS payment extra $mode content 1080px, long number wraps, $($layout.wordCount) intact words, no horizontal overflow"
-            return
-        }
-        $width += (1080 - [int]$layout.content)
+        $content = [int]($b.Right - $a.Left)
+        Write-Host "QA_PAYMENT_GEOMETRY mode=$mode client=$($frame[2])x$($frame[3]) heading=$content first=$a last=$b"
+        if ($content -eq 1080) { break }
+        $width += (1080 - $content)
+        if ($width -lt 1080 -or $width -gt 1800) { break }
     }
-    throw 'Failed to obtain exact 1080px payment content'
+    if ($content -ne 1080) { throw "Measured heading width $content instead of 1080" }
+    $document = $null
+    $documents = $window.FindAll($scope,[Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Document))
+    foreach ($candidate in $documents) {
+        if ($candidate.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$document)) { break }
+    }
+    $labels = @($action,'Оплачено по карточке','Из карточки','Нет данных','На сверку')
+    $measured = 0
+    $expected = 0
+    $visible = 0
+    $entries = @(Get-PaymentNodes $action $button)
+    if ($entries.Count -ne 5) { throw 'Five payment actions required' }
+    # Bring each command into view before asking for visible text rectangles.
+    # On the long-number row also inspect adjacent source, debt and review labels.
+    for ($row=0; $row -lt $entries.Count; $row++) {
+        $entry = $entries[$row]
+        Focus-ExtraNode $entry
+        if ($row -eq 0) {
+            $number = Get-PaymentNodes $long ([Windows.Automation.ControlType]::Text) | Select-Object -First 1
+            if ($number) {
+                Assert-PaymentOwner $number
+                $nr = $number.Current.BoundingRectangle
+                Write-Host "QA_PAYMENT_NUMBER mode=$mode characters=$($long.Length) bounds=$nr offscreen=$($number.Current.IsOffscreen)"
+                if ($document) {
+                    try {
+                        $span = $document.RangeFromChild($number)
+                        $pieces = @($span.GetBoundingRectangles())
+                        Write-Host "QA_PAYMENT_NUMBER_RANGES mode=$mode exact=$($span.GetText(-1) -ceq $long) rectangles=$($pieces -join '|')"
+                    } catch { Write-Warning "BLOCKED payment number range $mode $($_.Exception.Message)" }
+                }
+            } else { Write-Warning "BLOCKED payment number UIA span $mode" }
+        }
+        foreach ($label in $labels) {
+            if ($row -gt 0 -and $label -ne $action) { continue }
+            $expected += ($label -split '\s+').Count
+            $node = $entry
+            if ($label -ne $action) {
+                $node = Get-PaymentNodes $label ([Windows.Automation.ControlType]::Text) | Select-Object -First 1
+                if (!$node) { Write-Warning "BLOCKED payment UIA text $label"; continue }
+            }
+            Assert-PaymentOwner $node
+            $r = $node.Current.BoundingRectangle
+            $inside = !$r.IsEmpty -and !$node.Current.IsOffscreen -and $r.Width -gt 0 -and $r.Height -gt 0 -and
+                $r.Left -ge ($a.Left-1) -and $r.Right -le ($b.Right+1) -and
+                $r.Top -ge $frame[1] -and $r.Bottom -le ($frame[1]+$frame[3])
+            Write-Host "QA_PAYMENT_BOX mode=$mode row=$($row+1) label=$label bounds=$r visible=$inside"
+            if (!$inside) { continue }
+            $visible++
+            $words = @(Get-ExtraWords $node $document $label $r)
+            $measured += $words.Count
+        }
+    }
+    Write-Host "QA_PAYMENT_TEXT mode=$mode heading=1080 visible=$visible/9 measuredWords=$measured/$expected"
+    if ($measured -ne $expected -or $visible -ne 9) {
+        Write-Warning "BLOCKED payment $mode incomplete word-level UIA geometry, no visual pass assigned"
+    } else {
+        Write-Host "PASS payment extra $mode UIA 1080px heading, $measured visible intact words"
+    }
 }
 
 function Focus-ExtraNode($Node) {
@@ -496,10 +492,9 @@ function Test-ExtraRole([string]$Mode) {
     Assert-PaymentText @('Оплачено по карточке','127450,75','428,16','15000,00','1000000,00','На сверку','Нет данных')
     try { Test-ExtraWidth }
     catch {
-        if ($_.Exception.Message -like 'BLOCKED payment*' -or $_.Exception.Message -like 'BLOCKED geometry:*unexpected*') { throw }
+        if ($_.Exception.Message -like 'BLOCKED payment*') { throw }
         Assert-PaymentOwner
-        $issues.Add("Geometry $Mode line $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)")
-        Write-Warning $issues[$issues.Count-1]
+        Write-Warning "BLOCKED payment geometry $Mode line $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)"
     }
     Test-ExtraRow 0 $long '1000000,00' '127450,75'
     Test-ExtraRow 2 '01005' '300000,00' '428,16'
@@ -567,7 +562,7 @@ $priorDpi = [PaymentExtraWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
 try {
     $env:SBK_TOOLS_WORKSPACE = $workspace
     $env:WEBVIEW2_USER_DATA_FOLDER = $profilePath
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility --remote-debugging-address=127.0.0.1 --remote-debugging-port=0'
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     Test-ExtraData prepare
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"

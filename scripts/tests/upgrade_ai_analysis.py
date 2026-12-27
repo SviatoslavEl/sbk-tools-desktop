@@ -118,7 +118,11 @@ def exercise(folder, role):
         server.completed, server.rejected = 0, False
         server.host = f"127.0.0.1:{server.server_address[1]}"
         server.prefix = "/" + nonce
-        env = dict(os.environ, SBK_AI_CHECK_ROLE=role, SBK_AI_CHECK_ENDPOINT=f"http://{server.host}{server.prefix}")
+        # The workflow runs under PowerShell 7. Its module path cannot be used to
+        # discover Desktop 5.1's Get-FileHash and UI Automation dependencies.
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+        env.update(PSModulePath=str(exe.parent / "Modules"), SBK_AI_CHECK_ROLE=role,
+                   SBK_AI_CHECK_ENDPOINT=f"http://{server.host}{server.prefix}")
         child = subprocess.Popen([str(exe), "-NoProfile", "-NonInteractive", "-File",
                                   str(Path(__file__).with_name("upgrade_ai.ps1")), "-Phase", "Analysis"],
                                  env=env, stdin=subprocess.DEVNULL)

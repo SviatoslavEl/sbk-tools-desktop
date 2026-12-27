@@ -531,6 +531,8 @@ function Start-StaffInputTest([string]$Scenario) {
             'RecoveryRestart' { Test-StaffRecoveryRestart }
             'Upload' { Test-StaffUpload }
             'UploadRestart' { Test-StaffUploadRestart }
+            'UploadDate' { Test-StaffClearExpiry }
+            'UploadDateRestart' { Test-StaffClearExpiryRestart }
             'Picker' {
                 Test-StaffPickerInput 'editor'
                 Use-StaffInputMode 'viewer'
@@ -543,7 +545,7 @@ function Start-StaffInputTest([string]$Scenario) {
         $issue = "$Scenario at $($_.ScriptStackTrace): $($_.Exception.Message)"
         Write-Warning $issue
         $failures.Add($issue)
-        if ($Scenario -in @('Card','Attachment','Empty','Type','ContrastEditor','Recovery','RecoveryRestart','Upload','UploadRestart') -and
+        if ($Scenario -in @('Card','Attachment','Empty','Type','ContrastEditor','Recovery','RecoveryRestart','Upload','UploadRestart','UploadDate','UploadDateRestart') -and
             !$app.HasExited -and $window -and
             $window.Current.IsEnabled -and $window.Current.ProcessId -eq $app.Id) {
             if ($Scenario -eq 'Recovery' -and (Find-StaffNamedButton 'Закрыть окно «Связь и диагностика»')) {

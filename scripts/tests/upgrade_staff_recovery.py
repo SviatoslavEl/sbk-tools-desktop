@@ -48,12 +48,20 @@ def check_payload(case, root, card, old, updated):
     assert updated == expected, "Unexpected concurrent changes in staff payload"
 
 
+def check_date_payload(root, card, original, attached, updated):
+    check_payload("Upload", root, card, original, attached)
+    expected = deepcopy(attached)
+    assert expected["documents"][0]["expiresDate"] == "2029-01-01"
+    expected["documents"][0]["expiresDate"] = ""
+    assert updated == expected, "Clearing expiry must not affect any other staff or attachment field"
+
+
 def run(case, stage):
     if (sys.platform != "win32" or not __debug__ or os.getenv("RUNNER_OS") != "Windows" or
             os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
         raise RuntimeError("Only a disposable Windows job may use this test")
     assert case in ("Recovery", "Upload")
-    assert stage in ("prepare", "paused", "viewer", "regained", "saved", "restart")
+    assert stage in ("prepare", "paused", "viewer", "regained", "saved", "restart", "dateSaved", "dateRestart")
     tool = runpy.run_path(str(Path(__file__).with_name("upgrade_staff_copy.py")))
     temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     job = temp / "qa-upgrade"
@@ -86,7 +94,16 @@ def run(case, stage):
             assert set(rows) == {card}
             snapshots = tool["history"](db, card)
             assert not any(p.is_file() for p in (root / "attachment-staging" / "staff").rglob("*"))
-            if stage in ("saved", "restart"):
+            if stage in ("dateSaved", "dateRestart"):
+                assert case == "Upload"
+                title, updated, archived = rows[card]
+                assert title == tool["TITLE"] and not archived
+                assert snapshots[:-2] == history and [row[1] for row in snapshots[-2:]] == ["updated", "updated"]
+                assert json.loads(snapshots[-2][2]) == person
+                attached = json.loads(snapshots[-1][2])
+                check_date_payload(root, card, person, attached, updated)
+                print("PASS staff Upload", stage, "two updates, both snapshots, only expiry changed, PNG and legacy intact")
+            elif stage in ("saved", "restart"):
                 title, updated, archived = rows[card]
                 assert title == tool["TITLE"] and not archived
                 assert snapshots[:-1] == history and snapshots[-1][1] == "updated"
