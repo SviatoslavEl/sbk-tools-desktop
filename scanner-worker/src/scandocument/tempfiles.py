@@ -91,9 +91,20 @@ class SecureWorkspace:
                     pid = -1
                 if pid > 0 and cls._process_alive(pid):
                     continue
-                candidate = Path(journal.read_text(encoding="utf-8"))
+                # The worker may have died partway through saving a Unicode
+                # path. It cannot start writing the part before the journal
+                # is complete. Never repair a path by guessing its bytes.
+                try:
+                    value = journal.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    journal.unlink(missing_ok=True)
+                    continue
+                candidate = Path(value)
                 expected_suffix = f".scandocument-{pid_text}-{token}.part"
-                if candidate.name.startswith(".") and candidate.name.endswith(expected_suffix):
+                if (
+                    candidate.is_absolute() and "\x00" not in value
+                    and candidate.name.startswith(".") and candidate.name.endswith(expected_suffix)
+                ):
                     candidate.unlink(missing_ok=True)
                 journal.unlink(missing_ok=True)
             except OSError:

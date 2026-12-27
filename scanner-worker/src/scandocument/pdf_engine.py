@@ -410,12 +410,19 @@ def configure_pdfa_2b(writer: PdfWriter) -> None:
 
 
 def write_atomic(writer: PdfWriter, destination: Path) -> None:
+    from scandocument.tempfiles import SecureWorkspace
+
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f".{destination.name}.scandocument-part")
+    temporary, journal = SecureWorkspace.register_output_part(destination)
+    owns_part = False
     try:
-        with temporary.open("wb") as stream:
+        with temporary.open("xb") as stream:
+            owns_part = True
             writer.write(stream)
             stream.flush()
         temporary.replace(destination)
+        owns_part = False
     finally:
-        temporary.unlink(missing_ok=True)
+        if owns_part:
+            temporary.unlink(missing_ok=True)
+        journal.unlink(missing_ok=True)

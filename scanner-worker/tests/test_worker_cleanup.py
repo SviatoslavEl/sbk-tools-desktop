@@ -10,6 +10,27 @@ from scandocument import resources, tempfiles
 from scandocument.tempfiles import SecureWorkspace, process_is_alive
 
 
+@pytest.mark.parametrize("corruption", [b"incomplete-\xd0", b"/path/\x00", b"relative/"])
+def test_corrupt_output_journal_does_not_block_the_next_job(tmp_path, monkeypatch, corruption):
+    monkeypatch.setattr(tempfiles.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(SecureWorkspace, "_process_alive", staticmethod(lambda pid: False))
+    root = SecureWorkspace.base_dir()
+    root.mkdir()
+    key = "321-" + "f" * 32
+    journal = root / f"PendingOutput-{key}.journal"
+    unrelated = tmp_path / "relative" / f".merged.pdf.scandocument-{key}.part"
+    unrelated.parent.mkdir()
+    unrelated.write_bytes(b"untouched")
+    journal.write_bytes(corruption + unrelated.name.encode("ascii"))
+    part, good = SecureWorkspace.register_output_part(tmp_path / "копия.pdf")
+    part.write_bytes(b"pending")
+    for _ in range(2):
+        SecureWorkspace.cleanup_stale()
+        assert not journal.exists() and not part.exists() and not good.exists()
+        assert unrelated.read_bytes() == b"untouched"
+
+
 @pytest.mark.parametrize("error", [errno.EPERM, errno.EACCES, errno.EINTR])
 def test_cleanup_waits_until_owner_is_confirmed_gone(tmp_path, monkeypatch, error):
     monkeypatch.setattr(tempfiles.tempfile, "gettempdir", lambda: str(tmp_path))
