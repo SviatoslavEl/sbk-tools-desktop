@@ -373,9 +373,7 @@ function New-ExtraTemplate {
 
 function Test-ExtraMark {
     Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
-    Set-ExtraOption 'Template'
-    Wait-ExtraText 'Пресет загружен. Проверьте положение на документе.'
-    $null = Wait-ScanNode 'Сохранить готовый пресет' $button -Enabled ($mode -eq 'editor')
+    Select-ExtraTemplate
     Invoke-Scan 'Зафиксировать'
     $fixed = 'Изменить зафиксированное факсимиле Метка QA.png'
     $null = Wait-ScanNode $fixed
@@ -447,6 +445,7 @@ function Test-ExtraClosedDraft {
 
 foreach ($mode in @('editor','viewer')) {
     foreach ($scenario in @('batch','marks')) {
+        if ($MarksOnly -and $scenario -ne 'marks') { continue }
         try {
             if ($scenario -eq 'batch') {
                 Start-ExtraBatchSession
@@ -478,6 +477,7 @@ foreach ($mode in @('editor','viewer')) {
 # dialog must not abort the draft checks or the other role's batch recovery.
 $scenario = 'print'
 foreach ($mode in @('editor','viewer')) {
+    if ($MarksOnly) { continue }
     try {
         Test-ScanSession $mode -Run {
             try {

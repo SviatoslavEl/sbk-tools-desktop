@@ -480,6 +480,46 @@ function Assert-ViewerSessionDisclosure([bool]$Expanded) {
     } while ($timer.ElapsedMilliseconds -lt 9000)
     throw "Viewer session mismatch, expected $expected with corresponding access message: $diagnostic"
 }
+function Assert-StatusDisclosure([string]$Label,[string]$Statement,[bool]$Expanded,[string]$Mode) {
+    if ($Mode -eq 'viewer' -and $Label -eq 'Сведения о сеансе') {
+        Assert-ViewerSessionDisclosure $Expanded
+        return
+    }
+    $expected = if ($Expanded) { 'Expanded' } else { 'Collapsed' }
+    $checks = @($Statement)
+    if ($Label -eq 'Попытки и сроки хранения') {
+        $checks += @('Последняя попытка ·','незакреплённых копий за','Настройки меняет редактор.')
+    }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $stable = 0
+    $diagnostic = 'UIA nodes unavailable'
+    do {
+        try {
+            $item = Wait-StatusItem $Label $null $true -Focusable
+            $pattern = $null
+            $state = 'Unavailable'
+            if ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) {
+                $state = $pattern.Current.ExpandCollapseState.ToString()
+            }
+            $text = Read-StatusText
+            $focused = $item.Current.HasKeyboardFocus -and [SbkStatusWindow]::GetForegroundWindow() -eq $handle
+            $seen = @($checks | Where-Object { $text.Contains(($_ -replace '\s+','')) }).Count
+            $contentOK = if ($Expanded) { $seen -eq $checks.Count } else { $seen -eq 0 }
+            $policyError = $text.Contains('Политикунеудалосьпрочитать.')
+            $diagnostic = "state=$state focused=$focused details=$seen/$($checks.Count) policyError=$policyError"
+            if ($focused -and $state -eq $expected -and $contentOK -and !$policyError -and
+                $text.Contains(($Label -replace '\s+',''))) {
+                $stable++
+                if ($stable -eq 2) {
+                    Write-Host "PASS status $Mode disclosure $Label $diagnostic"
+                    return
+                }
+            } else { $stable = 0 }
+        } catch [Windows.Automation.ElementNotAvailableException] { $stable = 0 }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.ElapsedMilliseconds -lt 9000)
+    throw "Status $Mode disclosure '$Label' expected $expected, $diagnostic"
+}
 function Test-StatusDetails([string]$Mode) {
     $details = [ordered]@{
         'Путь и проверка доступа'='Ответ папки:'
@@ -496,25 +536,29 @@ function Test-StatusDetails([string]$Mode) {
     }
     Send-StatusKey 'Путь и проверка доступа' Tab
     Send-StatusKey 'Сведения о сеансе' BackTab -AlreadyFocused
-    $first = $true
+    # Keep a continuous keyboard route. In particular the report button
+    # sits between the archive and retention headings. Let WebView2 move
+    # the real focus and scroll, without SetFocus or mouse moves between
+    # disclosures. Each toggle is sent once, with no UIA expansion fallback.
+    $previous = $null
     foreach ($label in $details.Keys) {
+        if ($previous) { Send-StatusKey $previous Tab -AlreadyFocused }
+        if ($label -eq 'Попытки и сроки хранения') {
+            Send-StatusKey 'Проверить данные' Tab $button -AlreadyFocused
+        }
         $statement = $details[$label]
-        $noOwner = $Mode -eq 'viewer' -and $label -eq 'Сведения о сеансе'
-        if ($noOwner) {
-            # Move from the just-collapsed first summary using real Tab.
-            # Do not synthesize focus on the target or replay a toggle.
-            Send-StatusKey 'Путь и проверка доступа' Tab -AlreadyFocused
-            Assert-ViewerSessionDisclosure $false
-        } else { Assert-StatusText @($label) @($statement) }
-        Send-StatusKey $label Enter -AlreadyFocused:($first -or $noOwner)
-        $first = $false
-        if ($noOwner) { Assert-ViewerSessionDisclosure $true }
-        else { Assert-StatusText @($statement) }
+        Assert-StatusDisclosure $label $statement $false $Mode
+        Send-StatusKey $label Enter -AlreadyFocused
+        Assert-StatusDisclosure $label $statement $true $Mode
         if ($label -eq 'Путь и проверка доступа') { Assert-StatusText @($workspace,'Чтение проверяется без записи') }
         Send-StatusKey $label Space -AlreadyFocused
-        if ($noOwner) { Assert-ViewerSessionDisclosure $false }
-        else { Assert-StatusText @($label) @($statement) }
+        Assert-StatusDisclosure $label $statement $false $Mode
         Write-Host "PASS status $Mode Enter, Space, stable focus, expanded and collapsed: $label"
+        $previous = $label
+    }
+    Write-Host "PASS status $Mode Tab and Shift+Tab between first and second disclosures"
+    Write-Host "PASS status $Mode continuous Tab through five disclosures and report button"
+    foreach ($label in $details.Keys) {
         try {
             Test-StatusHover $label $Mode $controls
         } catch {
@@ -522,7 +566,6 @@ function Test-StatusDetails([string]$Mode) {
             Write-Warning $_.Exception.Message
         }
     }
-    Write-Host "PASS status $Mode Tab and Shift+Tab between first and second disclosures"
 }
 function Open-StatusPage([string]$Mode) {
     $chip = if ($Mode -eq 'viewer') { $viewer } else { $editor }

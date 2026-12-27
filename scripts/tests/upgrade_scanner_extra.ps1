@@ -1,9 +1,11 @@
-﻿# Windows PowerShell 5.1, after upgrade_scanner_ui.ps1 on the same disposable runner.
+﻿# Windows PowerShell 5.1, after upgrade_probe.ps1 -Update on a disposable runner.
 # -NativeGestures is independent of -Extended. No print or external viewer in this run.
+# -Extended -MarksOnly isolates template permissions, drafts and saved copies in both roles.
 param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT,
-      [switch]$Extended, [switch]$NativeGestures)
+      [switch]$Extended, [switch]$NativeGestures, [switch]$MarksOnly)
 $ErrorActionPreference = 'Stop'
 if ($NativeGestures -and $Extended) { throw 'Use a separate native gestures invocation' }
+if ($MarksOnly -and !$Extended) { throw 'Use -MarksOnly with -Extended' }
 . (Join-Path $PSScriptRoot 'upgrade_scanner_ui.ps1') -Revision $Revision -LibraryOnly
 . Initialize-ScannerTest -Extra -Gestures:$NativeGestures
 
@@ -303,15 +305,16 @@ function Test-ExtraConvert {
     if ($failure) { throw $failure }
 }
 
-function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','Move','Reload','LastFile','PreviousFile')][string]$Choice) {
+function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','TemplateDown','Move','Reload','LastFile','PreviousFile')][string]$Choice) {
     $combo = [Windows.Automation.ControlType]::ComboBox
     if (!$Extended -and $Choice -notin @('PNG','JPEG','300 dpi') -and
-        !($NativeGestures -and $Choice -in @('Template','Move'))) { throw 'Extended actions disabled' }
+        !($NativeGestures -and $Choice -in @('Template','TemplateDown','Move'))) { throw 'Extended actions disabled' }
     switch ($Choice) {
         'PNG' { $label = 'Формат результата'; $key = '{END}' }
         'JPEG' { $label = 'Формат результата'; $key = '{UP}' }
         '300 dpi' { $label = 'Разрешение страниц'; $key = '{END}' }
         'Template' { $label = 'Шаблон факсимиле'; $key = '{END}' }
+        'TemplateDown' { $label = 'Шаблон факсимиле'; $key = '{DOWN}' }
         'Move' { $label = $activeMark; $key = '+{LEFT}'; $combo = $null }
         'Reload' { $label = $draftLabel; $key = '{F5}'; $combo = [Windows.Automation.ControlType]::CheckBox }
         'LastFile' { $label = 'Сохранённый файл'; $key = '{END}' }
@@ -343,6 +346,64 @@ function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','Move','
     }
     [Windows.Forms.SendKeys]::SendWait($key)
     Start-Sleep -Milliseconds 250
+}
+
+function Select-ExtraTemplate {
+    # Each isolated profile contains exactly one verified template. WebView2
+    # can keep the combo focused without consuming End after a file dialog.
+    $combo = [Windows.Automation.ControlType]::ComboBox
+    $label = 'Шаблон факсимиле'
+    $notice = 'Пресет загружен. Проверьте положение на документе.'
+    $filter = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, $textKind)
+    $null = Wait-ScanNode 'Обработка страницы 2' $image
+    $null = Wait-ScanNode 'Добавить факсимиле' $button -Enabled $true
+    $originalCombo = Wait-ScanNode $label $combo -Enabled $true
+    Assert-ScanOwner $originalCombo
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $attempts = 1
+    $samples = 0
+    $state = @{ attempts=1; combo=$true }
+    $unchanged = $true
+    Set-ExtraOption 'Template'
+    do {
+        if ($app.HasExited -or $window.Current.ProcessId -ne $app.Id) { throw 'Lost scanner window selecting preset' }
+        try {
+            $text = ($window.FindAll($descendants,$filter) | ForEach-Object { $_.Current.Name }) -join ''
+            $text = $text -replace '\s',''
+            $selector = Find-ScanNode $label $combo
+            $stampNode = Find-ScanNode $activeMark
+            $state = @{ attempts=$attempts; elapsedMs=$clock.ElapsedMilliseconds; combo=($null -ne $selector);
+                enabled=($selector -and $selector.Current.IsEnabled); activeMark=($null -ne $stampNode);
+                notice=$text.Contains(($notice -replace '\s','')); busy=$text.Contains('Работаемсфаксимиле');
+                rejected=$text.Contains('Пресетнезагружен'); error=($null -ne (Find-ScanNode 'Не удалось обработать документ')) }
+            if ($state.rejected -or $state.error) {
+                Write-ScanEvent 'extra-template-load' 'error' $state
+                throw 'Scanner reported an error while loading the template'
+            }
+            if ($state.notice -and $state.activeMark -and !$state.combo -and !$state.busy) {
+                Assert-ScanOwner $stampNode
+                $null = Wait-ScanNode 'Сохранить готовый пресет' $button -Enabled ($mode -eq 'editor')
+                Write-ScanEvent 'extra-template-load' 'pass' $state
+                return
+            }
+            if (!$state.enabled -or $state.busy -or $state.notice -or $state.activeMark -or
+                ![Windows.Automation.Automation]::Compare($selector,$originalCombo)) { $unchanged = $false }
+            $samples++
+            if ($unchanged -and $attempts -eq 1 -and $samples -ge 5 -and $clock.ElapsedMilliseconds -gt 3000) {
+                # Never retry a rejected, pending or even partially applied choice.
+                Assert-ScanOwner $selector
+                Write-ScanEvent 'extra-template-combo-unchanged' 'observed' $state
+                $attempts++
+                Set-ExtraOption 'TemplateDown'
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] {
+            $unchanged = $false
+        }
+        Start-Sleep -Milliseconds 180
+    } while ($clock.Elapsed.TotalSeconds -lt 20)
+    Write-ScanEvent 'extra-template-load' 'error' $state
+    throw 'Missing loaded template notice or editable stamp in scanner'
 }
 
 function Initialize-ExtraFocus {
@@ -662,8 +723,7 @@ function Test-GestureMark([string]$Case) {
     if ($Case -eq 'reference' -and $mode -eq 'viewer') { Set-ScanRole 'editor' }
     Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
     if ($Case -eq 'recalled' -or ($Case -eq 'moved' -and $mode -eq 'viewer')) {
-        Set-ExtraOption 'Template'
-        Wait-ExtraText 'Пресет загружен. Проверьте положение на документе.'
+        Select-ExtraTemplate
     } else {
         Invoke-ScanDialog 'Добавить факсимиле' 'Выберите факсимиле' 'Open' $mark
         Invoke-Scan 'Печать · 40 мм'
@@ -833,6 +893,7 @@ $errorsByMode = @()
 $mergeFailures = [Collections.Generic.List[string]]::new()
 try {
     foreach ($mode in @('editor','viewer')) {
+        if ($MarksOnly) { continue }
         $saved = @{}
         foreach ($stage in @('merge','restart','convert','formats')) {
             if ($stage -eq 'restart' -and !$saved.Count) { continue }

@@ -11,7 +11,7 @@ import uuid
 
 
 TITLE = "Учебный расчёт 047"
-PHASES = {"prepare", "draft", "created", "updated", "restart", "viewer", "closed"}
+PHASES = {"prepare", "draft", "created", "updated", "restart", "viewer", "closed", "diagnose"}
 EXCHANGE_PHASES = {"copy", "cancel", "export", "invalid", "imported", "roundtrip", "exit"}
 IMPORTED = "Учебный расчёт 048"
 SUBFOLDER = Path("Пример обмена расчётами", "Проверка длинного пути с пробелами", "Стоимость и налоги")
@@ -65,6 +65,24 @@ def verify(data, phase, root):
     assert json.loads(raw) == expected, "Other values changed during the price edit"
     if phase != "updated":
         assert json.dumps(data) == (root / "updated.json").read_text(encoding="utf-8"), "Unexpected write after save"
+
+
+def diagnose_save(data, root):
+    """Separate an uncommitted Enter from a missing UI status. Never print field values."""
+    records, drafts, history = data
+    phase = "unknown"
+    if not records and not history:
+        phase = "no_record"
+    elif len(records) == 1 and len(history) in (1, 2):
+        candidate = "created" if len(history) == 1 else "updated"
+        try:
+            # Compare committed rows independently of a possibly uncleared draft.
+            verify([records, [], history], candidate, root)
+            phase = candidate
+        except (AssertionError, KeyError, ValueError, OSError):
+            phase = "mismatch"
+    print(f"OBS calculator SQLite save: committed={phase}, records={len(records)}, "
+          f"drafts={len(drafts)}, history={len(history)}")
 
 
 def check_result(doc, expected):
@@ -156,6 +174,8 @@ def main(phase, role=None):
     verify(snapshot(source), "prepare", root)
     if role:
         return check_exchange(phase, role, root, target)
+    if phase == "diagnose":
+        return diagnose_save(snapshot(target), root)
     if phase == "prepare":
         root.mkdir(exist_ok=False)
         profile.mkdir()

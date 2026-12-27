@@ -18,9 +18,8 @@ function Initialize-ScannerTest([switch]$Extra, [switch]$Gestures) {
     $testRoot = Join-Path $base 'ScannerNative'
     if ($Extra -or $Gestures) {
         $parent = Get-Item -LiteralPath $testRoot -Force -ErrorAction SilentlyContinue
-        if ((!$parent -and !$Gestures) -or ($parent -and
-            (!$parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)))) {
-            throw 'Missing or redirected ScannerNative root'
+        if ($parent -and (!$parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+            throw 'Redirected ScannerNative root'
         }
         $testRoot = if ($Gestures) { Join-Path $testRoot 'Gestures' } else { Join-Path $testRoot 'Extra' }
     }
@@ -30,6 +29,14 @@ function Initialize-ScannerTest([switch]$Extra, [switch]$Gestures) {
         (Test-Path -LiteralPath $testRoot) -or
         (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) {
         throw 'An unused scanner directory and a closed installed upgrade session are required'
+    }
+    if ($Extra -and !$Gestures -and !$parent) {
+        # A standalone extra run starts directly after the installed upgrade.
+        $upgrade = Get-Item -LiteralPath $base -Force
+        if (!$upgrade.PSIsContainer -or ($upgrade.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Redirected upgrade folder'
+        }
+        New-Item -ItemType Directory -Path (Join-Path $base 'ScannerNative') -ErrorAction Stop | Out-Null
     }
     . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase

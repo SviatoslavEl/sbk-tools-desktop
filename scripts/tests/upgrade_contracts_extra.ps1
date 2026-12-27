@@ -111,10 +111,28 @@ function Set-ContractValue([string]$Label, [string]$Value) {
     $field = Get-ContractValue $Label
     if ($field.Current.IsReadOnly) { throw "Read-only input: $Label" }
     if ($Label -ceq 'Поиск' -and !$Value) {
+        # Reset only the disposable local filter between independent samples.
+        # A re-render can interrupt Select All while the accessibility value
+        # already reports the right query. Check the value and the UI on each
+        # side of the reset. Never submit the form or count a retry as a sample.
+        $before = $field.Current.Value
+        if ($before -cnotin @('QA0001','QA0500','QA1000')) { throw 'Unexpected search term before reset' }
         Assert-ContractFocus $Label $edit -Set
+        Start-Sleep -Milliseconds 180
+        Assert-ContractFocus $Label $edit
         [Windows.Forms.SendKeys]::SendWait('^a')
+        Start-Sleep -Milliseconds 130
         Assert-ContractFocus $Label $edit
         [Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
+        $clear = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 100
+            $live = Get-ContractValue $Label
+            if ($live.Current.Value -ceq '') { return }
+        } while ($clear.ElapsedMilliseconds -lt 2500)
+        if ($live.Current.IsReadOnly -or !$before.StartsWith($live.Current.Value)) { throw 'Unexpected filter content after Backspace' }
+        Write-Warning "Contract $case filter reset incomplete after keyboard input, retrying via UIA outside the measured interval"
+        $live.SetValue('')
     } else {
         $field.SetValue($Value)
     }

@@ -155,6 +155,16 @@ function Invoke-CalculatorPicker([ValidateSet('Импорт','Экспорт','�
         'Другая цена.sbkcalc.json','Повторный экспорт.sbkcalc.json')) { throw 'Unexpected file in calculator exchange' }
     $pickerTitle = if ($importing) { 'Импорт расчёта' } else { 'Экспорт расчёта' }
     if ($Label -ne 'Экспортировать результат') {
+        # Enter toggles the disclosure. Never close an unexpectedly open
+        # menu and then report the command as missing.
+        Assert-CalculatorChild
+        $named = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty, 'Импорт')
+        if ($window.FindFirst($scope, $named)) {
+            Write-CalculatorNavigationState
+            throw "Calculator actions remained open before $Label $Action"
+        }
+        Write-Host "OBS calculator $Role opening closed actions menu for $Label $Action"
         Send-CalculatorKey 'Действия с расчётом' Enter $null -Focus
     }
     $command = Wait-CalculatorNode $Label $button $true
@@ -199,6 +209,15 @@ function Test-CalculatorExchange([ValidateSet('viewer','editor')][string]$Role) 
     Invoke-CalculatorPicker 'Экспортировать результат' Save 'Исходный.sbkcalc.json'
     Test-CalculatorData export $Role
     Invoke-CalculatorNode '1. Задача'
+    # Invoke returns before the click and focus handoff have necessarily
+    # reached React. Step buttons exist on every step, so check the updated
+    # hint and the original task fields before focusing the menu again.
+    $null = Wait-CalculatorNode 'Подсказка к шагу 1' $null $true
+    Test-CalculatorField $nameField $title
+    Test-CalculatorField $cost '25 000,4'
+    Test-CalculatorField $offer '183 000,61'
+    Assert-CalculatorText $current
+    Write-Host "PASS calculator $Role returned to task after export, fields and totals intact"
     Invoke-CalculatorPicker 'Импорт' Open 'Неверная ставка.sbkcalc.json'
     Assert-CalculatorText @('В файле указана неподдерживаемая ставка НДС.','Введённые данные остаются в форме.')
     Test-CalculatorField $nameField $title
