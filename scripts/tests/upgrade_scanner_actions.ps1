@@ -378,19 +378,8 @@ function Test-ExtraMark {
     $fixed = 'Изменить зафиксированное факсимиле Метка QA.png'
     $null = Wait-ScanNode $fixed
     Invoke-Scan 'Изменить'
-    $node = Wait-ScanNode $activeMark
-    $page = Wait-ScanNode 'Обработка страницы 2' $image
-    $beforeMove = $node.Current.BoundingRectangle
-    $beforePage = $page.Current.BoundingRectangle
-    Set-ExtraOption 'Move'
-    $node = Wait-ScanNode $activeMark
-    $afterMove = $node.Current.BoundingRectangle
-    $afterPage = (Wait-ScanNode 'Обработка страницы 2' $image).Current.BoundingRectangle
-    $movement = ($beforeMove.X - $beforePage.X) - ($afterMove.X - $afterPage.X)
-    if ($beforeMove.IsEmpty -or $afterMove.IsEmpty -or $beforePage.IsEmpty -or $afterPage.IsEmpty -or
-        $beforePage.Width -ne $afterPage.Width -or $movement -lt 1) {
-        throw 'Synthetic mark did not move to the left'
-    }
+    $null = Wait-ScanNode 'Сохранить изменения' $button -Enabled $true
+    $movement = Set-ExtraOption 'Move'
     Invoke-Scan 'Сохранить изменения'
     $null = Wait-ScanNode $fixed
     Wait-ExtraText 'Зафиксировано факсимиле: 1'
@@ -398,8 +387,10 @@ function Test-ExtraMark {
     Invoke-ScanDialog 'Сохранить PDF' $saveTitle 'Save' $target
     $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
     $proof = Read-ExtraResult 'marked'
+    Assert-MarkBox $movement.initial $proof.referenceBox
+    Assert-MarkBox $movement.adjusted $proof.box
     Assert-ExtraInputs
-    Write-ScanEvent 'selected-moved-and-saved' 'pass' @{ movedBy=$movement; file=$proof }
+    Write-ScanEvent 'selected-moved-and-saved' 'pass' @{ movedBy=$movement.movedBy; file=$proof }
 
     $kind = [Windows.Automation.ControlType]::CheckBox
     $draft = Wait-ScanNode $draftLabel $kind -Enabled $true
@@ -431,6 +422,9 @@ function Test-ExtraMark {
     $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
     $recovered = Read-ExtraResult 'recovered'
     if (($recovered.markPixels -join ',') -ne ($proof.markPixels -join ',')) { throw 'Recovered mark changed' }
+    foreach ($field in @('x','y','width','height')) {
+        if ($recovered.box.$field -ne $proof.box.$field) { throw "Recovered stamp changed $field" }
+    }
     Assert-ExtraInputs
     Write-ScanEvent 'draft-reload' 'pass' $recovered
 }

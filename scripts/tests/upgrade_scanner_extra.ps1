@@ -315,7 +315,7 @@ function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','Templat
         '300 dpi' { $label = 'Разрешение страниц'; $key = '{END}' }
         'Template' { $label = 'Шаблон факсимиле'; $key = '{END}' }
         'TemplateDown' { $label = 'Шаблон факсимиле'; $key = '{DOWN}' }
-        'Move' { $label = $activeMark; $key = '+{LEFT}'; $combo = $null }
+        'Move' { $label = $activeMark; $combo = $null }
         'Reload' { $label = $draftLabel; $key = '{F5}'; $combo = [Windows.Automation.ControlType]::CheckBox }
         'LastFile' { $label = 'Сохранённый файл'; $key = '{END}' }
         'PreviousFile' { $label = 'Сохранённый файл'; $key = '{UP}' }
@@ -344,6 +344,7 @@ function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','Templat
         [ScannerFormatFocus]::GetForegroundWindow() -ne $handle) {
         throw "BLOCKED scanner: lost focus on $label before selecting $Choice"
     }
+    if ($Choice -eq 'Move') { return (Move-ScannerStampLeft $node) }
     [Windows.Forms.SendKeys]::SendWait($key)
     Start-Sleep -Milliseconds 250
 }
@@ -414,6 +415,34 @@ using System;
 using System.Runtime.InteropServices;
 public static class ScannerFormatFocus {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
+    // INPUT contains a union whose largest member is MOUSEINPUT (32 bytes on Windows x64).
+    [StructLayout(LayoutKind.Explicit, Size=40)] struct Input {
+        [FieldOffset(0)] public uint type;
+        [FieldOffset(8)] public ushort key;
+        [FieldOffset(12)] public uint flags;
+    }
+    public static uint ShiftLeft(IntPtr window,int child) {
+        int pid;
+        if (IntPtr.Size!=8 || window==IntPtr.Zero || GetForegroundWindow()!=window ||
+            GetWindowThreadProcessId(window,out pid)==0 || pid!=child)
+            throw new InvalidOperationException("BLOCKED unexpected scanner keyboard owner or architecture");
+        foreach (int key in new int[]{0x10,0x11,0x12,0x25,0x5B,0x5C})
+            if (GetAsyncKeyState(key)<0) throw new InvalidOperationException("BLOCKED a key is already down");
+        Input[] keys = {
+            new Input { type=1, key=0x10 },          // Shift down
+            new Input { type=1, key=0x25, flags=1 }, // extended Left down
+            new Input { type=1, key=0x25, flags=3 }, // extended Left up
+            new Input { type=1, key=0x10, flags=2 }
+        };
+        int size=Marshal.SizeOf(typeof(Input));
+        uint sent=SendInput(4,keys,size);
+        if (sent==2) SendInput(1,new Input[]{keys[2]},size);
+        if (sent>0 && sent<4) SendInput(1,new Input[]{keys[3]},size);
+        return sent;
+    }
 }
 '@
     }
@@ -491,11 +520,10 @@ function Test-ExtraFormats {
 # Run only on a fresh isolated runner, or in a sibling of the earlier scanner sessions.
 function Read-GestureResult([ValidateSet('create','reference','moved','recalled')][string]$Case) {
     $checker = @'
-import io, json, os, runpy, sqlite3, sys
+import json, os, runpy, sqlite3, sys
 from pathlib import Path
 from contextlib import closing
 from PIL import Image
-from pypdf import PdfReader
 helper, mode, action = sys.argv[1:]
 qa = runpy.run_path(helper)
 require = qa["require"]
@@ -519,15 +547,6 @@ else:
     require(folder.resolve(strict=True) == folder, "Redirected gesture folder")
     pdf = folder / (action + ".pdf")
     proof = qa["inspect_mark"](pdf)
-    page = PdfReader(pdf).pages[1]
-    raster, = page["/Resources"]["/XObject"].values()
-    with Image.open(io.BytesIO(raster.get_object().get_data())) as bitmap:
-        sample = bitmap.convert("RGB").resize((720, 720))
-        mask = Image.frombytes("L", sample.size, bytes(
-            int(r > 115 and b > 125 and g < 75 and abs(r - b) < 75) for r, g, b in sample.getdata()))
-    left, top, right, bottom = mask.getbbox()
-    require(mask.histogram()[1] > (right-left)*(bottom-top)*.93, "Fragmented mark or unexpected ink")
-    proof["box"] = dict(x=left/720, y=top/720, width=(right-left)/720, height=(bottom-top)/720)
     db = folder / "ProductData/scanner/data.sqlite3"
     require(db.is_file() and db.resolve(strict=True) == db, "Missing private template database")
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
@@ -676,6 +695,56 @@ function Get-MarkBox {
     return @{ x=($m.Left-$p.Left)/$p.Width; y=($m.Top-$p.Top)/$p.Height;
               width=$m.Width/$p.Width; height=$m.Height/$p.Height; pageWidth=$p.Width; pageHeight=$p.Height }
 }
+function Move-ScannerStampLeft($Node) {
+    # Focusing the editable mark can scroll the page on the next animation frame.
+    # Measure after focus, and wait for a stable UIA result without repeating input.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $baseline = $null
+    $stable = 0
+    do {
+        $sample = Get-MarkBox
+        if ($baseline -and $sample.x -eq $baseline.x -and $sample.y -eq $baseline.y -and
+            $sample.pageWidth -eq $baseline.pageWidth -and $sample.pageHeight -eq $baseline.pageHeight) {
+            $stable++
+        } else { $stable = 1 }
+        $baseline = $sample
+        if ($stable -lt 3) { Start-Sleep -Milliseconds 120 }
+    } while ($stable -lt 3 -and $clock.ElapsedMilliseconds -lt 4000)
+    Assert-ScanOwner $Node
+    $live = Find-ScanNode $activeMark
+    if ($stable -ne 3 -or !$live -or ![Windows.Automation.Automation]::Compare($live,$Node) -or
+        !$live.Current.IsEnabled -or !$live.Current.HasKeyboardFocus) {
+        throw 'BLOCKED scanner: stamp focus or geometry changed before Shift+Left'
+    }
+    $sent = [ScannerFormatFocus]::ShiftLeft($handle,$app.Id)
+    if ($sent -ne 4) { throw "Incomplete scanner Shift+Left input: $sent of 4" }
+    $clock.Restart()
+    $stable = 0
+    $last = $null
+    do {
+        Start-Sleep -Milliseconds 120
+        $sample = Get-MarkBox
+        $pixels = ($baseline.x - $sample.x) * $baseline.pageWidth
+        $expected = $baseline.pageWidth * .01
+        # UIA rounds each horizontal edge separately at fractional pixel offsets.
+        $valid = $pixels -ge 1 -and [math]::Abs($pixels - $expected) -le 1 -and
+            $baseline.pageWidth -eq $sample.pageWidth -and $baseline.pageHeight -eq $sample.pageHeight -and
+            $baseline.y -eq $sample.y -and $baseline.height -eq $sample.height -and
+            [math]::Abs(($baseline.width - $sample.width) * $baseline.pageWidth) -le 1.001
+        if (!$valid) { $stable = 0 }
+        elseif ($last -and $last.x -eq $sample.x) { $stable++ }
+        else { $stable = 1 }
+        $last = $sample
+    } while ($stable -lt 3 -and $clock.ElapsedMilliseconds -lt 5000)
+    $proof = @{ initial=$baseline; adjusted=$sample; movedBy=[math]::Round($pixels,3); expectedPx=$expected;
+        events=$sent; stableSamples=$stable; elapsedMs=$clock.ElapsedMilliseconds }
+    if ($stable -lt 3) {
+        Write-ScanEvent 'extra-keyboard-move' 'error' $proof
+        throw "Expected one Shift+Left movement ($expected px), measured $pixels px"
+    }
+    Write-ScanEvent 'extra-keyboard-move' 'pass' $proof
+    return $proof
+}
 function Assert-MarkBox($Expected, $Actual, [switch]$Preset) {
     $fields = if ($Preset) { @('x','y','width') } else { @('x','y','width','height') }
     foreach ($key in $fields) {
@@ -700,8 +769,7 @@ function Move-GestureMark {
     $expected.x += $dx/$initial.pageWidth
     $expected.y += $dy/$initial.pageHeight
     Assert-MarkBox $expected $dragged
-    Set-ExtraOption 'Move'
-    $adjusted = Get-MarkBox
+    $adjusted = (Set-ExtraOption 'Move').adjusted
     $expected.x -= .01
     Assert-MarkBox $expected $adjusted
     if (($dragged.x - $adjusted.x) -lt .004 -or ($dragged.x - $adjusted.x) -gt .016) {

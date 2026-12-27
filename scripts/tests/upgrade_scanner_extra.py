@@ -204,10 +204,29 @@ def inspect_mark(target):
     for page in PdfReader(target).pages:
         obj, = page["/Resources"]["/XObject"].values()
         with Image.open(io.BytesIO(obj.get_object().get_data())) as bitmap:
-            pixels = bitmap.convert("RGB").resize((180, 180)).getdata()
+            image = bitmap.convert("RGB")
+            pixels = image.resize((180, 180)).getdata()
             counts.append(sum(r > 115 and b > 125 and g < 75 and abs(r - b) < 75 for r, g, b in pixels))
     require(counts[0] == 0 and counts[1] > 40, "Expected the synthetic mark on the second page only")
-    return dict(**receipt, markPixels=counts)
+    # Measure the position on the final (second) page independently of WebView2.
+    sample = image.resize((720, 720))
+    mask = Image.frombytes("L", sample.size, bytes(
+        int(r > 115 and b > 125 and g < 75 and abs(r - b) < 75) for r, g, b in sample.getdata()))
+    left, top, right, bottom = mask.getbbox()
+    require(mask.histogram()[1] > (right-left)*(bottom-top)*.93, "Fragmented mark or unexpected ink")
+    box = dict(x=left/720, y=top/720, width=(right-left)/720, height=(bottom-top)/720)
+    return dict(**receipt, markPixels=counts, box=box)
+
+
+def inspect_moved_mark(folder, recovered):
+    baseline = inspect_mark(folder / "Образец.pdf")
+    result = inspect_mark(folder / ("Черновик.pdf" if recovered else "Метка.pdf"))
+    original, moved = baseline["box"], result["box"]
+    # One Shift+Left is 1% of page width. Allow rounding on the sampled grid.
+    require(abs((original["x"] - moved["x"]) - .01) <= 2/720 and
+            all(abs(original[field] - moved[field]) <= 2/720 for field in ("y", "width", "height")),
+            f"Expected a single leftward stamp move in the saved PDF: {original} -> {moved}")
+    return dict(**result, referenceBox=original)
 
 
 def inspect_templates(root, folder):
@@ -249,7 +268,7 @@ def check(root, action, mode):
         folder = root / f"{mode}-marks"
         if action == "templates":
             return inspect_templates(root, folder)
-        return inspect_mark(folder / ("Метка.pdf" if action == "marked" else "Черновик.pdf"))
+        return inspect_moved_mark(folder, action == "recovered")
     if action == "neighbors":
         return {key: merge_neighbor(root / f"{mode}-merge", name, create=True)
                 for key, (name, _) in MERGES.items()}
