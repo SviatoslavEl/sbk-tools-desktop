@@ -1200,11 +1200,26 @@ mod tests {
         assert!(text.matches("workspace_status").count() < 30);
         assert_eq!(logger.status().write_failures, 0);
         pending.success();
+        // This call spans 105 real disk operations. Its elapsed time can be
+        // above the slow threshold, especially on shared Windows runners.
+        let finished: Vec<Event> = contents(&logger)
+            .lines()
+            .map(|line| serde_json::from_str::<Event>(line).unwrap())
+            .filter(|event| event.operation == Some(Operation::ContractsSnapshot))
+            .collect();
+        assert_eq!(finished.len(), 2);
+        assert_eq!(finished[0].event, EventKind::OperationBegin);
+        assert_eq!(finished[1].event, EventKind::OperationEnd);
+        let duration = finished[1].elapsed_ms.unwrap();
+        println!("Completed snapshot after background polling in {duration} ms");
         for _ in 0..35 {
             logger.begin(Operation::WorkspaceStatus).success();
         }
-        assert!(!contents(&logger).contains("contracts_snapshot"));
+        let count = contents(&logger).matches("contracts_snapshot").count();
+        assert_eq!(count, if duration >= 1000 { 2 } else { 0 });
+        assert_eq!(logger.status().write_failures, 0);
     }
+
     #[test]
     fn interrupted_rotation_is_idempotent_in_history_and_export() {
         let root = TestRoot::new();
