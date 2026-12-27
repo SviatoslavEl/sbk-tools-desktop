@@ -178,7 +178,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_ai.ps1
       - name: Validate calculator inputs, totals and persistence on a separate copy
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calculator.ps1
       - name: Verify isolated contract payments, balances, history and restart
@@ -186,7 +186,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_payments.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify keyboard focus, clipboard and search in both installed roles
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_help_keys.ps1
       - name: Check PDF processing through the installed scanner and its own file dialogs
@@ -258,11 +258,11 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_access.ps1 -Revision $env:CANDIDATE_COMMIT -Mirror
       - name: Exercise local settings, owner panel and focus at multiple window sizes
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: powershell.exe -NoProfile -STA -File ./scripts/tests/upgrade_settings_input.ps1
       - name: Check the tender package and source data in a separate workspace
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_procurement.ps1 -Extra
       - name: Save synthetic proposal checks

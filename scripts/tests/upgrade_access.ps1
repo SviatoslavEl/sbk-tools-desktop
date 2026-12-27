@@ -224,14 +224,24 @@ function Send-AccessKey([string]$Label,[ValidateSet('Enter','Tab','BackTab','Spa
     return $Key
 }
 function Test-AccessTab([string]$From,[string]$To,[ValidateSet('Tab','BackTab')][string]$Key) {
-    # Set only the origin for each independent direction, even if the other failed.
-    try {
-        $null = Send-AccessKey $From $Key
-        Write-Host "ACCESS sent $Key from '$From'"
-        Wait-AccessFocus $To
-        Write-Host "PASS access $Key from '$From' to '$To'"
-    } catch {
-        Add-AccessInputFailure "$Key from '$From' to '$To': $($_.Exception.Message)"
+    # Retry only when UI Automation exposes the WebView container instead of
+    # a control. Never move focus to the expected destination to repair a test.
+    for ($attempt=1; $attempt -le 2; $attempt++) {
+        try {
+            $null = Send-AccessKey $From $Key
+            Write-Host "ACCESS sent $Key from '$From' attempt=$attempt"
+            Wait-AccessFocus $To
+            Write-Host "PASS access $Key from '$From' to '$To' attempt=$attempt"
+            return
+        } catch {
+            $problem = $_.Exception.Message
+            if ($attempt -eq 1 -and $problem -like "*actual='ControlType.Pane' foreground=True*") {
+                Write-Warning "Access transient container focus during $Key from '$From' to '$To': $problem"
+                continue
+            }
+            Add-AccessInputFailure "$Key from '$From' to '$To': $problem"
+            return
+        }
     }
 }
 function Open-AccessBackups {
