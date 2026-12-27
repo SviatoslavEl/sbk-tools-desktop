@@ -18,6 +18,9 @@ $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'Profile'
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
 New-Item -ItemType Directory -Path $env:SBK_TOOLS_WORKSPACE,$env:WEBVIEW2_USER_DATA_FOLDER -Force | Out-Null
 Copy-Item -LiteralPath $source -Destination (Join-Path $env:SBK_TOOLS_WORKSPACE 'staff') -Recurse
+$fixture = Join-Path $PSScriptRoot 'upgrade_search_documents.py'
+python -I $fixture seed
+if ($LASTEXITCODE -ne 0) { throw 'Isolated document fixture not ready' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
@@ -58,7 +61,7 @@ function Invoke-HelpItem([string]$Label) {
     elseif ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand() }
     else { throw "Missing UIA command $Label" }
 }
-function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTab','Esc','Search')][string]$Key, $Kind = $null) {
+function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTab','Esc','Search','Down','Up')][string]$Key, $Kind = $null) {
     $filter = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true)
     $item = Find-HelpItem $Label $Kind
@@ -71,13 +74,77 @@ function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTa
             throw "Unexpected focus before $Key (expected $Label, actual $($active.Current.Name))"
         }
     }
-    $keys = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; Esc='{ESC}'; Search='^k' }
+    $keys = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; Esc='{ESC}'; Search='^k'; Down='{DOWN}'; Up='{UP}' }
     Assert-HelpChild
     if (!$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled -or [SbkTestFocus]::GetForegroundWindow() -ne $handle) {
         throw "BLOCKED keyboard: no focus on the expected $Label before $Key"
     }
     [Windows.Forms.SendKeys]::SendWait($keys[$Key])
     Start-Sleep -Milliseconds 270
+}
+function Test-SearchFilters([string]$Mode) {
+    $section = [Windows.Automation.ControlType]::ComboBox
+    $check = [Windows.Automation.ControlType]::CheckBox
+    Test-HelpKey 'Раздел' Down $section
+    Test-HelpKey 'Раздел' Up $section
+    Test-HelpKey 'Раздел' Tab $section
+    $label = 'Включая архив'
+    $pressed = $false
+    foreach ($expected in @('Off','On','Off')) {
+        $box = Find-HelpItem $label $check
+        $pattern = $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($pattern.Current.ToggleState.ToString() -ne $expected) { throw "Wrong archived flag, expected $expected" }
+        if ($expected -eq 'On') { Test-HelpKey $label Space $check }
+        elseif (!$pressed) { Test-HelpKey $label Space $check; $pressed = $true }
+    }
+    Test-HelpKey $label BackTab $check
+    Write-Host "PASS help $Mode archive filter off, Space on, Space off, Tab and Shift-Tab"
+}
+function Get-SearchTexts {
+    Assert-HelpChild
+    $condition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
+    return (($window.FindAll($scope,$condition) | ForEach-Object { $_.Current.Name }) -join ' ') -replace '\s+', ' '
+}
+function Test-DocumentSearch([string]$Mode) {
+    $index = 'Индексировать вложения (6)'
+    $excerpt = 'Фрагмент документа'
+    $close = 'Закрыть окно «Поиск по рабочей папке»'
+    Invoke-HelpItem 'Глобальный поиск'
+    $field = Find-HelpItem 'Что найти?' $edit
+    $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('ЛИСТОПАД75642')
+    $null = Find-HelpItem $index $button
+    if (!(Get-SearchTexts).Contains('Совпадений нет.')) { throw 'Unexpected search content before indexing' }
+    Invoke-HelpItem $index
+    Invoke-HelpItem 'Остановить'
+    $null = Find-HelpItem $index $button
+    if (!(Get-SearchTexts).Contains('Индексация остановлена. Доступен поиск по карточкам.')) {
+        throw 'No acknowledgement after cancelling the search job'
+    }
+    Find-HelpItem $excerpt -Gone
+    Write-Host "PASS help $Mode stopped indexing, no partial excerpt"
+    Invoke-HelpItem $index
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $seen = Get-SearchTexts
+        if ($seen.Contains('Проверено 6 из 6') -and $seen.Contains('Найдено: 1.')) { break }
+        if ($timer.ElapsedMilliseconds -gt 30000) {
+            throw ('Document search unfinished: ' + ($seen -split 'Локальный поиск')[-1].Substring(0,[Math]::Min(430,($seen -split 'Локальный поиск')[-1].Length)))
+        }
+        Start-Sleep -Milliseconds 160
+    } while ($true)
+    if ($seen.Contains('конец88192')) { throw 'Full text visible before expanding the excerpt' }
+    $summary = Find-HelpItem $excerpt
+    $summary.SetFocus()
+    Start-Sleep -Milliseconds 160
+    Test-HelpKey $excerpt Enter
+    $expanded = Get-SearchTexts
+    if (!$expanded.Contains('конец88192') -or !$expanded.Contains('Вложение 5.docx')) { throw 'Incorrect document excerpt' }
+    Test-HelpKey $excerpt Space
+    if ((Get-SearchTexts).Contains('конец88192')) { throw 'Excerpt failed to collapse' }
+    Test-HelpKey $excerpt Esc
+    Find-HelpItem $close $button -Gone
+    Write-Host "PASS help $Mode six indexed files, one result from file five, Enter and Space toggled full excerpt"
 }
 function Test-HelpAndSearch([string]$Mode) {
     Invoke-HelpItem 'О программе'
@@ -115,6 +182,7 @@ function Test-HelpAndSearch([string]$Mode) {
     $field = Find-HelpItem $search $edit
     if (!$field.Current.HasKeyboardFocus) { throw 'No autofocus on search after Ctrl+K' }
     Test-HelpKey $search Tab $edit
+    Test-SearchFilters $Mode
     Test-HelpKey 'Раздел' BackTab ([Windows.Automation.ControlType]::ComboBox)
     Test-HelpKey $search BackTab $edit
     # The connectivity action is rendered inside the modal header after its close button.
@@ -151,6 +219,19 @@ function Test-HelpAndSearch([string]$Mode) {
         Start-Sleep -Milliseconds 160
     } while ($timer.ElapsedMilliseconds -lt 6500)
     if ($matchesFound.Count -ne 1) { throw 'Expected one staff result in search' }
+    if ([regex]::Matches($matchesFound[0].Current.Name,[regex]::Escape($row)).Count -ne 1) {
+        throw 'Staff name was duplicated in the result'
+    }
+    $field.SetFocus()
+    Start-Sleep -Milliseconds 170
+    Test-HelpKey $search Tab $edit
+    Test-HelpKey 'Раздел' Down ([Windows.Automation.ControlType]::ComboBox)
+    if (!(Get-SearchTexts).Contains('Совпадения скрыты условиями поиска.')) { throw 'Section did not hide the staff result' }
+    Test-HelpKey 'Раздел' Up ([Windows.Automation.ControlType]::ComboBox)
+    if (!(Get-SearchTexts).Contains('Найдено: 1.')) { throw 'Section did not restore the staff result' }
+    $matchesFound = @($window.FindAll($scope,$buttons) | Where-Object { $_.Current.Name.Contains($row) -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
+    if ($matchesFound.Count -ne 1) { throw 'Unexpected restored result' }
+    Write-Host "PASS help $Mode single staff title, filter Down and Up: one, hidden, one"
     $matchesFound[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     Find-HelpItem $close $button -Gone
     if ($Mode -eq 'editor') {
@@ -180,12 +261,16 @@ try {
     $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
     Assert-HelpChild
     Test-HelpAndSearch editor
+    Test-DocumentSearch editor
     Invoke-HelpItem 'Настройки'
     Invoke-HelpItem 'Перейти в режим просмотра'
     $null = Find-HelpItem 'Войти в режим редактирования'
     Test-HelpAndSearch viewer
+    Test-DocumentSearch viewer
 } finally {
     if (!$app.HasExited -and (!$app.CloseMainWindow() -or !$app.WaitForExit(20000))) { throw 'Test application did not close normally' }
     $app.Dispose()
     if ((Get-FileHash -LiteralPath (Join-Path $source 'data.sqlite3')).Hash -ne $backupHash) { throw 'Isolated fixture changed' }
 }
+python -I $fixture verify
+if ($LASTEXITCODE -ne 0) { throw 'Document search changed the private fixture' }

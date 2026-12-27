@@ -1,9 +1,10 @@
-"""Generate disposable inputs and independently inspect the PDFs saved by the Windows UI."""
+"""Generate disposable inputs and independently inspect the files saved by the Windows UI."""
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -18,6 +19,7 @@ COLORS = ((226, 30, 29), (25, 186, 29), (22, 49, 222), (244, 129, 10), (6, 177, 
 LANDSCAPE = {3, 5}
 INPUTS = ("Первый документ.pdf", "Второй документ.pdf", "Лист оранжевый.png", "Лист бирюзовый.jpg")
 MERGES = {"two": ("Два документа.pdf", (3, 1, 2)), "three": ("Три документа.pdf", (2, 1, 4, 3))}
+FORMATS = {"png": ("png", 150), "jpeg": ("jpg", 300)}
 
 
 def require(condition, reason):
@@ -82,6 +84,32 @@ def inspect_pdf(path, expected, original=None):
     return dict(pages=expected, colors=markers, sha256=before)
 
 
+def inspect_images(folder, action):
+    extension, dpi = FORMATS[action]
+    stem = Path(INPUTS[0]).stem
+    names = [f"{stem} \u2014 конвертация \u2014 стр. {page}.{extension}" for page in (1, 2)]
+    require(folder.resolve(strict=True) == folder and sorted(p.name for p in folder.iterdir()) == names,
+            "Missing page, unexpected filename, extra file or redirected output folder")
+    # Each source page is 288 x 396 PDF points. PDFium rounds the scaled
+    # viewport up, including a fractional last pixel at 150 and 300 dpi.
+    size = tuple(math.ceil(points * (dpi / 72.0)) for points in (288, 396))
+    proofs = []
+    for page, name in enumerate(names, 1):
+        path = folder / name
+        before = checksum(path)
+        with Image.open(path) as bitmap:
+            require(bitmap.format == action.upper() and bitmap.size == size,
+                    f"Expected {action} {size} pixels, got {bitmap.format} {bitmap.size}")
+            metadata = bitmap.info.get("dpi", ())
+            require(len(metadata) == 2 and all(abs(v - dpi) < 1 for v in metadata), "Incorrect or absent page DPI")
+            sample = bitmap.convert("RGB").getpixel((round(size[0] * .2), round(size[1] * .2)))
+            require(max(abs(a - b) for a, b in zip(sample, COLORS[page - 1], strict=True)) < 25,
+                    f"Wrong image content or order at page {page}")
+        require(checksum(path) == before, "Image changed while being checked")
+        proofs.append(dict(name=name, page=page, size=size, dpi=metadata, color=sample, sha256=before))
+    return proofs
+
+
 def check(root, action, mode):
     if action == "create":
         return create(root)
@@ -89,6 +117,8 @@ def check(root, action, mode):
     if action in MERGES:
         name, order = MERGES[action]
         return inspect_pdf(root / f"{mode}-merge" / name, order)
+    if action in FORMATS:
+        return inspect_images(root / f"{mode}-formats" / action, action)
     require(action == "convert", "Unknown operation")
     folder = root / f"{mode}-convert" / "Результаты"
     output = [folder / f"{Path(name).stem} \u2014 конвертация.pdf" for name in INPUTS[2:]]

@@ -21,7 +21,7 @@ $mergeTitle = 'Выберите файлы в порядке объединен�
 $folderTitle = 'Выберите папку для результатов конвертации'
 $textKind = [Windows.Automation.ControlType]::Text
 
-function Read-ExtraPdf([ValidateSet('create','two','three','convert')][string]$Action) {
+function Read-ExtraResult([ValidateSet('create','two','three','convert','png','jpeg')][string]$Action) {
     $record = python -I (Join-Path $PSScriptRoot 'upgrade_scanner_extra.py') $Action $mode
     if ($LASTEXITCODE -ne 0 -or !$record) { throw "Independent file check failed: $Action" }
     return ($record | ConvertFrom-Json).result
@@ -92,7 +92,7 @@ function Save-ExtraMerge([string]$Command, [string]$Name, [string]$Case) {
     Invoke-ScanDialog $Command 'Сохранить объединённый PDF' 'Save' $outputPath
     $null = Wait-ScanNode 'Сохранить ещё одну копию' $button -Enabled $true -Seconds 120
     $null = Wait-ScanNode $outputPath $textKind
-    $pdf = Read-ExtraPdf $Case
+    $pdf = Read-ExtraResult $Case
     Assert-ExtraInputs
     $saved[$Case] = @{ file=$outputPath; proof=$pdf }
     Write-ScanEvent "extra-merged-$Case" 'pass' $pdf
@@ -133,7 +133,7 @@ function Test-ExtraRestart {
         $path = $saved[$case].file
         $proof = $saved[$case].proof
         Open-ExtraDocument $command $path $proof.pages
-        $result = Read-ExtraPdf $case
+        $result = Read-ExtraResult $case
         if ($result.sha256 -ne $proof.sha256) { throw "Changed merged copy after restart: $case" }
         Assert-ExtraInputs
         Write-ScanEvent "extra-reopened-$case" 'pass' $result
@@ -200,7 +200,7 @@ function Test-ExtraConvert {
     Invoke-Scan 'Конвертировать'
     Wait-ExtraText 'Сохранено файлов: 2' 60
     $null = Wait-ScanNode 'Конвертировать' $button -Enabled $true
-    $checked = @(Read-ExtraPdf 'convert')
+    $checked = @(Read-ExtraResult 'convert')
     if ($checked.Count -ne 2) { throw 'Expected two converted PDF proofs' }
     Assert-ExtraInputs
     Write-ScanEvent 'extra-converted' 'pass' @{ retry=(!$failure); files=$checked }
@@ -220,19 +220,106 @@ function Test-ExtraConvert {
     if ($failure) { throw $failure }
 }
 
+function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi')][string]$Choice) {
+    # These three transitions use the existing PDF/JPEG/PNG and 150/300 lists.
+    # The output reader verifies the actual format and DPI after each conversion.
+    $label = if ($Choice -eq '300 dpi') { 'Разрешение страниц' } else { 'Формат результата' }
+    $key = if ($Choice -eq 'JPEG') { '{UP}' } else { '{END}' }
+    $combo = [Windows.Automation.ControlType]::ComboBox
+    $node = Wait-ScanNode $label $combo -Enabled $true
+    Assert-ScanOwner $node
+    if (!$node.Current.IsKeyboardFocusable) { throw "BLOCKED scanner: $label is not focusable" }
+    $scroll = $null
+    if ($node.Current.IsOffscreen -and $node.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+        $scroll.ScrollIntoView()
+    }
+    $node.SetFocus()
+    $stable = 0
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 100
+        $live = Find-ScanNode $label $combo
+        if ($live -and [Windows.Automation.Automation]::Compare($live,$node) -and
+            $live.Current.IsEnabled -and $live.Current.HasKeyboardFocus -and
+            [ScannerFormatFocus]::GetForegroundWindow() -eq $handle) {
+            $stable++
+        } else { $stable = 0 }
+    } while ($stable -lt 3 -and $clock.ElapsedMilliseconds -lt 4000)
+    Assert-ScanOwner $node
+    if ($stable -ne 3 -or !$node.Current.IsEnabled -or !$node.Current.HasKeyboardFocus -or
+        [ScannerFormatFocus]::GetForegroundWindow() -ne $handle) {
+        throw "BLOCKED scanner: lost focus on $label before selecting $Choice"
+    }
+    [Windows.Forms.SendKeys]::SendWait($key)
+    Start-Sleep -Milliseconds 250
+}
+
+function Test-ExtraFormats {
+    Add-Type -AssemblyName System.Windows.Forms
+    if (!('ScannerFormatFocus' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ScannerFormatFocus {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+'@
+    }
+    Invoke-Scan 'Конвертер файлов'
+    Invoke-ScanDialog 'Добавить файлы' 'Выберите файлы для конвертации' 'Open' $inputs[0]
+    Wait-ExtraText 'Уже в формате PDF'
+    $label = 'Убрать ' + [IO.Path]::GetFileName($inputs[0])
+    $checked = @{}
+    foreach ($format in @('png','jpeg')) {
+        $null = Wait-ScanNode $label $button -Enabled $true
+        Set-ExtraDestination (Join-Path $folder $format)
+        if ($format -eq 'png') {
+            $null = Wait-ScanNode 'Конвертировать' $button -Enabled $false
+            Set-ExtraOption 'PNG'
+            $null = Wait-ScanNode 'Разрешение страниц' ([Windows.Automation.ControlType]::ComboBox) -Enabled $true
+        } else {
+            Set-ExtraOption 'JPEG'
+            Set-ExtraOption '300 dpi'
+        }
+        Wait-ScanNode 'Открыть папку' $button -Gone
+        Invoke-Scan 'Конвертировать'
+        Wait-ExtraText 'Сохранено файлов: 2' 60
+        $null = Wait-ScanNode 'Конвертировать' $button -Enabled $true
+        $proof = @(Read-ExtraResult $format)
+        if ($proof.Count -ne 2) { throw "Expected two $format page images" }
+        $checked[$format] = $proof
+        Assert-ExtraInputs
+        Write-ScanEvent "extra-format-$format" 'pass' @{ files=$proof }
+    }
+    Invoke-Scan 'Обработка документа'
+    $command = 'Выбрать файл'
+    foreach ($format in @('png','jpeg')) {
+        foreach ($file in $checked[$format]) {
+            $path = Join-Path (Join-Path $folder $format) $file.name
+            Open-ExtraDocument $command $path @($file.page)
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $file.sha256) {
+                throw "Changed $format output after reopening page $($file.page)"
+            }
+            $command = 'Заменить файл'
+        }
+        Assert-ExtraInputs
+        Write-ScanEvent "extra-reopened-$format" 'pass' @{ files=2; unchanged=$true }
+    }
+}
+
 $previous = @{}
 foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
 }
 $mode = 'fixture'
 $scenario = 'extra'
-Write-ScanEvent 'extra-created' 'pass' (Read-ExtraPdf 'create')
+Write-ScanEvent 'extra-created' 'pass' (Read-ExtraResult 'create')
 $before = @(Read-ScannerHashes -Sources $inputs)
 $errorsByMode = @()
 try {
     foreach ($mode in @('editor','viewer')) {
         $saved = @{}
-        foreach ($stage in @('merge','restart','convert')) {
+        foreach ($stage in @('merge','restart','convert','formats')) {
             if ($stage -eq 'restart' -and !$saved.Count) { continue }
             $scenario = if ($stage -eq 'restart') { 'merge' } else { $stage }
             try {
@@ -240,6 +327,7 @@ try {
                     'merge'   { Test-ScanSession $mode -Run { Test-ExtraMerge } }
                     'restart' { Test-ScanSession $mode -Restart -Run { Test-ExtraRestart } }
                     'convert' { Test-ScanSession $mode -Run { Test-ExtraConvert } }
+                    'formats' { Test-ScanSession $mode -Run { Test-ExtraFormats } }
                 }
                 Assert-ExtraInputs
                 Write-ScanEvent "extra-closed-$stage"

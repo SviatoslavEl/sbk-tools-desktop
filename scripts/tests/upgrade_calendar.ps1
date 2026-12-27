@@ -39,6 +39,38 @@ using System;
 using System.Runtime.InteropServices;
 public static class SbkCalendarFocus {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
+    [StructLayout(LayoutKind.Sequential)] struct Mouse { public int x, y; public uint data, flags, time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Mouse mouse; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPhysicalPoint(Point p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint type);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out Point p);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
+    [DllImport("user32.dll")] public static extern uint GetDoubleClickTime();
+    public static bool OwnsPoint(IntPtr handle, uint expected, int x, int y) {
+        uint pid;
+        return handle != IntPtr.Zero && GetForegroundWindow() == handle &&
+            GetWindowThreadProcessId(handle, out pid) != 0 && pid == expected &&
+            GetAncestor(WindowFromPhysicalPoint(new Point { x=x, y=y }), 2) == handle;
+    }
+    public static void Move(IntPtr handle, uint expected, int x, int y) {
+        if (!OwnsPoint(handle, expected, x, y) || !SetPhysicalCursorPos(x, y))
+            throw new InvalidOperationException("Blocked cursor move outside the test window");
+    }
+    public static void Click(IntPtr handle, uint expected, int x, int y) {
+        Point p;
+        Input[] pair = new Input[2];
+        pair[0].mouse.flags = 2;
+        pair[1].mouse.flags = 4;
+        if (!GetPhysicalCursorPos(out p) || p.x != x || p.y != y || !OwnsPoint(handle, expected, x, y))
+            throw new InvalidOperationException("Blocked calendar click after cursor or window changed");
+        int size = Marshal.SizeOf(typeof(Input));
+        uint sent = SendInput(2, pair, size);
+        if (sent == 1) SendInput(1, new Input[] { pair[1] }, size);
+        if (sent != 2) throw new InvalidOperationException("Incomplete calendar click");
+    }
 }
 '@
 $scope = [Windows.Automation.TreeScope]::Descendants
@@ -195,7 +227,7 @@ function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End
         throw "BLOCKED calendar key $Key without stable focus on $Label"
     }
     [Windows.Forms.SendKeys]::SendWait($keys[$Key])
-    Write-Host "Calendar key $Key once, target=$Label stable=3 viaTab=$AlreadyFocused"
+    Write-Host "Calendar key $Key once, target=$Label stable=3 alreadyFocused=$AlreadyFocused"
     Start-Sleep -Milliseconds 220
 }
 function Get-CalendarValue([string]$Label) {
@@ -272,6 +304,81 @@ function Test-EmptyCalendar {
     Invoke-CalendarItem 'Календарь'
     Write-Host 'PASS calendar empty tabs, required title and deadline, cancelled close, Esc and discard'
 }
+function Test-CalendarPoint($Item, $Point) {
+    Assert-CalendarWindow
+    $rect = $Item.Current.BoundingRectangle
+    if ($Item.Current.IsOffscreen -or !$Item.Current.IsEnabled -or $rect.IsEmpty -or
+        $Point.X -le $rect.Left + 6 -or $Point.X -ge $rect.Right - 6 -or
+        $Point.Y -le $rect.Top + 6 -or $Point.Y -ge $rect.Bottom - 6 -or
+        ![SbkCalendarFocus]::OwnsPoint($handle,$app.Id,$Point.X,$Point.Y)) { return $false }
+    $hit = [Windows.Automation.AutomationElement]::FromPoint($Point)
+    return ($null -ne $hit -and [Windows.Automation.Automation]::Compare($hit,$Item))
+}
+function Get-CalendarPoint($Item) {
+    # Prefer the empty centre. The last column can be clipped by the scroll container.
+    $rect = $Item.Current.BoundingRectangle
+    if ($rect.IsEmpty) { return }
+    foreach ($y in @(0.5,0.75,0.25)) {
+        foreach ($x in @(0.5,0.25,0.75)) {
+            $point = [Windows.Point]::new([math]::Round($rect.X + $rect.Width * $x),
+                [math]::Round($rect.Y + $rect.Height * $y))
+            if (Test-CalendarPoint $Item $point) { return $point }
+        }
+    }
+}
+function Test-CalendarTab([datetime]$From) {
+    $group = [Windows.Automation.ControlType]::Group
+    $sourceLabel = Get-CalendarDay $From $true
+    $to = $From.AddDays(1)
+    $targetLabel = Get-CalendarDay $to $true
+    $route = "$($From.ToString('yyyy-MM-dd')) $($From.DayOfWeek) -> $($to.ToString('yyyy-MM-dd')) $($to.DayOfWeek)"
+    try {
+        $item = Wait-CalendarItem $sourceLabel $group -Enabled $true
+        $targetDay = Wait-CalendarItem $targetLabel $group -Enabled $true
+        $buttons = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$button)
+        if ($item.FindFirst($scope,$buttons) -or (Find-CalendarItem $closePlan $button)) { throw 'Expected an empty day without a modal' }
+        $point = Get-CalendarPoint $item
+        if (!$point) {
+            $scroll = $null
+            if ($item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+                $scroll.ScrollIntoView()
+            } else {
+                # Reveal a clipped day only. Always require a separate physical click below.
+                $item.SetFocus()
+            }
+            Start-Sleep -Milliseconds 300
+            $point = Get-CalendarPoint $item
+        }
+        if (!$point) { throw 'No verified visible point on the source day' }
+        $invoke = $null
+        if ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
+            if (!(Test-CalendarPoint $item $point)) { throw 'Source day moved before Invoke' }
+            $invoke.Invoke()
+            Start-Sleep -Milliseconds ([int][SbkCalendarFocus]::GetDoubleClickTime() + 100)
+            Write-Host "Calendar $route Invoke focus=$($item.Current.HasKeyboardFocus)"
+            $point = Get-CalendarPoint $item
+        } else { Write-Host "Calendar $route Invoke unavailable for Group" }
+        if (!$point -or (Find-CalendarItem $closePlan $button)) { throw 'No safe point before pointer move' }
+        [SbkCalendarFocus]::Move($handle,$app.Id,$point.X,$point.Y)
+        Start-Sleep -Milliseconds 120
+        if ($item.Current.Name -cne $sourceLabel -or (Find-CalendarItem $closePlan $button) -or
+            !(Test-CalendarPoint $item $point)) { throw 'Pointer does not hit the exact calendar day' }
+        [SbkCalendarFocus]::Click($handle,$app.Id,$point.X,$point.Y)
+        Start-Sleep -Milliseconds 150
+        Write-CalendarState "after single click $route"
+        if (Find-CalendarItem $closePlan $button) { throw 'Single click unexpectedly opened a plan' }
+        Send-CalendarKey $sourceLabel $group Tab -AlreadyFocused
+        if (!(Test-CalendarFocus $targetLabel $group $targetDay)) { throw 'Tab did not reach the next day' }
+        Write-Host "PASS calendar single click and one Tab $route"
+        return $true
+    } catch {
+        Write-CalendarState "failed Tab route $route"
+        $failure = "Calendar Tab $route failed: $($_.Exception.Message)"
+        $calendarFailures.Add($failure)
+        Write-Warning $failure
+        return $false
+    }
+}
 function New-CalendarPlan {
     # The previous action switched from distribution to the empty calendar.
     # Prove the keyboard route into this day without invoking a creation button.
@@ -280,20 +387,16 @@ function New-CalendarPlan {
     Wait-CalendarItem $closePlan $button -Gone
     $null = Wait-CalendarItem $editorChip
     $day = Get-CalendarDay $chosen $true
-    $targetDay = Wait-CalendarItem $day -Enabled $true
-    $previous = Get-CalendarDay ($chosen.AddDays(-1)) $true
-    Send-CalendarKey $previous $null Tab
-    Write-CalendarState 'after Tab, before Enter'
-    # A failed Tab transition must fail the step, but is not evidence that
-    # Enter failed. Test the latter independently on the same verified day.
-    $viaTab = Test-CalendarFocus $day $null $targetDay
-    if ($viaTab) {
-        Write-Host "PASS calendar Tab from previous day to $iso"
+    # Always test a same-week transition and Sunday to Monday separately.
+    # Run the route ending on the date of the new plan last, to retain Tab focus for Enter.
+    $controlDay = if ($chosen.DayOfWeek -eq [DayOfWeek]::Monday) {
+        $chosen.AddDays(-5)  # Wednesday to Thursday
     } else {
-        Write-CalendarState 'Tab did not reach expected day'
-        $calendarFailures.Add("Tab did not reach $iso from the previous day")
-        Write-Warning "FAIL calendar Tab to $iso. Continuing with independent focus and Enter."
+        $chosen.AddDays(-([int]$chosen.DayOfWeek))  # Sunday to Monday
     }
+    $null = Test-CalendarTab $controlDay
+    $viaTab = Test-CalendarTab ($chosen.AddDays(-1))
+    # Both failures remain fatal at the end. Still check Enter and saving independently.
     Send-CalendarKey $day $null Enter -AlreadyFocused:$viaTab
     Write-CalendarState 'after Enter'
     $null = Wait-CalendarItem 'Новая заявка в календаре'
