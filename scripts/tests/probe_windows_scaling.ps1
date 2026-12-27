@@ -154,31 +154,7 @@ if ($Installed) {
     $install = Join-Path $rootDir 'App'
     $application = Join-Path $install 'SBK-Tools-Fast.exe'
     $files = @(Get-ChildItem "$env:RUNNER_TEMP\candidate" -Filter 'SBK-Tools-Fast-Setup-*-x64.exe')
-    if ($files.Count -ne 1 -or (Test-Path $rootDir) -or $env:CANDIDATE_COMMIT -notmatch '^[0-9a-f]{40}
-try {
-    if ([SbkUpgradeDisplay]::Change($target,$false)) { throw 'Could not change temporary mode' }
-    Start-Sleep -Milliseconds 1200
-    if ([SbkUpgradeDisplay]::Current().key -ne $target.key) {throw 'Resolution did not change'}
-    Start-Process 'ms-settings:display'
-    $initial = Get-Scale
-    Write-Host "Initial scale $initial% on $($target.key)"
-    if ($initial -ne 100) { throw 'Original selector not at 100%' }
-    if (!(Set-Scale $Percent)) {throw "BLOCKED $Percent% is not available on this display"}
-    Write-Host "Scale selector confirmed $Percent%"
-    if ($Installed) { Invoke-InstalledWindow }
-} finally {
-    try {
-        if ($initial -eq 100 -and (Get-Scale) -ne $initial) {
-            if (!(Set-Scale $initial)) {throw 'Could not restore the system scale'}
-        }
-    } finally {
-        if ([SbkUpgradeDisplay]::Change($base,$false)) {throw 'Could not restore original resolution'}
-        Start-Sleep -Milliseconds 1200
-        if ([SbkUpgradeDisplay]::Current().key -ne $base.key) {throw 'Original resolution not confirmed'}
-        Write-Host "PASS restored $($base.key)"
-    }
-}
-) {
+    if ($files.Count -ne 1 -or (Test-Path $rootDir) -or $env:CANDIDATE_COMMIT -notmatch '^[0-9a-f]{40}$') {
         throw 'Expected a single candidate on a fresh machine'
     }
     $package = $files[0].FullName
