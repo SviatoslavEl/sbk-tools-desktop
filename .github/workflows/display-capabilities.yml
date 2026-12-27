@@ -1,4 +1,4 @@
-name: Windows display capability check
+name: Installed Windows system scaling
 on:
   push:
     branches: ["codex/installer-and-workspace-qa"]
@@ -7,6 +7,9 @@ on:
       - "scripts/tests/probe_windows_scaling.ps1"
 permissions:
   contents: read
+env:
+  CANDIDATE_RUN: "51966115677"
+  CANDIDATE_COMMIT: "d4c05f01c5d0d8e469e1081cb13751638f031a73"
 jobs:
   available:
     runs-on: windows-latest
@@ -14,12 +17,37 @@ jobs:
       fail-fast: false
       matrix:
         scale: [125, 150]
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Test and restore the scale selector on this disposable runner
-        shell: powershell
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pypdf==5.6.0 python-docx==1.2.0 Pillow==11.2.1
+      - name: Create synthetic contract, companies and ledger fixture
+        shell: pwsh
         run: |
-          ./scripts/tests/probe_windows_scaling.ps1 -Percent ${{ matrix.scale }}
+          $env:SBK_PAYMENT_FIXTURE = Join-Path $env:RUNNER_TEMP 'qa-contract.json'
+          node_modules/.bin/vite-node.cmd scripts/payment_demo.ts
+      - name: Download the exact candidate from the successful packaging job
+        if: env.CANDIDATE_RUN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CANDIDATE_RUN" | ConvertFrom-Json
+          if ($run.head_sha -ne $env:CANDIDATE_COMMIT -or $run.head_branch -ne $env:GITHUB_REF_NAME -or
+              $run.path -ne '.github/workflows/release.yml' -or $run.conclusion -ne 'success' -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Unexpected packaging run' }
+          gh run download $env:CANDIDATE_RUN -n 'SBK-Tools-Windows-x64-Installed' -D "$env:RUNNER_TEMP\candidate"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer is unavailable' }
+      - name: Install the pinned build and check real monitor modes in both roles
+        shell: powershell
+        run: ./scripts/tests/probe_windows_scaling.ps1 -Percent ${{ matrix.scale }} -Installed
