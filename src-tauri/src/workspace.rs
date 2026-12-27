@@ -1,3 +1,4 @@
+use crate::backup_restore::check_write_allowed;
 use argon2::Argon2;
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use chrono::Utc;
@@ -78,6 +79,7 @@ pub(crate) struct Workspace {
     pub(crate) portable: bool,
     pub(crate) configured: bool,
     pub(crate) warning: Option<String>,
+    pub(crate) recovery_view: bool,
     pub(crate) writable: bool,
     access_controlled: AtomicBool,
     editor_lease: Mutex<EditorLease>,
@@ -857,6 +859,7 @@ pub(crate) fn ensure_workspace(root: &Path) -> Result<(), String> {
             root.display()
         )
     })?;
+    check_write_allowed(root)?;
     for directory in WORKSPACE_DIRS {
         fs::create_dir_all(root.join(directory))
             .map_err(|error| format!("Не удалось подготовить раздел {directory}: {error}"))?;
@@ -989,6 +992,7 @@ fn acquire_editor_lease_with_io(
         lease.guard = Some(lock(&root.join(".workspace.edit.guard")).map_err(|error| {
             format!("Не удалось получить страхующую блокировку общей папки ({error})")
         })?);
+        check_write_allowed(root)?;
         let owner = current_editor_owner();
         let (presence_path, publication_error) = publish(root, &lease.token, &owner)?;
         lease.presence_path = Some(presence_path);
@@ -1131,6 +1135,7 @@ pub(crate) struct ProvisionalEditorLease {
 pub(crate) fn prepare_workspace_location(
     root: &Path,
 ) -> Result<Option<ProvisionalEditorLease>, String> {
+    check_write_allowed(root)?;
     if validate_workspace_layout(root).is_ok() {
         return Ok(None);
     }
@@ -1152,12 +1157,26 @@ pub(crate) fn open_workspace() -> Result<Workspace, String> {
 }
 
 fn open_workspace_inner() -> Result<Workspace, String> {
-    let (preferred, mut portable, mut configured) = product_directory()?;
+    let (preferred, portable, configured) = product_directory()?;
+    open_workspace_at(preferred, portable, configured)
+}
+
+pub(crate) fn open_workspace_at(
+    preferred: PathBuf,
+    mut portable: bool,
+    mut configured: bool,
+) -> Result<Workspace, String> {
     let mut root = preferred.clone();
-    let mut warning = None;
+    // Never let startup fill a missing module with an empty database during
+    // recovery. Keep access to diagnostics, folder selection and the archives.
+    let mut warning = check_write_allowed(&root).err();
+    let recovery_view = warning.is_some();
     // An already prepared read-only share must open without even attempting to
     // create directories. Initialization is only for a new/incomplete workspace.
-    if validate_workspace_layout(&root).is_err() && ensure_workspace(&root).is_err() {
+    if !recovery_view
+        && validate_workspace_layout(&root).is_err()
+        && ensure_workspace(&root).is_err()
+    {
         if configured {
             warning = Some(format!(
                 "Ранее выбранная рабочая папка {} сейчас недоступна. Выберите её снова или укажите другую папку.",
@@ -1178,13 +1197,14 @@ fn open_workspace_inner() -> Result<Workspace, String> {
         ensure_workspace(&root)?;
     }
     let probe = root.join(format!(".write-probe-{}", uuid::Uuid::new_v4()));
-    let writable = fs::write(&probe, b"ok")
-        .and_then(|_| fs::remove_file(&probe))
-        .is_ok();
+    let writable = !recovery_view
+        && fs::write(&probe, b"ok")
+            .and_then(|_| fs::remove_file(&probe))
+            .is_ok();
     // The operating system / network filesystem is the authority. There is no
     // application password that pretends to grant access: a process may edit
     // only while it both has write permission and owns the exclusive lock.
-    let access_controlled = read_access_control(&root)?.is_some();
+    let access_controlled = recovery_view || read_access_control(&root)?.is_some();
     let editor_lease = acquire_editor_lease(&root, writable && !access_controlled);
     let editor = editor_lease.active;
     let (runtime_root, runtime_guard) = create_runtime_root()?;
@@ -1204,6 +1224,7 @@ fn open_workspace_inner() -> Result<Workspace, String> {
         portable,
         configured,
         warning,
+        recovery_view,
         writable,
         access_controlled: AtomicBool::new(access_controlled),
         editor_lease: Mutex::new(editor_lease),
@@ -1264,6 +1285,10 @@ impl Workspace {
                 "Редактирование разрешено: получена эксклюзивная блокировка общей папки."
             }
             .to_string()
+        } else if self.recovery_view {
+            self.warning.clone().unwrap_or_else(|| {
+                "Запись приостановлена до завершения восстановления.".to_string()
+            })
         } else if !self.writable {
             "Только просмотр и экспорт: файловая система не разрешает запись.".to_string()
         } else if let Some(presence) = &state.presence {
@@ -1292,6 +1317,7 @@ impl Workspace {
     }
 
     pub(crate) fn acquire_editor_with_password(&self, password: &str) -> Result<(), String> {
+        check_write_allowed(&self.root)?;
         if !self.writable {
             return Err("Файловая система не разрешает запись".to_string());
         }
@@ -1504,6 +1530,13 @@ impl Workspace {
         if !lease.active {
             return Err(lease.cleanup_error.clone().unwrap_or_else(|| "Общая база открыта только для просмотра. Для изменения нужны права записи на папку и свободная блокировка редактора.".to_string()));
         }
+        if let Err(message) = check_write_allowed(&self.root) {
+            if let Ok(mut notice) = self.admin_notice.lock() {
+                *notice = Some(message.clone());
+            }
+            let _ = self.release_lease(&mut lease, "Защита восстановления рабочей папки");
+            return Err(message);
+        }
         let request = match crate::administration::latest_request(&self.root, &lease.token) {
             Ok(request) => request,
             Err(error) => {
@@ -1595,6 +1628,7 @@ impl Workspace {
             portable: false,
             configured: true,
             warning: None,
+            recovery_view: false,
             writable: editor,
             access_controlled: AtomicBool::new(false),
             editor_lease: Mutex::new(lease),

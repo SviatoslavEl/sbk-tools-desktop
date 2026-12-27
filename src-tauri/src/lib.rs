@@ -879,6 +879,9 @@ fn initialize_workspace_in_background(startup: Arc<StartupWorkspace>) {
 
         startup.set_stage("Открываем базы данных", 2);
         for module in MODULES {
+            if workspace.recovery_view {
+                break;
+            }
             let result = if workspace.is_editor() {
                 initialize_module(&workspace.root, module)
             } else {
@@ -1982,6 +1985,7 @@ fn write_contract_report_pdf(path: String, data: ContractReportData) -> Result<(
 }
 
 fn initialize_module(root: &Path, module: &str) -> Result<(), String> {
+    backup_restore::check_write_allowed(root)?;
     validated_module(module)?;
     if module == "commercial-proposals" {
         fs::create_dir_all(root.join(module))
@@ -5021,7 +5025,7 @@ fn restore_with_capacity(
         .ok_or_else(|| "Не удалось выбрать staging-каталог".to_string())?;
     let stage_path = stage_parent.join(format!(".sbk-tools-restore-{}", Uuid::new_v4()));
     fs::create_dir(&stage_path).map_err(|error| error.to_string())?;
-    let mut stage = backup_restore::RestoreStage::new(stage_path.clone());
+    let mut stage = backup_restore::RestoreStage::new(stage_path.clone(), &workspace.root);
     let mut total_size = 0_u64;
     let mut extracted = BTreeMap::new();
     for index in 0..archive.len() {
@@ -5099,7 +5103,12 @@ fn restore_with_capacity(
         }
     }
     workspace.require_editor()?;
-    stage.install(replacements, &safety_backup.path)?;
+    if let Err(error) = stage.install(replacements, &safety_backup.path) {
+        // A failed rollback leaves its recovery claim in place. Drop edit
+        // access immediately, even before the next status refresh or write.
+        let _ = workspace.require_editor();
+        return Err(error);
+    }
     let message = format!(
         "{} restore completed; safety backup: {}\n",
         Utc::now().to_rfc3339(),
@@ -6425,6 +6434,9 @@ pub fn run() {
     let workspace = {
         let workspace = open_workspace().expect("SBK Tools workspace could not be opened");
         for module in MODULES {
+            if workspace.recovery_view {
+                break;
+            }
             if workspace.is_editor() {
                 initialize_module(&workspace.root, module).unwrap_or_else(|error| {
                     panic!("SBK Tools could not initialize {module}: {error}")

@@ -1260,3 +1260,75 @@ fn test98_legacy_workspace_preserves_links_history_and_files_before_and_after_up
     drop(editor);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn interrupted_restore_prevents_writes_and_initialization_after_restart_but_preserves_backup_access()
+ {
+    let (root, editor) = fixture("restore-pending");
+    linked_example(&root);
+    let backup = create_backup_impl(&editor, None).unwrap();
+    let pending = root.join(".sbk-restore-pending");
+    fs::create_dir(&pending).unwrap();
+    fs::write(pending.join("operation.json"), b"{}").unwrap();
+    let saved = root.with_extension("rollback");
+    fs::rename(root.join("staff"), &saved).unwrap();
+    assert!(
+        editor
+            .require_editor()
+            .unwrap_err()
+            .contains("Восстановление")
+    );
+    assert!(!editor.is_editor());
+    assert!(editor.acquire_editor_with_password("").is_err());
+    drop(editor);
+    let before = snapshot(&root);
+    {
+        let viewer = workspace::open_workspace_at(root.clone(), false, true).unwrap();
+        assert!(viewer.recovery_view && !viewer.writable && !viewer.is_editor());
+        assert!(viewer.access_message().contains("backups"));
+        assert!(viewer.acquire_editor_with_password("").is_err());
+        assert!(prepare_workspace_location(&root).is_err());
+        assert!(ensure_workspace(&root).is_err());
+        assert!(initialize_module(&root, "staff").is_err());
+        assert!(!root.join("staff").exists());
+        let checked = verify_archive(viewer.runtime_root(), Path::new(&backup.path)).unwrap();
+        backup_checks::record(&viewer, Path::new(&backup.path), &checked).unwrap();
+        assert_eq!(checked.missing_links, 0);
+        assert_eq!(snapshot(&root), before);
+        let other = root.with_extension("alternative");
+        let pointer = other.join("workspace.txt");
+        configure_workspace_location(&other, &pointer).unwrap();
+        assert!(pointer.is_file());
+        fs::remove_dir_all(other).unwrap();
+    }
+    fs::rename(&saved, root.join("staff")).unwrap();
+    // Even when every directory exists, a mix of old and restored modules
+    // remains unsafe until an operator has verified the full set.
+    assert!(
+        workspace::open_workspace_at(root.clone(), false, true)
+            .unwrap()
+            .recovery_view
+    );
+    fs::remove_file(pending.join("operation.json")).unwrap();
+    let reopened = workspace::open_workspace_at(root.clone(), false, true).unwrap();
+    reopened.require_editor().unwrap();
+    drop(reopened);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unknown_restore_state_stops_writes_without_claiming_data_corruption() {
+    let (root, editor) = fixture("restore-unreadable");
+    let path = root.join(".sbk-restore-pending");
+    fs::write(&path, b"unexpected file").unwrap();
+    let reason = editor.require_editor().unwrap_err();
+    assert!(reason.contains("Не удалось проверить"));
+    assert!(!reason.contains("поврежд"));
+    assert!(!editor.is_editor());
+    assert_eq!(fs::read(&path).unwrap(), b"unexpected file");
+    fs::remove_file(path).unwrap();
+    editor.acquire_editor_with_password("").unwrap();
+    editor.require_editor().unwrap();
+    drop(editor);
+    fs::remove_dir_all(root).unwrap();
+}
