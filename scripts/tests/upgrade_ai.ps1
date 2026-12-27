@@ -129,7 +129,7 @@ function Invoke-AiNode([string]$Label, $Kind = $button) {
     if ($Phase -ne 'Current') { $allowed += @('Настроить подключение','Свернуть подключение') }
     if ($Phase -eq 'Original') { $allowed += @('Новый проект','Создать проект','Сохранить подключение') }
     if ($Phase -eq 'Analysis') {
-        $allowed += @('Проверить подключение',$addDocument,'Удалить')
+        $allowed += @('Проверить подключение',$addDocument,'Удалить',$removeDoc,$closeRemove,$hiddenSheet)
         if ($Label -eq 'Проверить подключение') {
             Assert-AiValue 'Модель' ''
             Assert-AiValue 'Адрес сервиса' $env:SBK_AI_CHECK_ENDPOINT
@@ -232,8 +232,14 @@ function Send-AiKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focu
         }
         $item.SetFocus()
     }
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    while (!$item.Current.HasKeyboardFocus -and $timer.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 60 }
+    if ($Phase -eq 'Analysis' -and $Label -in @($removeDoc,$hiddenSheet,$preview,$closeRemove)) {
+        # The file chooser returns to a WebView2 subtree which can be republished
+        # while it is scrolled. Reacquire the focused node, without moving focus.
+        $item = Wait-AiAnalysisFocus $Label $Kind
+    } else {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (!$item.Current.HasKeyboardFocus -and $timer.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 60 }
+    }
     if ($Label -eq $move) { Start-Sleep -Milliseconds 100 }
     Assert-AiChild
     if (!$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled -or [AiTestFocus]::GetForegroundWindow() -ne $handle) {

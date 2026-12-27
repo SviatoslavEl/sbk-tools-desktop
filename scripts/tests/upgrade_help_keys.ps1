@@ -106,6 +106,53 @@ function Get-SearchTexts {
         [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
     return (($window.FindAll($scope,$condition) | ForEach-Object { $_.Current.Name }) -join ' ') -replace '\s+', ' '
 }
+function Test-LongSearch([string]$Mode) {
+    $query = 'Что найти?'
+    $close = 'Закрыть окно «Поиск по рабочей папке»'
+    $card = 'Закрыть карточку закупки'
+    $buttons = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty,$button)
+    foreach ($number in 1,50,100) {
+        Invoke-HelpItem 'Глобальный поиск'
+        $inputNode = Find-HelpItem $query $edit
+        $inputNode.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('Учебная заявка')
+        $null = Find-HelpItem 'Показаны первые 100 совпадений. Уточните запрос или выберите раздел.'
+        if (!(Get-SearchTexts).Contains('Найдено: 301.')) { throw 'Incorrect total in long global search' }
+        $list = @($window.FindAll($scope,$buttons) | Where-Object {
+            $_.Current.Name -match 'Учебная заявка [0-9]{3}' -and !$_.Current.Name.StartsWith('Открыть закупку ')
+        })
+        if ($list.Count -ne 100) { throw "Rendered search count $($list.Count), expected 100" }
+        for ($i=0; $i -lt 100; $i++) {
+            $title = 'Учебная заявка {0:000}' -f ($i+1)
+            $label = $list[$i].Current.Name
+            if ([regex]::Matches($label,[regex]::Escape($title)).Count -ne 1) {
+                throw "Incorrect order or duplicate tender result at $i"
+            }
+        }
+        $row = $list[$number-1]
+        $wasOutside = $row.Current.IsOffscreen
+        Assert-HelpChild
+        $row.SetFocus()
+        Start-Sleep -Milliseconds 320
+        $rect = $row.Current.BoundingRectangle
+        $bounds = $window.Current.BoundingRectangle
+        if (!$row.Current.HasKeyboardFocus -or $row.Current.IsOffscreen -or $rect.Height -le 0 -or
+            $rect.Top -lt $bounds.Top -or $rect.Bottom -gt $bounds.Bottom) {
+            throw "Long search: no visible focus on row $number"
+        }
+        Test-HelpKey $row.Current.Name Enter $button
+        Find-HelpItem $close $button -Gone
+        $null = Find-HelpItem $card $button
+        $field = Find-HelpItem 'Номер процедуры' $edit
+        $actual = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($actual -cne ('Процедура {0:000}' -f $number)) { throw "Wrong tender for row $number" }
+        Invoke-HelpItem $card
+        Find-HelpItem $card $button -Gone
+        Write-Host "PASS help $Mode search 301 tenders, ordered 100 unique titles, focused row $number, offscreen before focus=$wasOutside, Enter exact procedure and close"
+        Invoke-HelpItem 'О программе'
+        $null = Find-HelpItem 'Глобальный поиск' $button
+    }
+}
 function Test-DocumentSearch([string]$Mode) {
     $index = 'Индексировать вложения (6)'
     $excerpt = 'Фрагмент документа'
@@ -168,6 +215,9 @@ function Test-HelpAndSearch([string]$Mode) {
     Test-HelpKey $title Space
     Find-HelpItem $info $edit -Gone
     Test-HelpKey $title BackTab
+    $sentinel = [guid]::NewGuid().ToString()
+    [Windows.Forms.Clipboard]::SetText($sentinel)
+    if ([Windows.Forms.Clipboard]::GetText() -cne $sentinel) { throw 'Clipboard precondition failed' }
     Test-HelpKey $copy Enter
     $null = Find-HelpItem 'Информация о сборке скопирована.'
     if (([Windows.Forms.Clipboard]::GetText() -replace '\r\n',"`n") -cne ($expected -replace '\r\n',"`n")) {
@@ -262,11 +312,13 @@ try {
     Assert-HelpChild
     Test-HelpAndSearch editor
     Test-DocumentSearch editor
+    Test-LongSearch editor
     Invoke-HelpItem 'Настройки'
     Invoke-HelpItem 'Перейти в режим просмотра'
     $null = Find-HelpItem 'Войти в режим редактирования'
     Test-HelpAndSearch viewer
     Test-DocumentSearch viewer
+    Test-LongSearch viewer
 } finally {
     if (!$app.HasExited -and (!$app.CloseMainWindow() -or !$app.WaitForExit(20000))) { throw 'Test application did not close normally' }
     $app.Dispose()

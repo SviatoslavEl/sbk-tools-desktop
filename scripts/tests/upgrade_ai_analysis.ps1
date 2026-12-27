@@ -6,6 +6,7 @@ $preview = 'Просмотреть текст'
 $removeDoc = 'Удалить источник fixture.doc'
 $closeRemove = 'Закрыть окно «Удалить источник?»'
 $hiddenSheet = 'Лист Архив источника fixture.xlsx'
+$analysisBlocked = [Collections.Generic.List[string]]::new()
 
 function Test-AiAnalysisKey([string]$Label, [string]$Key, $Kind) {
     return ($Kind -eq $button -and $Label -eq 'Разбор документов' -and $Key -eq 'Space') -or
@@ -41,13 +42,133 @@ function Assert-AiSource([string]$Name, [string]$Expected) {
     throw "Wrong file content: $Name actual length=$($actual.Length), expected length=$($Expected.Length)"
 }
 
-function Get-AiPreviewState {
-    $summary = Wait-AiNode $preview $null -Enabled $true
-    $pattern = $null
-    if ($summary.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
-        return $pattern.Current.ExpandCollapseState.ToString()
+function Wait-AiAnalysisFocus([string]$Label, $Kind) {
+    $query = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Label),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true))
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $stable = 0
+    do {
+        Assert-AiChild
+        try {
+            $item = $window.FindFirst($scope, $query)
+            if ($item -and (!$Kind -or $item.Current.ControlType -eq $Kind) -and $item.Current.IsEnabled -and
+                $item.Current.HasKeyboardFocus -and [AiTestFocus]::GetForegroundWindow() -eq $handle) {
+                $stable++
+                if ($stable -ge 3) { return $item }
+            } else { $stable = 0 }
+        } catch [Windows.Automation.ElementNotAvailableException] { $stable = 0 }
+        Start-Sleep -Milliseconds 65
+    } while ($timer.ElapsedMilliseconds -lt 1800)
+    throw "Blocked unstable focus on $Label"
+}
+
+function Get-AiFocusDiagnostic {
+    Assert-AiChild
+    $front = [AiTestFocus]::GetForegroundWindow() -eq $handle
+    $target = 'none'
+    $state = 'Unavailable'
+    try {
+        $focused = $window.FindFirst($scope, [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true))
+        if ($focused) {
+            # Never log UI text outside the synthetic test labels.
+            $target = $focused.Current.ControlType.ProgrammaticName
+            if ($focused.Current.Name -in @($addDocument,$preview,$removeDoc,$closeRemove,$hiddenSheet,
+                'Текст источника fixture.doc','Текст источника fixture.xlsx','Что нужно сделать','Отмена')) {
+                $target += '/' + $focused.Current.Name
+            }
+        }
+        $summary = $window.FindFirst($scope,[Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty,$preview))
+        $pattern = $null
+        if ($summary -and $summary.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) {
+            $state = $pattern.Current.ExpandCollapseState.ToString()
+        }
+    } catch [Windows.Automation.ElementNotAvailableException] { $state = 'republished' }
+    return "foreground=$front focused=$target disclosure=$state"
+}
+
+function Add-AiBlockedFocus([string]$Step) {
+    $analysisBlocked.Add($Step)
+    Write-Warning "BLOCKED AI $env:SBK_AI_CHECK_ROLE focus $Step $(Get-AiFocusDiagnostic)"
+}
+
+function Test-AiPreviewKeys([string]$Name) {
+    # Retry only the initial Tab from the known adjacent control. Enter must
+    # never toggle the disclosure twice, even if the Edit appears late.
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $step = 'anchor Tab'
+        try {
+            if ($Name -ceq 'fixture.doc') {
+                Send-AiKey $removeDoc Tab -Focus
+            } else {
+                Send-AiKey $hiddenSheet Tab ([Windows.Automation.ControlType]::CheckBox) -Focus
+            }
+            $step = 'Tab to preview'
+            $null = Wait-AiAnalysisFocus $preview $null
+            $step = 'preview Enter'
+            Send-AiKey $preview Enter $null
+            $step = 'preview Tab'
+            Send-AiKey $preview Tab $null
+            $step = 'Tab to source edit'
+            $null = Wait-AiAnalysisFocus "Текст источника $Name" $edit
+            Write-Host "PASS AI $env:SBK_AI_CHECK_ROLE focus $Name Tab to preview, Enter, Tab to exact source field attempt=$attempt"
+            return $true
+        } catch {
+            Assert-AiChild
+            $reason = $_.Exception.Message
+            if ($reason -notlike 'Blocked *' -and $_.Exception -isnot [Windows.Automation.ElementNotAvailableException]) { throw }
+            if ($attempt -eq 1 -and $step -in @('anchor Tab','Tab to preview')) {
+                Write-Warning "AI $env:SBK_AI_CHECK_ROLE unstable $Name $step attempt=1 $(Get-AiFocusDiagnostic)"
+                Start-Sleep -Milliseconds 320
+                continue
+            }
+            Add-AiBlockedFocus "$Name $step attempt=$attempt"
+            return $false
+        }
     }
-    return 'Unavailable'
+}
+
+function Show-AiSourceForReadback([string]$Name) {
+    # This independent UIA path earns no keyboard credit. An expanded summary
+    # can precede its Edit in UIA. Never invoke it again while waiting.
+    $fieldQuery = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,"Текст источника $Name"),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$edit))
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $method = 'already visible'
+    do {
+        Assert-AiChild
+        if ($window.FindFirst($scope, $fieldQuery)) {
+            Write-Host "AI $env:SBK_AI_CHECK_ROLE $Name independent readback via $method"
+            return
+        }
+        if ($method -eq 'already visible' -and $clock.ElapsedMilliseconds -ge 650) {
+            $summary = Wait-AiNode $preview $null -Enabled $true
+            if (!$summary.Current.IsKeyboardFocusable) {
+                $focusable = $window.FindFirst($scope, [Windows.Automation.AndCondition]::new(
+                    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$preview),
+                    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsKeyboardFocusableProperty,$true)))
+                if ($focusable) { $summary = $focusable }
+            }
+            $pattern = $null
+            Assert-AiChild
+            if ($summary.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern) -and
+                $pattern.Current.ExpandCollapseState.ToString() -ne 'LeafNode') {
+                if ($pattern.Current.ExpandCollapseState.ToString() -eq 'Expanded') { $method = 'already expanded' }
+                else { $method = 'UIA Expand'; $pattern.Expand() }
+            } elseif ($summary.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+                $method = 'UIA Invoke'
+                $pattern.Invoke()
+            } else {
+                $method = 'explicitly focused Enter'
+                Send-AiKey $preview Enter $null -Focus
+            }
+        }
+        Start-Sleep -Milliseconds 70
+    } while ($clock.ElapsedMilliseconds -lt 6500)
+    throw "AI $Name edit not exposed via $method $(Get-AiFocusDiagnostic)"
 }
 
 function Open-AiSource([ValidateSet('fixture.doc','fixture.xlsx')][string]$Name, [string]$Expected) {
@@ -55,41 +176,13 @@ function Open-AiSource([ValidateSet('fixture.doc','fixture.xlsx')][string]$Name,
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Invoke-AiNode $addDocument
     Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title 'Источник для ИИ — PDF, DOC, DOCX или XLSX' -Action Open -Path (Join-Path $fixtures $Name)
+    Write-Host "AI $env:SBK_AI_CHECK_ROLE $Name picker returned after $($timer.ElapsedMilliseconds) ms $(Get-AiFocusDiagnostic)"
     $null = Wait-AiNode "Удалить источник $Name" $button -Enabled $true -TimeoutMs 32000
-    # The source row can be published before the progress panel disappears.
-    # Wait for the picker to be usable again. Reach the summary by moving from
-    # its actual neighbour, so WebView2 scrolls the focused row into view.
     $null = Wait-AiNode $addDocument $button -Enabled $true
     $null = Wait-AiNode $preview $null -Enabled $true
-    if ($Name -ceq 'fixture.doc') {
-        Send-AiKey $removeDoc Tab -Focus
-    } else {
-        Send-AiKey $hiddenSheet Tab ([Windows.Automation.ControlType]::CheckBox) -Focus
-    }
-    $before = Get-AiPreviewState
-    if ($before -eq 'Expanded') { throw "Preview was already open: $Name" }
-    Send-AiKey $preview Enter $null
-    # Only one activation. Tab must expose the full field, even when it would
-    # otherwise be below the 1024x768 viewport. Do not repair focus via UIA.
-    Send-AiKey $preview Tab $null
-    try {
-        $field = Wait-AiNode "Текст источника $Name" $edit -Enabled $true
-        $ready = [Diagnostics.Stopwatch]::StartNew()
-        while (!$field.Current.HasKeyboardFocus -and $ready.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 60 }
-        Assert-AiChild
-        if (!$field.Current.HasKeyboardFocus -or [AiTestFocus]::GetForegroundWindow() -ne $handle) {
-            throw 'Preview did not transfer focus to its source field'
-        }
-        Assert-AiSource $Name $Expected
-    } catch {
-        $reason = $_.Exception.Message
-        $after = Get-AiPreviewState
-        $focused = $window.FindFirst($scope, [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty, $true))
-        $kind = if ($focused) { $focused.Current.ControlType.ProgrammaticName } else { 'unknown' }
-        throw "AI $env:SBK_AI_CHECK_ROLE $Name preview $before -> $after, focused type=$kind. $reason"
-    }
-    Write-Host "PASS AI $env:SBK_AI_CHECK_ROLE $Name Tab to preview, Enter, Tab to exact source field"
+    Write-Host "AI $env:SBK_AI_CHECK_ROLE $Name source row ready after $($timer.ElapsedMilliseconds) ms $(Get-AiFocusDiagnostic)"
+    if (!(Test-AiPreviewKeys $Name)) { Show-AiSourceForReadback $Name }
+    Assert-AiSource $Name $Expected
     Write-Host "PASS AI $env:SBK_AI_CHECK_ROLE installed picker and complete normalized $Name text in $($timer.ElapsedMilliseconds) ms"
 }
 
@@ -100,6 +193,23 @@ function Assert-AiSheet([bool]$Included, [string]$Expected) {
     $want = if ($Included) { 'On' } else { 'Off' }
     if ($state.ToString() -cne $want) { throw 'Hidden sheet selection disagrees with source text' }
     Write-Host "PASS AI $env:SBK_AI_CHECK_ROLE XLSX hidden sheet included=$Included with matching complete text"
+}
+
+function Invoke-AiSourceControl([string]$Label, [string]$Key, [switch]$Focus) {
+    $kind = if ($Label -eq $hiddenSheet) { [Windows.Automation.ControlType]::CheckBox } else { $button }
+    try {
+        Send-AiKey $Label $Key $kind -Focus:$Focus
+        return $true
+    } catch {
+        # The input guard fails before sending anything. No fallback is allowed
+        # after a key has been delivered or on an unexpected application child.
+        Assert-AiChild
+        if ($_.Exception.Message -notlike 'Blocked *' -or $Label -notin @($removeDoc,$closeRemove,$hiddenSheet)) { throw }
+        Add-AiBlockedFocus "$Key on $Label"
+        Invoke-AiNode $Label $kind
+        Write-Host "AI $env:SBK_AI_CHECK_ROLE continued via UIA on $Label without keyboard credit"
+        return $false
+    }
 }
 
 function Test-AiAnalysis {
@@ -131,15 +241,17 @@ function Test-AiAnalysis {
 
     $doc = 'Проверка источника QA771 Сумма 1398,72 руб.'
     Open-AiSource 'fixture.doc' $doc
-    Send-AiKey $removeDoc Space -Focus
+    $null = Invoke-AiSourceControl $removeDoc Space -Focus
     foreach ($key in @('Esc','Space')) {
-        Send-AiKey $closeRemove $key -Focus
+        $closedByKey = Invoke-AiSourceControl $closeRemove $key -Focus
         Wait-AiNode $closeRemove $button -Gone
         Assert-AiSource 'fixture.doc' $doc
         # Reopening without SetFocus proves the dialog restored focus to its own opener.
-        Send-AiKey $removeDoc Enter
+        $reopenedByKey = Invoke-AiSourceControl $removeDoc Enter
         $null = Wait-AiNode $closeRemove $button -Enabled $true
-        Write-Host "PASS AI $role source retained and opener focus restored after $key on close button"
+        if ($closedByKey -and $reopenedByKey) {
+            Write-Host "PASS AI $role source retained and opener focus restored after $key on close button"
+        } else { Write-Host "PASS AI $role source retained after cancellation via UIA, keyboard check incomplete" }
     }
     Invoke-AiNode 'Удалить'
     Wait-AiNode $closeRemove $button -Gone
@@ -151,8 +263,11 @@ function Test-AiAnalysis {
     $visible = 'Текущая цена 13841.25'
     Open-AiSource 'fixture.xlsx' $visible
     Assert-AiSheet $false $visible
-    Send-AiKey $hiddenSheet Space ([Windows.Automation.ControlType]::CheckBox) -Focus
+    $checkedByKey = Invoke-AiSourceControl $hiddenSheet Space -Focus
     Assert-AiSheet $true "$visible Старый расчёт QA18"
-    Send-AiKey $hiddenSheet Space ([Windows.Automation.ControlType]::CheckBox) -Focus
+    $clearedByKey = Invoke-AiSourceControl $hiddenSheet Space -Focus
     Assert-AiSheet $false $visible
+    Write-Host "PASS AI $role full DOC, XLSX visible/hidden/visible. Sheet Space on=$checkedByKey off=$clearedByKey"
+    if ($analysisBlocked.Count) { throw "BLOCKED AI $role keyboard: $($analysisBlocked -join ', ')" }
+    Write-Host "PASS AI $role all analysis keyboard checks"
 }

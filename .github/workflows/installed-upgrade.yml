@@ -186,7 +186,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_payments.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify keyboard focus, clipboard and search in both installed roles
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_help_keys.ps1
       - name: Check PDF processing through the installed scanner and its own file dialogs
@@ -201,6 +201,10 @@ jobs:
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Extended
+      - name: Drag a test stamp in both roles and guard the converter against a second dialog
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -NativeGestures
       - name: Check packaged OCR on synthetic pages in ASCII and Cyrillic folders
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: pwsh
@@ -230,9 +234,9 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_dashboard_input.ps1
       - name: Verify currency labels and navigation during background update
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
-        run: ./scripts/tests/upgrade_payments_extra.ps1 -Revision $env:CANDIDATE_COMMIT
+        run: ./scripts/tests/upgrade_payments_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Suite ${{ env.ONLY_NATIVE_DIALOGS == 'true' && 'Interactions' || 'All' }}
       - name: Exercise local analysis dialogs with synthetic DOC and XLSX
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: pwsh

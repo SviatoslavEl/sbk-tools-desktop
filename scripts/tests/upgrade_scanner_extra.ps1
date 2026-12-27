@@ -1,10 +1,11 @@
 ﻿# Windows PowerShell 5.1, after upgrade_scanner_ui.ps1 on the same disposable runner.
-# Reopen only through Scanner. Extended checks use synthetic files and never submit a print job.
+# -NativeGestures is independent of -Extended. No print or external viewer in this run.
 param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT,
-      [switch]$Extended)
+      [switch]$Extended, [switch]$NativeGestures)
 $ErrorActionPreference = 'Stop'
+if ($NativeGestures -and $Extended) { throw 'Use a separate native gestures invocation' }
 . (Join-Path $PSScriptRoot 'upgrade_scanner_ui.ps1') -Revision $Revision -LibraryOnly
-. Initialize-ScannerTest -Extra
+. Initialize-ScannerTest -Extra -Gestures:$NativeGestures
 
 $allowed = @(
     'О программе','Техническая справка о сборке','Настройки','Перейти в режим просмотра',
@@ -304,7 +305,8 @@ function Test-ExtraConvert {
 
 function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','Move','Reload','LastFile','PreviousFile')][string]$Choice) {
     $combo = [Windows.Automation.ControlType]::ComboBox
-    if (!$Extended -and $Choice -notin @('PNG','JPEG','300 dpi')) { throw 'Extended actions disabled' }
+    if (!$Extended -and $Choice -notin @('PNG','JPEG','300 dpi') -and
+        !($NativeGestures -and $Choice -in @('Template','Move'))) { throw 'Extended actions disabled' }
     switch ($Choice) {
         'PNG' { $label = 'Формат результата'; $key = '{END}' }
         'JPEG' { $label = 'Формат результата'; $key = '{UP}' }
@@ -425,10 +427,404 @@ function Test-ExtraFormats {
     }
 }
 
+# Run only on a fresh isolated runner, or in a sibling of the earlier scanner sessions.
+function Read-GestureResult([ValidateSet('create','reference','moved','recalled')][string]$Case) {
+    $checker = @'
+import io, json, os, runpy, sqlite3, sys
+from pathlib import Path
+from contextlib import closing
+from PIL import Image
+from pypdf import PdfReader
+helper, mode, action = sys.argv[1:]
+qa = runpy.run_path(helper)
+require = qa["require"]
+require(sys.platform == "win32" and os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("RUNNER_OS") == "Windows" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+        "Disposable Windows runner required")
+parent = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "qa-upgrade/ScannerNative"
+require(parent.parent.resolve(strict=True) == parent.parent and parent.resolve() == parent, "Redirected scanner root")
+root = parent / "Gestures"
+if action == "create":
+    parent.mkdir(exist_ok=True)
+    require(parent.resolve(strict=True) == parent and not root.exists(), "Use a fresh test folder")
+    qa["create"](root)
+    mark = root / qa["MARK"]
+    with mark.open("xb") as stream:
+        Image.new("RGB", (250, 100), (175, 14, 195)).save(stream, "PNG")
+    proof = dict(mark=qa["checksum"](mark))
+else:
+    require(mode in ("viewer", "editor") and action in ("reference", "moved", "recalled"), "Invalid gesture case")
+    folder = root / (mode + "-drag")
+    require(folder.resolve(strict=True) == folder, "Redirected gesture folder")
+    pdf = folder / (action + ".pdf")
+    proof = qa["inspect_mark"](pdf)
+    page = PdfReader(pdf).pages[1]
+    raster, = page["/Resources"]["/XObject"].values()
+    with Image.open(io.BytesIO(raster.get_object().get_data())) as bitmap:
+        sample = bitmap.convert("RGB").resize((720, 720))
+        mask = Image.frombytes("L", sample.size, bytes(
+            int(r > 115 and b > 125 and g < 75 and abs(r - b) < 75) for r, g, b in sample.getdata()))
+    left, top, right, bottom = mask.getbbox()
+    require(mask.histogram()[1] > (right-left)*(bottom-top)*.93, "Fragmented mark or unexpected ink")
+    proof["box"] = dict(x=left/720, y=top/720, width=(right-left)/720, height=(bottom-top)/720)
+    db = folder / "ProductData/scanner/data.sqlite3"
+    require(db.is_file() and db.resolve(strict=True) == db, "Missing private template database")
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        require(conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "Database integrity")
+        rows = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM records WHERE archived=0")]
+        history, = conn.execute("SELECT COUNT(*) FROM history").fetchone()
+    presets = [row for row in rows if row.get("kind") == "facsimile-template"]
+    expected = 0 if action == "reference" and mode == "editor" else 1
+    require(len(presets) == expected, "Unexpected number of saved templates")
+    proof["database"] = dict(records=len(rows), history=history, templates=expected)
+    if presets:
+        proof["database"].update(qa["inspect_templates"](root, folder))
+        preset = presets[0]["facsimilePreset"]
+        require(preset["applyTo"] == "current" and preset["rotation"] == 0, "Wrong template page or rotation")
+        proof["preset"] = {key: preset[key] for key in ("x", "y", "width")}
+print(json.dumps(proof))
+'@
+    $result = $checker | python -I -B - (Join-Path $PSScriptRoot 'upgrade_scanner_extra.py') $mode $Case
+    if ($LASTEXITCODE -ne 0 -or !$result) { throw "Independent gesture verification failed: $Case" }
+    return ($result | ConvertFrom-Json)
+}
+
+function Initialize-ScannerPointer {
+    Initialize-ExtraFocus
+    if ('ScannerPointer' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+public static class ScannerPointer {
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
+    [StructLayout(LayoutKind.Sequential)] struct Mouse { public int x, y; public uint data, flags, time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Mouse mouse; }
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint kind);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPhysicalPoint(Point p);
+    [DllImport("user32.dll")] static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out Point p);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder name,int n);
+    delegate bool WindowProc(IntPtr w,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(int thread,WindowProc call,IntPtr data);
+    static void Check(IntPtr h, int owner, int x, int y) {
+        int pid;
+        if (h == IntPtr.Zero || GetForegroundWindow()!=h || GetWindowThreadProcessId(h,out pid)==0 ||
+            pid!=owner || GetAncestor(WindowFromPhysicalPoint(new Point { x=x, y=y }),2)!=h)
+            throw new InvalidOperationException("BLOCKED pointer outside the scanner test window");
+    }
+    public static void Move(IntPtr h, int owner, int x, int y) {
+        Check(h,owner,x,y);
+        if (!SetPhysicalCursorPos(x,y)) throw new InvalidOperationException("BLOCKED no desktop pointer");
+    }
+    static void Ready(IntPtr h, int owner, int x, int y) {
+        Point p;
+        Check(h,owner,x,y);
+        if (!GetPhysicalCursorPos(out p) || p.x!=x || p.y!=y || GetAsyncKeyState(1)<0)
+            throw new InvalidOperationException("BLOCKED pointer changed");
+    }
+    static void Send(params uint[] flags) {
+        Input[] events=new Input[flags.Length];
+        for (int i=0; i<flags.Length; ++i) events[i].mouse.flags=flags[i];
+        int size=Marshal.SizeOf(typeof(Input));
+        uint sent=SendInput((uint)events.Length,events,size);
+        if (sent!=events.Length) {
+            if (sent%2==1) SendInput(1,new Input[]{events[1]},size);
+            throw new InvalidOperationException("Incomplete native pointer event");
+        }
+    }
+    public static void DoubleClick(IntPtr h,int owner,int x,int y) {
+        Ready(h,owner,x,y);
+        Send(2,4,2,4);
+    }
+    public static void Drag(IntPtr h,int owner,int x,int y,int dx,int dy) {
+        Ready(h,owner,x,y);
+        Check(h,owner,x+dx,y+dy);
+        Send(2);
+        try {
+            Thread.Sleep(100);
+            for (int i=1;i<=12;++i) {
+                Move(h,owner,x+dx*i/12,y+dy*i/12);
+                Thread.Sleep(35);
+            }
+            Check(h,owner,x+dx,y+dy);
+        } finally { Send(4); }
+    }
+    public static int Dialogs(Process child,IntPtr root) {
+        int count=0;
+        child.Refresh();
+        foreach (ProcessThread thread in child.Threads) {
+            EnumThreadWindows(thread.Id,delegate(IntPtr w,IntPtr data) {
+                int pid;
+                if(IsWindowVisible(w) && GetWindowThreadProcessId(w,out pid)!=0 && pid==child.Id &&
+                   GetAncestor(w,3)==root) {
+                    var s=new StringBuilder(128);
+                    if(GetClassName(w,s,s.Capacity)>0 && s.ToString()=="#32770") count++;
+                }
+                return true;
+            },IntPtr.Zero);
+        }
+        return count;
+    }
+}
+'@
+}
+
+function Get-ScannerPoint($Node) {
+    Assert-ScanOwner $Node
+    $scroll = $null
+    if ($Node.Current.IsKeyboardFocusable) { $Node.SetFocus() }
+    if ($Node.Current.IsOffscreen -and $Node.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+        $scroll.ScrollIntoView()
+    }
+    Start-Sleep -Milliseconds 280
+    $bounds = $Node.Current.BoundingRectangle
+    if (!$Node.Current.IsEnabled -or $Node.Current.IsOffscreen -or $bounds.IsEmpty -or $bounds.Width -lt 20 -or $bounds.Height -lt 12) {
+        throw 'BLOCKED scanner target is not visible or enabled'
+    }
+    $point = [Windows.Point]::new([int]($bounds.Left+$bounds.Width/2),[int]($bounds.Top+$bounds.Height/2))
+    [ScannerPointer]::Move($handle,$app.Id,$point.X,$point.Y)
+    Start-Sleep -Milliseconds 180
+    Assert-ScanOwner $Node
+    $hit = [Windows.Automation.AutomationElement]::FromPoint($point)
+    for ($i=0; $hit -and $i -lt 8; $i++) {
+        if ([Windows.Automation.Automation]::Compare($Node,$hit)) { return $point }
+        $hit = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+    }
+    throw "BLOCKED pointer misses scanner control $($Node.Current.Name)"
+}
+function Get-MarkBox {
+    $markNode = Wait-ScanNode $activeMark -Enabled $true
+    $pageNode = Wait-ScanNode 'Обработка страницы 2' $image
+    Assert-ScanOwner $markNode
+    Assert-ScanOwner $pageNode
+    $m = $markNode.Current.BoundingRectangle
+    $p = $pageNode.Current.BoundingRectangle
+    if ($m.IsEmpty -or $p.IsEmpty -or $p.Width -lt 130 -or $p.Height -lt 160 -or
+        $m.Width -lt 20 -or $m.Height -lt 12 -or $m.Left -lt ($p.Left-3) -or $m.Top -lt ($p.Top-3) -or
+        $m.Right -gt ($p.Right+3) -or $m.Bottom -gt ($p.Bottom+3)) {
+        throw "BLOCKED incomplete page or stamp bounds: page=$p mark=$m"
+    }
+    return @{ x=($m.Left-$p.Left)/$p.Width; y=($m.Top-$p.Top)/$p.Height;
+              width=$m.Width/$p.Width; height=$m.Height/$p.Height; pageWidth=$p.Width; pageHeight=$p.Height }
+}
+function Assert-MarkBox($Expected, $Actual, [switch]$Preset) {
+    $fields = if ($Preset) { @('x','y','width') } else { @('x','y','width','height') }
+    foreach ($key in $fields) {
+        if ($null -eq $Expected.$key -or $null -eq $Actual.$key -or
+            [math]::Abs($Expected.$key - $Actual.$key) -gt .015) {
+            throw "Mark $key differs from preview. Expected $($Expected.$key), found $($Actual.$key)"
+        }
+    }
+}
+function Move-GestureMark {
+    $node = Wait-ScanNode $activeMark -Enabled $true
+    $point = Get-ScannerPoint $node
+    $initial = Get-MarkBox
+    Assert-MarkBox $facts.reference.box $initial
+    $dx = [int](-.16 * $initial.pageWidth)
+    $dy = [int](-.12 * $initial.pageHeight)
+    Assert-ScanOwner $node
+    [ScannerPointer]::Drag($handle,$app.Id,$point.X,$point.Y,$dx,$dy)
+    Start-Sleep -Milliseconds 400
+    $dragged = Get-MarkBox
+    $expected = $initial.Clone()
+    $expected.x += $dx/$initial.pageWidth
+    $expected.y += $dy/$initial.pageHeight
+    Assert-MarkBox $expected $dragged
+    Set-ExtraOption 'Move'
+    $adjusted = Get-MarkBox
+    $expected.x -= .01
+    Assert-MarkBox $expected $adjusted
+    if (($dragged.x - $adjusted.x) -lt .004 -or ($dragged.x - $adjusted.x) -gt .016) {
+        throw 'Shift+Left did not move the stamp by 1 percent'
+    }
+    Write-ScanEvent 'native-mouse-and-keyboard' 'pass' @{ initial=$initial; dragged=$dragged; adjusted=$adjusted }
+}
+function Save-GesturePdf([string]$Case) {
+    $facts.screen = Get-MarkBox
+    Invoke-Scan 'Зафиксировать'
+    $null = Wait-ScanNode 'Изменить зафиксированное факсимиле Метка QA.png'
+    $target = Join-Path $folder "$Case.pdf"
+    Invoke-ScanDialog 'Сохранить PDF' $saveTitle 'Save' $target
+    $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
+    $null = Wait-ScanNode $target $textKind
+}
+function Test-GestureMark([string]$Case) {
+    # Give the viewer one saved reference in its own empty workspace.
+    if ($Case -eq 'reference' -and $mode -eq 'viewer') { Set-ScanRole 'editor' }
+    Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
+    if ($Case -eq 'recalled' -or ($Case -eq 'moved' -and $mode -eq 'viewer')) {
+        Set-ExtraOption 'Template'
+        Wait-ExtraText 'Пресет загружен. Проверьте положение на документе.'
+    } else {
+        Invoke-ScanDialog 'Добавить факсимиле' 'Выберите факсимиле' 'Open' $mark
+        Invoke-Scan 'Печать · 40 мм'
+    }
+    $null = Wait-ScanNode $activeMark -Enabled $true
+    Start-Sleep -Milliseconds 450
+    if ($Case -eq 'moved') { Move-GestureMark }
+    $savePreset = 'Сохранить готовый пресет'
+    if (($Case -eq 'reference' -and $mode -eq 'viewer') -or ($Case -eq 'moved' -and $mode -eq 'editor')) {
+        Invoke-Scan $savePreset
+        Wait-ExtraText 'Пресет «Метка QA» сохранён.'
+        $null = Wait-ScanNode $savePreset $button -Enabled $true
+    } elseif ($Case -eq 'moved') {
+        $disabled = Wait-ScanNode $savePreset $button -Enabled $false
+        Assert-ScanOwner $disabled
+        $attempt = $null
+        $facts.refusal = 'disabled'
+        if ($disabled.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$attempt)) {
+            try { $attempt.Invoke(); $facts.refusal = 'disabled-no-write' }
+            catch [Windows.Automation.ElementNotEnabledException] { $facts.refusal = 'not-enabled' }
+        }
+        Start-Sleep -Milliseconds 300
+        $null = Wait-ScanNode $savePreset $button -Enabled $false
+        if (Find-ScanNode 'Пресет «Метка QA» сохранён.') { throw 'Viewer reported a saved template' }
+    }
+    Save-GesturePdf $Case
+}
+function Test-NativeMarks {
+    $facts = @{}
+    foreach ($case in @('reference','moved','recalled')) {
+        Test-ScanSession $mode -Restart:($case -ne 'reference') -Run { Test-GestureMark $case }
+        $file = Read-GestureResult $case
+        Assert-MarkBox $facts.screen $file.box
+        if ($case -eq 'moved') {
+            if ($file.sha256 -eq $facts.reference.sha256 -or
+                ($facts.reference.box.x - $file.box.x) -lt .13 -or ($facts.reference.box.y - $file.box.y) -lt .08) {
+                throw 'Expected a clear left and upward displacement in the saved PDF'
+            }
+        }
+        if ($case -ne 'reference') {
+            $template = if ($mode -eq 'editor' -and $case -eq 'moved') { $file }
+                        elseif ($mode -eq 'editor') { $facts.moved } else { $facts.reference }
+            Assert-MarkBox $template.box $file.preset -Preset
+            if ($case -eq 'recalled') { Assert-MarkBox $template.box $file.box }
+            if ($mode -eq 'viewer' -and (!$facts.refusal -or
+                $file.database.digest -ne $facts.reference.database.digest -or
+                $file.database.history -ne $facts.reference.database.history)) {
+                throw 'Viewer changed the private scanner database'
+            }
+        }
+        $facts[$case] = $file
+        Assert-ExtraInputs
+        Write-ScanEvent "native-mark-$case" 'pass' $file
+    }
+    $result = if ($mode -eq 'editor') { 'saved' } else { $facts.refusal }
+    Write-ScanEvent 'native-template-permission' 'pass' @{ action=$result; reloaded=$true; templates=1 }
+}
+
+function Test-NativePicker([string]$Kind,[string]$Command,[string]$Title) {
+    $target = Wait-ScanNode $Command $button -Enabled $true
+    $point = Get-ScannerPoint $target
+    if ([ScannerPointer]::Dialogs($app,$handle)) { throw 'BLOCKED unexpected initial scanner dialog' }
+    Assert-ScanOwner $target
+    # Queue both primary-button strokes before waiting for a shell response.
+    [ScannerPointer]::DoubleClick($handle,$app.Id,$point.X,$point.Y)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $seen = [IntPtr]::Zero
+    $samples = 0
+    try {
+        do {
+            if ($app.HasExited) { throw 'Scanner closed during native double click' }
+            $count = [ScannerPointer]::Dialogs($app,$handle)
+            $current = [UpgradeDialogOwner]::Find($handle,$app.Id,$Title)
+            if ($count -gt 1) { throw "Double click opened $count dialogs" }
+            if ($seen -ne [IntPtr]::Zero -and ($count -ne 1 -or $current -ne $seen)) {
+                throw 'Expected a single stable dialog after double click'
+            }
+            if ($count -eq 1 -and $current -ne [IntPtr]::Zero) {
+                $seen = $current
+                $samples++
+            }
+            Start-Sleep -Milliseconds 100
+        } while ($samples -lt 7 -and $clock.Elapsed.TotalSeconds -lt 15)
+        if ($samples -lt 7) { throw "No stable owned $Kind dialog after double click" }
+    } finally {
+        if (!$app.HasExited -and [UpgradeDialogOwner]::Find($handle,$app.Id,$Title) -ne [IntPtr]::Zero) {
+            Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $Title -Action Cancel
+        }
+    }
+    # Detect a second dialog queued behind the first one as well.
+    for ($i=0; $i -lt 10; $i++) {
+        Start-Sleep -Milliseconds 100
+        if ([ScannerPointer]::Dialogs($app,$handle)) {
+            if ([UpgradeDialogOwner]::Find($handle,$app.Id,$Title) -ne [IntPtr]::Zero) {
+                Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $Title -Action Cancel
+            }
+            throw "A second $Kind dialog appeared after cancellation"
+        }
+    }
+    Invoke-ScanDialog $Command $Title 'Cancel'
+    $null = Wait-ScanNode $Command $button -Enabled $true
+    $null = Wait-ScanNode 'Убрать Лист оранжевый.png' $button -Enabled $true
+    $null = Wait-ScanNode 'Папка не выбрана'
+    $null = Wait-ScanNode 'Конвертировать' $button -Enabled $false
+    if ([ScannerPointer]::Dialogs($app,$handle)) { throw 'Picker remained after retry' }
+    Assert-ExtraInputs
+    Write-ScanEvent "native-picker-$Kind" 'pass' @{ strokes=2; dialogs=1; stableSamples=$samples;
+        afterCancel=0; retryCancelled=$true; retained='PNG'; folderSelected=$false }
+}
+function Test-NativePickers {
+    Invoke-Scan 'Конвертер файлов'
+    $title = 'Выберите файлы для конвертации'
+    Invoke-ScanDialog 'Добавить файлы' $title 'Open' $inputs[2]
+    $null = Wait-ScanNode 'Убрать Лист оранжевый.png' $button -Enabled $true
+    Test-NativePicker 'files' 'Добавить файлы' $title
+    Test-NativePicker 'folder' 'Выбрать папку' $folderTitle
+}
+function Invoke-NativeGestures {
+    $mode = 'fixture'
+    $scenario = 'gestures'
+    Write-ScanEvent 'native-fixtures' 'pass' (Read-GestureResult 'create')
+    Initialize-ScannerPointer
+    $mark = Join-Path $testRoot 'Метка QA.png'
+    $inputs = @($inputs) + @($mark)
+    $before = @(Read-ScannerHashes -Sources $inputs)
+    $allowed = @($allowed) + @('Добавить факсимиле','Печать · 40 мм','Сохранить готовый пресет','Зафиксировать','Сохранить PDF')
+    $activeMark = 'Факсимиле: перемещайте стрелками или мышью, меняйте размер и поворот ручками'
+    $failures = @()
+    try {
+        foreach ($mode in @('editor','viewer')) {
+            foreach ($scenario in @('pickers','drag')) {
+                try {
+                    if ($scenario -eq 'pickers') { Test-ScanSession $mode -Run { Test-NativePickers } }
+                    else { Test-NativeMarks }
+                    Assert-ExtraInputs
+                    Write-ScanEvent "native-closed-$scenario"
+                } catch {
+                    $reason = $_.Exception.Message
+                    $status = if ($reason -match 'BLOCKED') { 'blocked' } else { 'error' }
+                    Write-ScanEvent "native-session-$scenario" $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
+                    $failures += "$mode $scenario $reason"
+                }
+            }
+        }
+    } finally {
+        foreach ($key in $previous.Keys) {
+            [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process')
+        }
+        Assert-ExtraInputs
+        $mode = 'fixture'
+        $scenario = 'gestures'
+        Write-ScanEvent 'native-unchanged-sha256'
+    }
+    if ($failures.Count) { throw ($failures -join ' | ') }
+}
+
 $previous = @{}
 foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
 }
+if ($NativeGestures) { Invoke-NativeGestures; return }
 $mode = 'fixture'
 $scenario = 'extra'
 Write-ScanEvent 'extra-created' 'pass' (Read-ExtraResult 'create')

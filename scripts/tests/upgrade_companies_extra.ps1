@@ -27,6 +27,29 @@ public static class CompanyTxtAssociation {
         value = hr == 0 ? buffer.ToString() : "";
         return hr;
     }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetParent(IntPtr handle);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr handle, uint msg, IntPtr size, StringBuilder value,
+        uint flags, uint timeout, out IntPtr result);
+    public static string ReadClassicEdit(IntPtr window, int pid) {
+        uint owner;
+        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out owner) == 0 || owner != pid)
+            throw new InvalidOperationException("Notepad window owner changed");
+        IntPtr edit = FindWindowEx(window, IntPtr.Zero, "Edit", null);
+        if (edit == IntPtr.Zero || FindWindowEx(window, edit, "Edit", null) != IntPtr.Zero) return null;
+        if (GetParent(edit) != window || GetWindowThreadProcessId(edit, out owner) == 0 || owner != pid)
+            throw new InvalidOperationException("Notepad edit owner changed");
+        var value = new StringBuilder(128);
+        IntPtr count;
+        if (SendMessageTimeout(edit, 0x000D, (IntPtr)value.Capacity, value, 2, 400, out count) == IntPtr.Zero)
+            return null; // WM_GETTEXT, bounded to this verified child control
+        return count.ToInt64() < value.Capacity - 1 ? value.ToString() : null;
+    }
 }
 '@
 
@@ -102,34 +125,52 @@ function Test-CompanyNotepad([string]$Label, [string]$File, [string]$Expected) {
     if ($owners.Count -ne 1) { throw "Expected one Notepad window for $File" }
     $reader = $owners[0]
     $command = (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($reader.Id)").CommandLine
-    if (!$command -or $command.IndexOf($path, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    if (!$command -or $command -notmatch ('\s"?' + [regex]::Escape($path) + '"?\s*$')) {
         throw 'Notepad command line does not identify our local fixture'
     }
+    $readerWindow = $reader.MainWindowHandle
     try {
-        $view = [Windows.Automation.AutomationElement]::FromHandle($reader.MainWindowHandle)
+        $view = [Windows.Automation.AutomationElement]::FromHandle($readerWindow)
         if ($view.Current.ProcessId -ne $reader.Id) { throw 'Unexpected document window owner' }
+        $lengths = @{ ValuePattern = -1; TextPattern = -1; WM_GETTEXT = -1 }
         $timer.Restart()
         do {
+            $reader.Refresh()
+            if ($reader.HasExited -or $reader.MainWindowHandle -ne $readerWindow -or $reader.Path -ine $notepad -or
+                !$reader.MainWindowTitle.Contains($stem) -or $view.Current.ProcessId -ne $reader.Id) {
+                throw 'Verified company document is no longer active in the expected Notepad window'
+            }
+            $values = [ordered]@{}
             foreach ($node in $view.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
-                if ($node.Current.ControlType -notin @($edit, [Windows.Automation.ControlType]::Document)) { continue }
+                if ($node.Current.ProcessId -ne $reader.Id -or
+                    $node.Current.ControlType -notin @($edit, [Windows.Automation.ControlType]::Document)) { continue }
                 $pattern = $null
                 if ($node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-                    $value = $pattern.Current.Value
-                } elseif ($node.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
-                    $value = $pattern.DocumentRange.GetText(-1)
-                } else { continue }
-                if ($value.TrimEnd([char[]]@(10,13)) -ceq $Expected) {
-                    Write-Host "PASS company $File opened from its card in Windows Notepad, text matched"
+                    $values['ValuePattern'] = $pattern.Current.Value
+                }
+                # The classic Edit may expose an empty ValuePattern and a complete TextPattern.
+                $pattern = $null
+                if ($node.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+                    $values['TextPattern'] = $pattern.DocumentRange.GetText(-1)
+                }
+            }
+            $values['WM_GETTEXT'] = [CompanyTxtAssociation]::ReadClassicEdit($readerWindow, $reader.Id)
+            foreach ($method in $values.Keys) {
+                if ($null -eq $values[$method]) { continue }
+                $value = $values[$method].TrimEnd([char[]]@(10,13))
+                $lengths[$method] = $value.Length
+                if ([string]::Equals($value, $Expected, [StringComparison]::Ordinal)) {
+                    Write-Host "PASS company $File opened from its card in Windows Notepad, text matched via $method ($($value.Length) chars)"
                     return
                 }
             }
             Start-Sleep -Milliseconds 120
         } while ($timer.ElapsedMilliseconds -lt 4000)
-        throw "Wrong Notepad contents for $File"
+        throw "Wrong Notepad contents for $File (expected=$($Expected.Length), ValuePattern=$($lengths.ValuePattern), TextPattern=$($lengths.TextPattern), WM_GETTEXT=$($lengths.WM_GETTEXT), -1=unavailable)"
     } finally {
         # Close only the verified synthetic window. No process-wide or desktop input.
         $reader.Refresh()
-        if (!$reader.HasExited -and ($reader.Path -ine $notepad -or !$reader.MainWindowTitle.Contains($stem) -or
+        if (!$reader.HasExited -and ($reader.MainWindowHandle -ne $readerWindow -or $reader.Path -ine $notepad -or !$reader.MainWindowTitle.Contains($stem) -or
             !$reader.CloseMainWindow() -or !$reader.WaitForExit(6000))) { throw 'Test Notepad did not close normally' }
         $reader.Dispose()
     }

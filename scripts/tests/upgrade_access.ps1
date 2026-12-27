@@ -293,12 +293,25 @@ function Test-AccessCreation {
     $null = Wait-AccessItem 'Проверить файл'
     $null = Wait-AccessItem $viewer
     Assert-AccessText @("★ $name") $idle
-    $inputMethod = Send-AccessKey 'Проверить' Enter
+    # A virtual focus set directly on this offscreen row can stay in the
+    # WebView AX tree even when the underlying button has not received focus.
+    # Take the real tab stop past the disabled restore and retention actions.
+    $null = Send-AccessKey 'Проверить файл' Tab
+    Wait-AccessFocus 'Проверить' $button
+    $check = Wait-AccessItem 'Проверить' $button -Focus
+    Assert-AccessWindow
+    if (!$check.Current.HasKeyboardFocus -or $check.Current.IsOffscreen -or
+        [AccessTestInput]::GetForegroundWindow() -ne $handle) { throw 'Viewer verification not on screen after Tab' }
+    Write-Host 'PASS access viewer Tab reached the enabled Verify button past two disabled commands'
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    $inputMethod = 'Tab+Enter'
+    # The editor's successful verification is still on screen when roles
+    # change. Only the viewer-specific receipt proves the new command ran.
     Assert-AccessText @("Проверена в этом сеансе: $name",
+        'В режиме просмотра результат не записывается в общий журнал.',
         'Копия проверена: 8 разделов, 9 файлов','Повреждений не обнаружено.') ($idle + @('Ошибка проверки:','Ошибка комплектности'))
     $null = Wait-AccessItem $viewer
     Test-AccessFiles viewer
-    Assert-AccessText @('В режиме просмотра результат не записывается в общий журнал.') $idle
     Write-Host "PASS access viewer verification via $inputMethod did not rewrite receipt, six mutation controls disabled"
     Invoke-AccessButton 'Рабочая папка'
     Invoke-AccessButton 'Войти в режим редактирования'

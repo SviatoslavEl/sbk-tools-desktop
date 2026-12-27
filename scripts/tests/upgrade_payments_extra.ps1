@@ -1,5 +1,8 @@
-﻿# Windows PowerShell 5.1. The source database is only opened read-only by upgrade_payments_extra.py.
-param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT)
+﻿# Windows PowerShell 5.1. Use fresh hosted-runner profiles only, after the base payment test.
+param(
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT,
+    [ValidateSet('All','Layout','Recovery','Files','Interactions')][string]$Suite = 'All'
+)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -7,11 +10,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
 $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
 $binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
 $original = Join-Path $base 'ProductData\contract-experience\data.sqlite3'
-$root = Join-Path $base 'PaymentExtra'
-$workspace = Join-Path $root 'ProductData'
-$profilePath = Join-Path $root 'BrowserProfile'
-if ((Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $binary -PathType Leaf) -or
-    (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) { throw 'Closed app and a fresh payment directory required' }
+if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or
+    (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) { throw 'Expected a closed application' }
+. (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
 $sourceHash = (Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
 Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','System.Windows.Forms')
 & (Join-Path $PSScriptRoot 'upgrade_displays.ps1') -Inspect
@@ -180,14 +181,40 @@ function Assert-PaymentText([string[]]$Expected) {
 # Both edges of the payment heading are flush with the content grid.
 # UIA exposes the leftmost tab and rightmost selector even if anonymous
 # HTML containers are omitted from its tree. Never substitute client width.
-function Get-ExtraWords($Node,$Document,[string]$Label,$Bounds) {
-    $pattern = $null
-    $range = $null
+# WebView2 can expose the text inside a table cell only in the enclosing
+# document range. Bind each phrase to the visible first row, never the heading
+# or an identically labelled cell later in the table.
+function Find-ExtraRange($Document,[string]$Label,[double]$X1,[double]$X2,[double]$Y1,[double]$Y2) {
+    if (!$Document) { return }
     try {
-        if ($Node.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$pattern)) {
-            $range = $pattern.DocumentRange
-        } elseif ($Document) {
-            $range = $Document.RangeFromChild($Node)
+        $rest = $Document.DocumentRange.Clone()
+        for ($i=0; $i -lt 15; $i++) {
+            $span = $rest.FindText($Label,$false,$false)
+            if (!$span) { return }
+            $parts = @($span.GetBoundingRectangles() | Where-Object { !$_.IsEmpty -and $_.Width -gt 0 -and $_.Height -gt 0 })
+            if ($parts.Count -and $span.GetText(-1) -ceq $Label -and !@($parts | Where-Object {
+                    $_.Left -lt $X1 -or $_.Right -gt $X2 -or $_.Top -lt $Y1 -or $_.Bottom -gt $Y2
+                }).Count) {
+                return $span
+            }
+            $rest.MoveEndpointByRange([Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
+                $span,[Windows.Automation.Text.TextPatternRangeEndpoint]::End)
+        }
+    } catch {
+        # Keep the five original button checks even on providers that do
+        # not expose ranges for static text or support MoveEndpointByRange.
+        Write-Warning "BLOCKED payment document range $mode $Label $($_.Exception.Message)"
+    }
+}
+function Get-ExtraWords($Node,$Document,[string]$Label,$Bounds,$Range=$null) {
+    $pattern = $null
+    try {
+        if (!$range) {
+            if ($Node.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$pattern)) {
+                $range = $pattern.DocumentRange
+            } elseif ($Document) {
+                $range = $Document.RangeFromChild($Node)
+            }
         }
         if (!$range) { return }
         foreach ($word in ($Label -split '\s+')) {
@@ -254,37 +281,36 @@ function Test-ExtraWidth {
         $entry = $entries[$row]
         Focus-ExtraNode $entry
         if ($row -eq 0) {
-            $number = Get-PaymentNodes $long ([Windows.Automation.ControlType]::Text) | Select-Object -First 1
-            if ($number) {
-                Assert-PaymentOwner $number
-                $nr = $number.Current.BoundingRectangle
-                Write-Host "QA_PAYMENT_NUMBER mode=$mode characters=$($long.Length) bounds=$nr offscreen=$($number.Current.IsOffscreen)"
-                if ($document) {
-                    try {
-                        $span = $document.RangeFromChild($number)
-                        $pieces = @($span.GetBoundingRectangles())
-                        Write-Host "QA_PAYMENT_NUMBER_RANGES mode=$mode exact=$($span.GetText(-1) -ceq $long) rectangles=$($pieces -join '|')"
-                    } catch { Write-Warning "BLOCKED payment number range $mode $($_.Exception.Message)" }
-                }
-            } else { Write-Warning "BLOCKED payment number UIA span $mode" }
+            $top = [Math]::Max([double]$frame[1],$entry.Current.BoundingRectangle.Top - 6)
+            $bottom = [Math]::Min([double]($frame[1]+$frame[3]),$entries[1].Current.BoundingRectangle.Top - 5)
+            $span = Find-ExtraRange $document $long ($a.Left-1) ($b.Right+1) $top $bottom
+            if ($span) {
+                $pieces = @($span.GetBoundingRectangles())
+                Write-Host "QA_PAYMENT_NUMBER_RANGES mode=$mode exact=True characters=$($long.Length) rectangles=$($pieces -join '|')"
+            } else { Write-Warning "BLOCKED payment number range $mode" }
         }
         foreach ($label in $labels) {
             if ($row -gt 0 -and $label -ne $action) { continue }
             $expected += ($label -split '\s+').Count
             $node = $entry
+            $phrase = $null
             if ($label -ne $action) {
-                $node = Get-PaymentNodes $label ([Windows.Automation.ControlType]::Text) | Select-Object -First 1
-                if (!$node) { Write-Warning "BLOCKED payment UIA text $label"; continue }
+                $phrase = Find-ExtraRange $document $label ($a.Left-1) ($b.Right+1) $top $bottom
+                if (!$phrase) { Write-Warning "BLOCKED payment UIA text $label"; continue }
+                $r = [Windows.Rect]::new(($a.Left-1),$top,($content+2),($bottom-$top))
+                $boxes = @($phrase.GetBoundingRectangles())
+                Write-Host "QA_PAYMENT_RANGE mode=$mode row=1 label=$label fragments=$($boxes -join '|')"
+            } else {
+                Assert-PaymentOwner $node
+                $r = $node.Current.BoundingRectangle
             }
-            Assert-PaymentOwner $node
-            $r = $node.Current.BoundingRectangle
             $inside = !$r.IsEmpty -and !$node.Current.IsOffscreen -and $r.Width -gt 0 -and $r.Height -gt 0 -and
                 $r.Left -ge ($a.Left-1) -and $r.Right -le ($b.Right+1) -and
                 $r.Top -ge $frame[1] -and $r.Bottom -le ($frame[1]+$frame[3])
             Write-Host "QA_PAYMENT_BOX mode=$mode row=$($row+1) label=$label bounds=$r visible=$inside"
             if (!$inside) { continue }
             $visible++
-            $words = @(Get-ExtraWords $node $document $label $r)
+            $words = @(Get-ExtraWords $node $document $label $r $phrase)
             $measured += $words.Count
         }
     }
@@ -553,18 +579,331 @@ function Test-ExtraDisplay {
     }
 }
 
-$previous = @{}
-foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
-    $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+# Reuse the primary payment verifier on two *new* child folders. The parent
+# PaymentCheck folder is also the allowed destination of the file-dialog helper.
+function Test-InteractionData([ValidateSet('prepare','unchanged','write','partial','xlsx')][string]$Step,[string]$Book='') {
+    $checker = @'
+import json, os, re, runpy, sys, time
+from pathlib import Path
+assert __debug__ and sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true'
+assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.environ.get('RUNNER_OS') == 'Windows'
+assert re.fullmatch('[a-f0-9]{40}',os.environ['CANDIDATE_COMMIT'])
+program, case, step = sys.argv[1:4]
+assert case in ('Files','Recovery')
+base = Path(os.environ['RUNNER_TEMP']).resolve(strict=True) / 'qa-upgrade'
+parent = base / 'PaymentCheck'
+root = parent / ('Extra' + case)
+workspace = root / 'ProductData'
+profile = root / 'BrowserProfile'
+qa = runpy.run_path(program)
+original = base / 'ProductData' / qa['MODULE_DB']
+target = workspace / qa['MODULE_DB']
+marker = base / 'ProductData/staff/attachments/qa-proof.txt'
+assert all(p.resolve()==p for p in (target,original,profile,marker))
+assert Path(os.environ['SBK_TOOLS_WORKSPACE']).resolve()==workspace
+assert Path(os.environ['WEBVIEW2_USER_DATA_FOLDER']).resolve()==profile
+assert marker.read_text(encoding='utf-8')=='\u0421\u0432\u0438\u0434\u0435\u0442\u0435\u043b\u044c\u0441\u0442\u0432\u043e \u2116 001. \u0423\u0447\u0435\u0431\u043d\u044b\u0439 \u043d\u0430\u0431\u043e\u0440'
+if step=='prepare':
+    parent.mkdir(exist_ok=True)
+    qa['prepare'](root, original, target)
+index = int(step in ('write','partial'))
+deadline=time.monotonic()+6
+while True:
+    state = qa['read'](target)
+    if step!='write' or state['ledger']['revision'] or time.monotonic()>deadline: break
+    time.sleep(.14)
+qa['verify'](root,state,index)
+saved = root / (qa['PHASES'][index]+'.json')
+if step in ('prepare','write'):
+    with saved.open('x',encoding='utf-8') as out: json.dump(state,out)
+else:
+    assert state==json.loads(saved.read_text(encoding='utf-8'))
+if step=='xlsx':
+    book=Path(sys.argv[4])
+    assert book.resolve()==book and book.is_relative_to(root) and book.suffix=='.xlsx'
+    assert qa['check_xlsx'](book,0)==11
+    print('PASS payment ExtraFiles XLSX plan 11 sheets, 00042, work 70%, accepted 40%, paid 0%, left 100000, path chars',len(str(book)))
+print('PASS payment Extra'+case,'SQLite',step,'receipts',len(state['ledger']['operations']),'history',len(state['history']),'audits',len(state['ledger']['audit']))
+'@
+    $checker | python -I -B '-' (Join-Path $PSScriptRoot 'upgrade_payments.py') $Case $Step $Book
+    if ($LASTEXITCODE -ne 0) { throw "Database or file mismatch $Case $Step" }
 }
-$webProcesses = @{}
-$priorDpi = [PaymentExtraWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
-try {
+function Wait-InteractionState([string]$Label,$Kind=$button,[bool]$Enabled=$true,[int]$Seconds=15) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-PaymentOwner
+        try {
+            $found = @(Get-PaymentNodes $Label $Kind)
+            if ($found.Count -eq 1 -and $found[0].Current.IsEnabled -eq $Enabled) { return $found[0] }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 140
+    } while ($timer.Elapsed.TotalSeconds -lt $Seconds)
+    throw "Timeout for payment control $Label enabled=$Enabled count=$($found.Count)"
+}
+function Show-InteractionCard {
+    Invoke-PaymentNode 'Реестр договоров'
+    Invoke-PaymentNode 'Этапы и оплаты по договору 00042' $button
+    $null = Wait-PaymentNode $history $button
+    Assert-PaymentText @('Выполнено70%','Принято40%','Оплачено0%','Осталосьпоцене100000,00₽')
+}
+function Set-InteractionField([string]$Label,[string]$Text) {
+    if ($Label -notin @('Подтверждение: введите НАЗНАЧИТЬ ВЛАДЕЛЬЦА','Сумма, RUB','Номер документа','Основание подтверждения')) {
+        throw 'Unexpected interaction field'
+    }
+    $item = Wait-InteractionState $Label $edit
+    Assert-PaymentOwner $item
+    $item.SetFocus()
+    $value = $item.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.IsReadOnly -or $item.Current.IsPassword) { throw "Unexpected payment input type $Label" }
+    $value.SetValue($Text)
+    Start-Sleep -Milliseconds 170
+}
+function Set-InteractionOwner([ValidateSet('Новый пароль владельца','Повторите пароль владельца','Пароль владельца для отключения')][string]$Label) {
+    if ($Case -ne 'Recovery' -or $workspace -cne (Join-Path $base 'PaymentCheck\ExtraRecovery\ProductData') -or
+        $profilePath -cne (Join-Path $base 'PaymentCheck\ExtraRecovery\BrowserProfile') -or $temporarySecret -cnotmatch '^[a-f0-9]{32}$') {
+        throw 'Expected a separate payment owner and test profile'
+    }
+    $field = Wait-InteractionState $Label $edit
+    Focus-ExtraNode $field
+    Assert-PaymentOwner $field
+    if (!$field.Current.HasKeyboardFocus -or !$field.Current.IsEnabled -or !$field.Current.IsPassword) {
+        throw 'No verified masked field on isolated child'
+    }
+    [Windows.Forms.SendKeys]::SendWait($temporarySecret)
+    Start-Sleep -Milliseconds 200
+}
+function Show-InteractionDiagnostics([switch]$Close) {
+    $dismiss = 'Закрыть окно «Связь и диагностика»'
+    if ($Close) {
+        Invoke-PaymentNode $dismiss $button
+        Wait-PaymentNode $dismiss $button -Gone
+        $null = Wait-PaymentNode 'Закрыть окно «Внести оплату»' $button
+    } else {
+        $null = Wait-PaymentNode 'Закрыть окно «Внести оплату»' $button
+        $null = Wait-InteractionState 'Связь и диагностика'
+        Invoke-PaymentNode 'Связь и диагностика' $button
+        $null = Wait-PaymentNode $dismiss $button
+    }
+}
+function Assert-InteractionDraft([ValidateSet('editor','viewer','regained')][string]$State) {
+    $enabled = $State -ne 'viewer'
+    $null = Wait-InteractionState 'Записать платёж' $button $enabled
+    $fields = @{'Сумма, RUB'='15000'; 'Номер документа'='001'; 'Основание подтверждения'='QA 001'; 'Сумма части'='15000'}
+    foreach ($label in $fields.Keys) {
+        $field = Wait-InteractionState $label $edit $enabled
+        $actual = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($label -like 'Сумма*') { $actual = $actual -replace '\s','' -replace '[,.]00$','' }
+        if ($actual -cne $fields[$label]) { throw "Changed $label in $State" }
+    }
+    if (!$enabled) { Assert-PaymentText @('Редактирование недоступно. Данные не записаны.') }
+    Test-InteractionData unchanged
+    Write-Host "PASS payment ExtraRecovery $State draft=001 RUB=15000 allocated=15000 enabled=$enabled"
+}
+
+function Test-InteractionViewerEnter {
+    Assert-InteractionDraft viewer
+    $post = Wait-InteractionState 'Записать платёж' $button $false
+    $pattern = $null
+    if ($post.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+        Assert-PaymentOwner $post
+        if ($post.Current.IsEnabled) { throw 'Viewer save became enabled' }
+        try {
+            $pattern.Invoke()
+            Write-Host 'QA_PAYMENT_VIEWER disabled invocation returned, checking form and database'
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [Windows.Automation.ElementNotEnabledException]) { throw }
+            Write-Host 'PASS payment ExtraRecovery viewer UIA refused disabled save'
+        }
+    }
+    # Disabled inputs cannot be focused. Only press Enter on the owned
+    # dialog section (tabindex=-1), never its Close, Cancel or diagnostic button.
+    $dialog = @(Get-PaymentNodes 'Внести оплату' | Where-Object {
+        $_.Current.ControlType -in @([Windows.Automation.ControlType]::Window,
+            [Windows.Automation.ControlType]::Pane,[Windows.Automation.ControlType]::Group) -and
+        $_.FindFirst($scope,[Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty,'Записать платёж'))
+    })
+    $sent = $false
+    if ($dialog.Count -eq 1) {
+        $target = $dialog[0]
+        Assert-PaymentOwner $target
+        try { $target.SetFocus() }
+        catch { Write-Warning 'Viewer dialog container cannot receive keyboard focus' }
+        Start-Sleep -Milliseconds 180
+        if ($target.Current.HasKeyboardFocus -and $target.Current.IsEnabled -and !$target.Current.IsOffscreen) {
+            Send-ExtraKey $target Enter -AlreadyFocused
+            $sent = $true
+        }
+    }
+    Start-Sleep -Milliseconds 450
+    Assert-InteractionDraft viewer
+    if ($sent) {
+        Write-Host 'PASS payment ExtraRecovery viewer Enter on focused payment dialog, disabled inputs, retained 001 and 15000, zero writes'
+    } else {
+        Write-Warning "BLOCKED payment ExtraRecovery viewer Enter: disabled fields and no uniquely focused payment dialog, matches=$($dialog.Count)"
+    }
+}
+function Test-InteractionRecovery {
+    $temporarySecret = [guid]::NewGuid().ToString('N')
+    try {
+        Invoke-PaymentNode 'Настройки'
+        $null = Wait-PaymentNode $workspace
+        $null = Wait-PaymentNode $editorChip $button
+        Invoke-PaymentNode 'Администрирование сетевой папки' $button
+        Set-InteractionOwner 'Новый пароль владельца'
+        Set-InteractionOwner 'Повторите пароль владельца'
+        Set-InteractionField 'Подтверждение: введите НАЗНАЧИТЬ ВЛАДЕЛЬЦА' 'НАЗНАЧИТЬ ВЛАДЕЛЬЦА'
+        $null = Wait-PaymentNode $workspace
+        Invoke-PaymentNode 'Настроить владельца' $button
+        $null = Wait-InteractionState 'Пароль владельца для отключения' $edit $true 25
+        Write-Host 'PASS payment ExtraRecovery temporary owner set in isolated workspace'
+        Show-InteractionCard
+        Invoke-PaymentNode 'Внести оплату' $button
+        $null = Wait-InteractionState 'Записать платёж'
+        Set-InteractionField 'Сумма, RUB' '15000'
+        Set-InteractionField 'Номер документа' '001'
+        Set-InteractionField 'Основание подтверждения' 'QA 001'
+        Assert-PaymentText @('Распределено·15000,00₽','Осталось100000,00₽→85000,00₽')
+        Assert-InteractionDraft editor
+
+        Show-InteractionDiagnostics
+        Set-InteractionOwner 'Пароль владельца для отключения'
+        Invoke-PaymentNode 'Отключить связь на этом компьютере' $button
+        $null = Wait-InteractionState 'Подключить в режиме просмотра' $button $true 45
+        $null = Wait-PaymentNode 'Отключено на этом компьютере'
+        Show-InteractionDiagnostics -Close
+        if (@(Get-PaymentNodes 'Записать платёж' $button | Where-Object { $_.Current.IsEnabled }).Count) {
+            throw 'Payment write exposed during pause'
+        }
+        Test-InteractionData unchanged
+        Write-Host 'PASS payment ExtraRecovery paused, original form still open, no active save or database changes'
+
+        Show-InteractionDiagnostics
+        Invoke-PaymentNode 'Подключить в режиме просмотра' $button
+        $null = Wait-InteractionState 'Войти в обычный режим редактора' $button $true 35
+        $null = Wait-PaymentNode 'Подключение восстановлено в режиме просмотра. Для редактирования потребуется отдельный обычный вход.'
+        Show-InteractionDiagnostics -Close
+        Test-InteractionViewerEnter
+
+        Show-InteractionDiagnostics
+        Invoke-PaymentNode 'Вернуться к редактированию' $button
+        Invoke-PaymentNode 'Войти в обычный режим редактора' $button
+        $null = Wait-PaymentNode 'Режим редактора активен'
+        Show-InteractionDiagnostics -Close
+        Assert-InteractionDraft regained
+        Send-ExtraKey (Wait-InteractionState 'Номер документа' $edit) Enter
+        Wait-PaymentNode 'Записать платёж' $button -Gone
+        Assert-PaymentText @('Оплачено15%','Осталосьпоцене85000,00₽')
+        Test-InteractionData write
+        Start-Sleep -Milliseconds 500
+        Test-InteractionData partial
+        Write-Host 'PASS payment ExtraRecovery editor Enter in document field, one payment 001, 15000, due 25000 and 85000'
+    } finally { $temporarySecret = $null }
+}
+
+function Invoke-InteractionPicker([string]$Label,[string]$Title,[string]$Task,[string]$Path) {
+    Invoke-PaymentNode $Label $button
+    Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $Title -Action $Task -Path $Path
+    Start-Sleep -Milliseconds 250
+    $null = Wait-InteractionState $Label $button $true 20
+}
+function Test-InteractionExport([string]$Mode) {
+    $book = Join-Path $exchange "Расчёт оплаты с этапами $Mode.xlsx"
+    $title = 'Сохранить отчёт по оплатам'
+    $before = @(Get-ChildItem -LiteralPath $exchange -File).Count
+    Invoke-InteractionPicker 'В Excel' $title Cancel
+    if (Test-Path -LiteralPath $book) { throw 'Report created after cancellation' }
+    if ($before -ne @(Get-ChildItem -LiteralPath $exchange -File).Count) { throw 'Output folder changed after cancellation' }
+    Test-InteractionData unchanged
+    Invoke-InteractionPicker 'В Excel' $title Save $book
+    if (!(Test-Path -LiteralPath $book -PathType Leaf)) { throw "Missing $Mode payment report after Save" }
+    Test-InteractionData xlsx $book
+    Write-Host "PASS payment ExtraFiles $Mode cancel Save, retry XLSX pathChars=$($book.Length), workbook and SQLite verified"
+}
+function Test-InteractionImport([string]$Mode) {
+    $title = 'Выписка или сводные суммы'
+    $close = 'Закрыть окно «Импорт поступлений»'
+    $csv = Join-Path $exchange "Учебная выписка $Mode.csv"
+    $sample = @'
+Дата;Сумма;ID договора;Номер документа;Валюта
+20.12.2026;12345,67;11111111-1111-4111-8111-111111111111;00017;RUB
+31.02.2026;120,00;11111111-1111-4111-8111-111111111111;00018;RUB
+'@
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($sample)
+    $stream = [IO.File]::Open($csv,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $stream.Write($bytes,0,$bytes.Length) } finally { $stream.Dispose() }
+    $hash = (Get-FileHash -LiteralPath $csv -Algorithm SHA256).Hash
+    Invoke-PaymentNode $back $button
+    Invoke-PaymentNode 'Платежи' $button
+    Invoke-PaymentNode 'Импорт XLSX / CSV' $button
+    $null = Wait-PaymentNode $close $button
+    Invoke-InteractionPicker 'Выбрать файл' $title Cancel
+    Assert-PaymentText @('Для сопоставления нужны дата, сумма')
+    $null = Wait-InteractionState 'Записать операции (0)' $button $false
+    Test-InteractionData unchanged
+    Write-Host "PASS payment ExtraFiles $Mode cancel CSV selection, empty dialog, zero operations"
+
+    # Lock only the bytes of this synthetic regular file. The owned picker
+    # can still select it, but the application read must fail on Windows.
+    $stream = [IO.File]::Open($csv,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::ReadWrite)
+    try {
+        $stream.Lock(0,$stream.Length)
+        try {
+            Invoke-InteractionPicker 'Выбрать файл' $title Open $csv
+            Assert-PaymentText @('Ошибка чтения CSV.')
+            $null = Wait-InteractionState 'Записать операции (0)' $button $false
+            Test-InteractionData unchanged
+            Write-Host "PASS payment ExtraFiles $Mode locked CSV read reported, no operation enabled, no writes"
+        } finally { $stream.Unlock(0,$stream.Length) }
+    } finally { $stream.Dispose() }
+
+    Invoke-PaymentNode 'Выбрать файл' $button
+    Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $title -Action Open -Path $csv
+    $null = Wait-InteractionState 'Другой файл'
+    Assert-PaymentText @([IO.Path]::GetFileName($csv),'Сопоставлено','Нужна корректная дата.','12345,67','00042')
+    if ((Get-PaymentText).Contains('ОшибкачтенияCSV.')) { throw 'Import retained an old error after retry' }
+    $null = Wait-InteractionState 'Записать операции (1)' $button ($Mode -eq 'editor')
+    Invoke-PaymentNode $close $button
+    Wait-PaymentNode $close $button -Gone
+    if ((Get-FileHash -LiteralPath $csv -Algorithm SHA256).Hash -ne $hash) { throw 'Input CSV changed' }
+    Test-InteractionData unchanged
+    Write-Host "PASS payment ExtraFiles $Mode retry same CSV pathChars=$($csv.Length), 00042=12345.67, invalid date rejected, access and source SHA256 verified"
+}
+function Test-InteractionFiles {
+    $prefix = Join-Path $root 'Договоры и поступления '
+    if ($prefix.Length -gt 198) { throw 'Unexpected path length for isolated file exchange' }
+    $exchange = $prefix + ('АБВГД0123456789' * 14).Substring(0,198-$prefix.Length)
+    if ($exchange.Length -ne 198 -or (Test-Path -LiteralPath $exchange)) {
+        throw 'Expected a fresh long path for the file exchange'
+    }
+    $null = [IO.Directory]::CreateDirectory($exchange)
+    foreach ($role in @('editor','viewer')) {
+        if ($role -eq 'viewer') {
+            Invoke-PaymentNode 'Настройки'
+            Invoke-PaymentNode 'Перейти в режим просмотра'
+            $null = Wait-PaymentNode $viewerChip
+        }
+        Show-InteractionCard
+        Test-InteractionExport $role
+        Test-InteractionImport $role
+    }
+}
+
+function Start-PaymentExtraSession([ValidateSet('Layout','Recovery','Files')][string]$Case) {
+    $root = if ($Case -eq 'Layout') { Join-Path $base 'PaymentExtra' } else { Join-Path $base "PaymentCheck\Extra$Case" }
+    if ((Test-Path -LiteralPath $root) -or (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) {
+        throw "Expected a new $Case directory and no running application"
+    }
+    $workspace = Join-Path $root 'ProductData'
+    $profilePath = Join-Path $root 'BrowserProfile'
+    $webProcesses = @{}
+    $window = $null
+    $handle = [IntPtr]::Zero
     $env:SBK_TOOLS_WORKSPACE = $workspace
     $env:WEBVIEW2_USER_DATA_FOLDER = $profilePath
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
-    Test-ExtraData prepare
+    if ($Case -eq 'Layout') { Test-ExtraData prepare } else { Test-InteractionData prepare }
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
     if (Test-Path -LiteralPath $marker) { throw 'Unexpected GUI marker collision' }
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -586,13 +925,23 @@ try {
         }
         $null = Wait-PaymentNode $editorChip
         Write-Host "PASS payment extra isolated $Revision editor pid=$($app.Id)"
-        Test-ExtraDisplay
+        switch ($Case) {
+            'Layout' { Test-ExtraDisplay }
+            'Files' { Test-InteractionFiles }
+            'Recovery' { Test-InteractionRecovery }
+        }
     } catch {
         Write-Warning "Payment extra line $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message) $($_.ScriptStackTrace)"
         try {
             Assert-PaymentOwner
-            $detail = Get-PaymentText
+            $detail = if ($Case -eq 'Recovery') { 'Private owner and payment fields omitted' } else { Get-PaymentText }
             Write-Host ('QA_PAYMENT_EXTRA_UI ' + $detail.Substring([Math]::Max(0,$detail.Length-1900)))
+            foreach ($close in @('Закрыть окно «Связь и диагностика»','Закрыть окно «Импорт поступлений»','Закрыть окно «Внести оплату»')) {
+                if (@(Get-PaymentNodes $close $button).Count -eq 1) {
+                    Invoke-PaymentNode $close $button
+                    Start-Sleep -Milliseconds 300
+                }
+            }
             if (@(Get-PaymentNodes 'Утвердить' $button).Count -and !(Get-PaymentNodes $discard $button)) {
                 Invoke-PaymentNode 'Отмена' $button
                 Start-Sleep -Milliseconds 300
@@ -609,7 +958,33 @@ try {
         foreach ($webProcess in $webProcesses.Values) { $webProcess.Dispose() }
         $app.Dispose()
     }
-    Test-ExtraData verify
+    if ($Case -eq 'Layout') { Test-ExtraData verify }
+    elseif ($Case -eq 'Recovery') { Test-InteractionData partial }
+    else { Test-InteractionData unchanged }
+    Write-Host "PASS payment extra $Case closed and verified $Revision"
+}
+$previous = @{}
+foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
+    $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+}
+$priorDpi = [PaymentExtraWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
+try {
+    $cases = switch ($Suite) {
+        'All' { 'Layout'; 'Recovery'; 'Files' }
+        'Interactions' { 'Recovery'; 'Files' }
+        default { $Suite }
+    }
+    foreach ($caseName in $cases) {
+        try {
+            Start-PaymentExtraSession $caseName
+        } catch {
+            if ((Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) -or
+                $_.Exception.Message -like 'BLOCKED payment*' -or
+                $_.Exception.Message -like '*restore*') { throw }
+            $issues.Add("$caseName $($_.Exception.Message)")
+            Write-Warning "Payment $caseName failed: $($_.Exception.Message)"
+        }
+    }
     if ($issues.Count) { throw ($issues -join ' | ') }
 } finally {
     if ($priorDpi -ne [IntPtr]::Zero) { $null = [PaymentExtraWindow]::SetThreadDpiAwarenessContext($priorDpi) }
@@ -617,4 +992,4 @@ try {
     if ((Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash -ne $sourceHash) { throw 'Original upgraded contract database changed' }
     Write-Host 'PASS payment extra original contract SQLite SHA-256 unchanged'
 }
-Write-Host "PASS payment extra installed editor and viewer $Revision"
+Write-Host "PASS payment extra installed suite=$Suite $Revision"

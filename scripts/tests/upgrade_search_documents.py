@@ -4,9 +4,29 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import runpy
+from contextlib import closing
 import sys
 
 from docx import Document
+
+
+def check_bids(root, stage):
+    """Reuse the tender scenario and check the whole registry after keyboard navigation."""
+    fixture = runpy.run_path(str(Path(__file__).with_name("upgrade_procurement.py")))
+    source = root.parents[1] / "ProductData/procurement/data.sqlite3"
+    target = root / "procurement/data.sqlite3"
+    assert source.resolve(strict=True) == source and target.resolve() == target
+    with closing(fixture["read_only"](source)) as src:
+        assert src.execute("SELECT COUNT(*) FROM records").fetchone() == (0,)
+        if stage == "seed":
+            target.parent.mkdir(exist_ok=False)
+            with closing(sqlite3.connect(target)) as dst:
+                src.backup(dst)
+                fixture["seed"](dst)
+    with closing(fixture["read_only"](target)) as dst:
+        fixture["verify"](dst, False)
+    print("PASS search fixture", stage, "301 tender payloads, timestamps, order and empty history")
 
 
 def main(stage):
@@ -17,6 +37,7 @@ def main(stage):
     database = root / 'staff/data.sqlite3'
     assert root == Path(os.environ['RUNNER_TEMP']).resolve(strict=True) / 'qa-upgrade/HelpAndSearch/ProductData'
     assert database.resolve(strict=True) == database
+    check_bids(root, stage)
     folder = root / 'attachments/staff/qa-index'
     assert folder.resolve() == folder
     pk = '00000000-0000-4000-8000-000000000075'

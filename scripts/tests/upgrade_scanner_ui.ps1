@@ -4,7 +4,7 @@ param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMM
       [switch]$LibraryOnly)
 
 # Dot-source this function only when the caller intends to start a test.
-function Initialize-ScannerTest([switch]$Extra) {
+function Initialize-ScannerTest([switch]$Extra, [switch]$Gestures) {
     $ErrorActionPreference = 'Stop'
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
         $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -16,12 +16,13 @@ function Initialize-ScannerTest([switch]$Extra) {
     $mainData = Join-Path $base 'ProductData'
     $attachment = Join-Path $mainData 'staff\attachments\qa-proof.txt'
     $testRoot = Join-Path $base 'ScannerNative'
-    if ($Extra) {
-        $parent = Get-Item -LiteralPath $testRoot -Force
-        if (!$parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    if ($Extra -or $Gestures) {
+        $parent = Get-Item -LiteralPath $testRoot -Force -ErrorAction SilentlyContinue
+        if ((!$parent -and !$Gestures) -or ($parent -and
+            (!$parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)))) {
             throw 'Missing or redirected ScannerNative root'
         }
-        $testRoot = Join-Path $testRoot 'Extra'
+        $testRoot = if ($Gestures) { Join-Path $testRoot 'Gestures' } else { Join-Path $testRoot 'Extra' }
     }
     if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or
         !(Test-Path -LiteralPath $attachment -PathType Leaf) -or
