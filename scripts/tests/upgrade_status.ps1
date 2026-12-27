@@ -139,29 +139,127 @@ function Test-StatusData([ValidateSet('prepare','attach','concurrent','blocked',
     if ($LASTEXITCODE -ne 0) { throw "Status fixture mismatch at $Action" }
 }
 
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
-Add-Type -TypeDefinition @'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms,System.Drawing
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
+using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading;
 public static class SbkStatusWindow {
+    [StructLayout(LayoutKind.Sequential)] struct Position { public int x,y; }
     [StructLayout(LayoutKind.Sequential)] struct CursorInfo {
-        public int size, flags; public IntPtr cursor; public int x,y;
+        public int size, flags; public IntPtr cursor; public Position point;
     }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long point);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPhysicalPoint(Position point);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint level);
-    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out Position p);
     [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
-    [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr h, IntPtr id);
-    public static bool Hover(IntPtr window,int x,int y) {
-        long point=((long)y << 32) | (uint)x;
-        return GetForegroundWindow()==window && GetAncestor(WindowFromPoint(point),2)==window && SetCursorPos(x,y);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr LoadCursor(IntPtr h, IntPtr id);
+    [DllImport("user32.dll")] static extern bool DrawIconEx(IntPtr dc,int x,int y,IntPtr icon,
+        int width,int height,uint frame,IntPtr brush,uint flags);
+    static void Check(IntPtr window,int x,int y) {
+        if (GetForegroundWindow()!=window ||
+            GetAncestor(WindowFromPhysicalPoint(new Position { x=x,y=y }),2)!=window)
+            throw new InvalidOperationException("BLOCKED status point outside foreground test window");
     }
-    public static bool Hand(int x,int y) {
-        var info = new CursorInfo();
+    // A browser can own a copy of the same cursor. Compare rendered masks on
+    // black and white, never rely on HCURSOR identity across processes.
+    static string Shape(IntPtr cursor) {
+        if (cursor==IntPtr.Zero) return "";
+        using (var image=new Bitmap(64,32)) {
+            using (var graphics=Graphics.FromImage(image)) {
+                graphics.Clear(Color.White);
+                graphics.FillRectangle(Brushes.Black,0,0,32,32);
+                IntPtr dc=graphics.GetHdc();
+                try {
+                    for (int x=0;x<=32;x+=32)
+                        if (!DrawIconEx(dc,x,0,cursor,32,32,0,IntPtr.Zero,3)) return "";
+                } finally { graphics.ReleaseHdc(dc); }
+            }
+            var rgb=new byte[64*32*3];
+            int i=0;
+            for (int y=0;y<32;y++) for (int x=0;x<64;x++) {
+                Color p=image.GetPixel(x,y);
+                rgb[i++]=p.R; rgb[i++]=p.G; rgb[i++]=p.B;
+            }
+            using (var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(rgb)).Replace("-","");
+        }
+    }
+    public static string NativeShape(int id) { return Shape(LoadCursor(IntPtr.Zero,(IntPtr)id)); }
+    public sealed class Sample {
+        public string Mask, Details;
+        public bool Visible;
+    }
+    public static Sample Move(IntPtr window,int x,int y) {
+        Check(window,x,y);
+        if (!SetPhysicalCursorPos(x,y)) throw new InvalidOperationException("Cannot move status cursor");
+        Thread.Sleep(260);
+        Check(window,x,y);
+        Position point;
+        if (!GetPhysicalCursorPos(out point) || point.x!=x || point.y!=y)
+            throw new InvalidOperationException("Status cursor left expected physical point "+x+","+y);
+        var info=new CursorInfo();
         info.size=Marshal.SizeOf(info);
-        return GetCursorInfo(ref info) && info.x==x && info.y==y && info.cursor!=IntPtr.Zero &&
-            info.cursor==LoadCursor(IntPtr.Zero,(IntPtr)32649);
+        bool read=GetCursorInfo(ref info);
+        string rendered=read ? Shape(info.cursor) : "";
+        return new Sample {
+            Mask=rendered, Visible=read && (info.flags&1)!=0,
+            Details=String.Format("physical={0},{1} info={2},{3} flags={4} read={5} rawIDC_HAND={6} mask={7}",
+                x,y,info.point.x,info.point.y,info.flags,read,
+                info.cursor!=IntPtr.Zero && info.cursor==LoadCursor(IntPtr.Zero,(IntPtr)32649),
+                rendered.Length>0 ? rendered.Substring(0,12) : "unavailable")
+        };
+    }
+    public sealed class Frame {
+        public int Width, Height;
+        public Color[] Pixels;
+    }
+    // Only the leading part of the focusable summary, without the focus ring.
+    // No screen images or cursor bitmaps are stored on disk.
+    public static Frame Capture(IntPtr window,int left,int top,int width,int height) {
+        if (width<48 || width>220 || height<9 || height>64)
+            throw new InvalidOperationException("Unexpected status summary dimensions");
+        foreach (int x in new int[]{left,left+width/2,left+width-1})
+            foreach (int y in new int[]{top,top+height-1}) Check(window,x,y);
+        var result=new Frame { Width=width,Height=height,Pixels=new Color[width*height] };
+        using (var image=new Bitmap(width,height)) {
+            using (var graphics=Graphics.FromImage(image))
+                graphics.CopyFromScreen(left,top,0,0,image.Size,CopyPixelOperation.SourceCopy);
+            for (int y=0;y<height;y++) for (int x=0;x<width;x++)
+                result.Pixels[y*width+x]=image.GetPixel(x,y);
+        }
+        Check(window,left,top);
+        return result;
+    }
+    static string Hex(Color p) { return "#"+(p.ToArgb()&0xffffff).ToString("X6"); }
+    public static string Underline(Frame before,Frame over,Frame after) {
+        int row=-1,run=0,ink=0,restored=0,example=0;
+        for (int y=0;y<before.Height;y++) {
+            int length=0,count=0;
+            for (int x=0;x<before.Width;x++) {
+                int i=y*before.Width+x;
+                Color a=before.Pixels[i],b=over.Pixels[i],c=after.Pixels[i];
+                if (a.ToArgb()==c.ToArgb()) restored++;
+                // CSS summary:hover adds an underline in the existing violet
+                // foreground, not a new fill. Allow for text antialiasing.
+                if (a.R-b.R>20 && a.G-b.G>20 && b.B>b.R+12 && b.B>b.G+12 &&
+                    a.ToArgb()==c.ToArgb()) {
+                    length++;
+                    count++;
+                    if (length>run) { run=length; row=y; example=i; }
+                } else length=0;
+            }
+            ink=Math.Max(ink,count);
+        }
+        string report=String.Format("region={0}x{1} row={2} contiguous={3} ink={4} restored={5}/{6} sample={7}>{8}>{9}",
+            before.Width,before.Height,row,run,ink,restored,before.Pixels.Length,
+            Hex(before.Pixels[example]),Hex(over.Pixels[example]),Hex(after.Pixels[example]));
+        if (run<6 || ink<12 || restored!=before.Pixels.Length)
+            throw new InvalidOperationException("No reversible status underline: "+report);
+        return report;
     }
 }
 '@
@@ -257,24 +355,79 @@ function Send-StatusKey([string]$Label,[ValidateSet('Enter','Space','Tab','BackT
     [Windows.Forms.SendKeys]::SendWait($keys[$Key])
     Start-Sleep -Milliseconds 240
 }
-function Test-StatusHover([string]$Label) {
-    $item = Wait-StatusItem $Label -Focusable
+function Get-StatusBounds($Item,[string]$Label) {
     $scroll = $null
-    if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+    if ($Item.Current.IsOffscreen -and $Item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
         $scroll.ScrollIntoView()
         Start-Sleep -Milliseconds 200
     }
-    $box = $item.Current.BoundingRectangle
-    if ($box.IsEmpty -or $item.Current.IsOffscreen) { throw "BLOCKED hover on invisible label $Label" }
+    $box = $Item.Current.BoundingRectangle
+    if ($box.IsEmpty -or $Item.Current.IsOffscreen) { throw "BLOCKED hover on invisible label $Label" }
+    return $box
+}
+function Get-StatusCursorControls([string]$Mode) {
+    # Use a known enabled WebView2 button and the empty flex gap immediately
+    # to its left. No click. Record both native reference shapes separately.
+    $label = 'Проверить сейчас'
+    $item = Wait-StatusItem $label $button $true
+    $box = Get-StatusBounds $item $label
     $x = [int]($box.Left + $box.Width / 2)
+    $edge = [int]($box.Left - 4)
     $y = [int]($box.Top + $box.Height / 2)
+    $hand = [SbkStatusWindow]::NativeShape(32649)
+    $arrow = [SbkStatusWindow]::NativeShape(32512)
     Assert-StatusWindow
-    if (![SbkStatusWindow]::Hover($handle,$x,$y)) {
-        throw "BLOCKED hover outside test window $Label"
+    $gap = [SbkStatusWindow]::Move($handle,$edge,$y)
+    $positive = [SbkStatusWindow]::Move($handle,$x,$y)
+    $back = [SbkStatusWindow]::Move($handle,$edge,$y)
+    Assert-StatusWindow
+    Write-Host "Status $Mode cursor gap $($gap.Details), button $($positive.Details), return $($back.Details)"
+    $knownHand = $hand -and $positive.Mask -ceq $hand
+    $knownArrow = $arrow -and $gap.Mask -ceq $arrow
+    if (!$gap.Mask -or !$positive.Mask -or !$back.Mask -or $gap.Mask -ceq $positive.Mask -or
+        $gap.Mask -cne $back.Mask -or !$positive.Visible -or !$gap.Visible -or !$back.Visible) {
+        Write-Warning "BLOCKED status $Mode cursor shape: no distinct stable visible button and gap controls. Native hand=$knownHand arrow=$knownArrow"
+        return $null
     }
-    Start-Sleep -Milliseconds 300
+    if ($positive.Mask -ceq $arrow -or $gap.Mask -ceq $hand) { throw "Wrong cursor on $Mode status control points" }
+    Write-Host "PASS status $Mode positive button and negative gap cursor controls, native hand=$knownHand arrow=$knownArrow"
+    return @{ Button=$positive.Mask; Gap=$gap.Mask; NativeHand=$knownHand }
+}
+function Test-StatusHover([string]$Label,[string]$Mode,$Controls) {
+    $item = Wait-StatusItem $Label -Focusable
+    $box = Get-StatusBounds $item $Label
+    # The UIA bounds can span the whole grid column. Target the first
+    # text line, 36 physical pixels in, and use the panel padding as a
+    # negative control. Stay strictly inside the foreground test window.
+    $left = [int][Math]::Ceiling($box.Left)
+    $top = [int][Math]::Ceiling($box.Top)
+    $width = [Math]::Min(220,([int][Math]::Floor($box.Right)-$left))
+    $height = [Math]::Min(64,([int][Math]::Floor($box.Bottom)-$top))
+    if ($width -lt 48 -or $height -lt 9) { throw "Invalid status label bounds $box" }
+    $x = $left+36
+    $y = $top+[Math]::Min(10,[int]($height/2))
+    $edge = $left-7
     Assert-StatusWindow
-    if (![SbkStatusWindow]::Hand($x,$y)) { throw "No hand cursor over $Label" }
+    $outside = [SbkStatusWindow]::Move($handle,$edge,$y)
+    $before = [SbkStatusWindow]::Capture($handle,$left,$top,$width,$height)
+    $inside = [SbkStatusWindow]::Move($handle,$x,$y)
+    $over = [SbkStatusWindow]::Capture($handle,$left,$top,$width,$height)
+    $back = [SbkStatusWindow]::Move($handle,$edge,$y)
+    $after = [SbkStatusWindow]::Capture($handle,$left,$top,$width,$height)
+    Assert-StatusWindow
+    Write-Host "Status $Mode $Label bounds=$box outside $($outside.Details), target $($inside.Details), return $($back.Details)"
+    if (!$item.Current.BoundingRectangle.Equals($box)) { throw "Status label moved during hover $Label" }
+    $pixels = [SbkStatusWindow]::Underline($before,$over,$after)
+    Write-Host "PASS status $Mode reversible underline $Label $pixels"
+    if (!$Controls) {
+        Write-Warning "BLOCKED status $Mode cursor shape for $Label (controls unavailable)"
+    } elseif (!$inside.Visible -or !$outside.Visible -or !$back.Visible -or !$inside.Mask -or !$outside.Mask -or !$back.Mask) {
+        throw "Status $Mode cursor observation missing after valid controls: $Label"
+    } elseif ($inside.Mask -cne $Controls.Button -or $outside.Mask -cne $Controls.Gap -or $back.Mask -cne $Controls.Gap) {
+        throw "Status $Mode unexpected cursor shape: $Label"
+    } else {
+        Write-Host "PASS status $Mode cursor matches button, returns to gap $Label nativeHand=$($Controls.NativeHand)"
+    }
 }
 function Test-StatusDetails([string]$Mode) {
     $details = [ordered]@{
@@ -283,6 +436,12 @@ function Test-StatusDetails([string]$Mode) {
         'Файл, состав и ограничения проверки'='В архив не входят внешние файлы'
         'Попытки и сроки хранения'='В рабочей папке хранится до'
         'О журнале операций'='Журнал находится только в памяти этого экземпляра'
+    }
+    $controls = $null
+    try { $controls = Get-StatusCursorControls $Mode }
+    catch {
+        $failures.Add($_.Exception.Message)
+        Write-Warning $_.Exception.Message
     }
     Send-StatusKey 'Путь и проверка доступа' Tab
     Send-StatusKey 'Сведения о сеансе' BackTab -AlreadyFocused
@@ -303,8 +462,7 @@ function Test-StatusDetails([string]$Mode) {
         else { Assert-StatusText @($label) @($statement) }
         Write-Host "PASS status $Mode Enter, Space, stable focus, expanded and collapsed: $label"
         try {
-            Test-StatusHover $label
-            Write-Host "PASS status $Mode hover hand cursor: $label"
+            Test-StatusHover $label $Mode $controls
         } catch {
             $failures.Add($_.Exception.Message)
             Write-Warning $_.Exception.Message

@@ -1,5 +1,7 @@
 ﻿# Windows PowerShell 5.1. Run after upgrade_probe.ps1 has closed the installed candidate.
 # Only the disposable ArchiveCheck directory is used for the simulated conflict and permanent delete.
+param([ValidateSet('Original','Update')][string]$Measure)
+$revision = if ($Measure -eq 'Original') { 'def16fda08e106cb408a303143c24073f9540c98' } else { $env:CANDIDATE_COMMIT }
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -7,7 +9,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     throw 'Only run against a packaged candidate in a GitHub-hosted Windows job'
 }
 $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
-$copy = Join-Path $base 'ArchiveCheck'
+$copy = Join-Path $base "ArchiveCheck$Measure"
 $program = Join-Path $base 'App\SBK-Tools-Fast.exe'
 $tool = Join-Path $copy 'archive_fixture.py'
 if ((Test-Path -LiteralPath $copy) -or !(Test-Path -LiteralPath $program -PathType Leaf) -or
@@ -20,7 +22,9 @@ from pathlib import Path
 import hashlib, json, os, sqlite3, sys
 
 base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "qa-upgrade"
-home = base / "ArchiveCheck"
+measure = sys.argv[2] if len(sys.argv) > 2 else ""
+assert measure in ("Original", "Update", "")
+home = base / ("ArchiveCheck" + measure)
 root = home / "ProductData"
 source = base / "ProductData/staff/data.sqlite3"
 database = root / "staff/data.sqlite3"
@@ -33,7 +37,7 @@ files = {shared: b"shared\x00archive", private: b"single", other: b"unrelated"}
 phase = sys.argv[1]
 if (not __debug__ or Path(os.environ["SBK_TOOLS_WORKSPACE"]).resolve() != root
         or Path(os.environ["WEBVIEW2_USER_DATA_FOLDER"]).resolve() != home / "BrowserProfile"
-        or phase not in ("prepare", "change", "rollback", "deleted")
+        or phase not in ("prepare", "change", "rollback", "deleted", "check")
         or any(p.resolve() != p for p in (source, base / "ProductData" / proof, database,
                                            root / proof, *(root / f for f in files)))):
     raise RuntimeError("Unexpected archive fixture")
@@ -75,6 +79,26 @@ def record(n, changed=False):
 
 mode = "rw" if phase in ("prepare", "change") else "ro"
 with closing(sqlite3.connect(database.as_uri() + "?mode=" + mode, uri=True)) as db:
+    if measure:
+        assert phase in ("prepare", "check")
+        from datetime import datetime, timedelta, timezone
+        expected = original.copy()
+        for i in range(1, 1002):
+            name = f"Большой архив {i:04d}"
+            expected[key(i)] = (name, dict(person, fullName=name, grade="QA", documents=[]), 1)
+        if phase == "prepare":
+            with db:
+                for i in range(1, 1002):
+                    name, payload, _ = expected[key(i)]
+                    stamp = (datetime(2026, 1, 1, tzinfo=timezone.utc) - timedelta(seconds=i)).isoformat()
+                    db.execute("INSERT INTO records(id,title,payload,archived,created_at,updated_at) VALUES(?,?,?,1,?,?)",
+                               (key(i), name, json.dumps(payload, ensure_ascii=False), stamp, stamp))
+        assert read_rows(db) == expected
+        assert db.execute("SELECT * FROM history ORDER BY id").fetchall() == before
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert (root / proof).read_bytes() == marker
+        print(f"PASS archive benchmark {measure} {phase}: 1001 archived, single active record and history unchanged")
+        sys.exit(0)
     if phase == "prepare":
         with db:
             for n in range(1, 6):
@@ -126,7 +150,8 @@ function Get-ArchiveOriginalHashes {
     return (($paths | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }) -join ',')
 }
 function Invoke-ArchiveFixture([string]$Phase) {
-    python -I -X utf8 $tool $Phase
+    if ($Measure) { python -I -X utf8 $tool $Phase $Measure }
+    else { python -I -X utf8 $tool $Phase }
     if ($LASTEXITCODE -ne 0) { throw "Archive database check failed: $Phase" }
 }
 function Get-ArchiveCondition([string]$Label, $Kind) {
@@ -205,10 +230,39 @@ function Test-ArchiveWindow([string]$Phase) {
         Invoke-ArchiveNode 'О программе'
         Invoke-ArchiveNode 'Техническая справка о сборке'
         $info = Get-ArchiveNode 'Информация о сборке' ([Windows.Automation.ControlType]::Edit)
-        if (!$info.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains($env:CANDIDATE_COMMIT)) {
+        if (!$info.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains($revision)) {
             throw 'Unexpected installed revision'
         }
         $null = Get-ArchiveNode 'Режим редактора. Открыть настройки доступа'
+        if ($Measure) {
+            $timings = @()
+            foreach ($sample in 1..3) {
+                $timer.Restart()
+                Invoke-ArchiveNode 'Архив'
+                $null = Get-ArchiveNode 'Выбрать Большой архив 0001' $check -Enabled
+                $first = $timer.ElapsedMilliseconds
+                $null = Get-ArchiveNode 'Выбрать Большой архив 1001' $check -Enabled
+                $last = $timer.ElapsedMilliseconds
+                $null = Get-ArchiveNode 'Выбрать Большой архив 0501' $check -Enabled
+                $timings += @{first=$first; last=$last; sample=$sample}
+                if ($sample -lt 3) {
+                    Invoke-ArchiveNode 'О программе'
+                    $null = Get-ArchiveNode 'Техническая справка о сборке'
+                    Get-ArchiveNode 'Выбрать Большой архив 0001' $check -Gone
+                }
+            }
+            foreach ($key in '0001','0501','1001') { Invoke-ArchiveNode "Выбрать Большой архив $key" $check }
+            foreach ($key in '0001','0501','1001') {
+                $item = Get-ArchiveNode "Выбрать Большой архив $key" $check -Enabled
+                if ([int]$item.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 1) {
+                    throw "Archive benchmark selection differs at $key"
+                }
+            }
+            Write-Host ('QA_ARCHIVE_TIME ' + (ConvertTo-Json -Compress -Depth 4 -InputObject @{
+                revision=$revision; phase=$Measure; records=1001; milliseconds=$timings
+            }))
+            return
+        }
         Invoke-ArchiveNode 'Архив'
         if ($Phase -eq 'restart') {
             $null = Get-ArchiveNode 'В архиве нет записей'
@@ -273,6 +327,11 @@ try {
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $copy 'BrowserProfile'
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
     Invoke-ArchiveFixture 'prepare'
+    if ($Measure) {
+        Test-ArchiveWindow 'measure'
+        Invoke-ArchiveFixture 'check'
+        return
+    }
     Test-ArchiveWindow 'conflict'
     Invoke-ArchiveFixture 'rollback'
     Test-ArchiveWindow 'delete'

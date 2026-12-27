@@ -9,6 +9,8 @@ import re
 import sqlite3
 import sys
 import time
+import xml.etree.ElementTree as ET
+from zipfile import ZipFile
 
 
 DIRECTORY = "company-directory-v1"
@@ -27,6 +29,10 @@ FILE_PHASES = {"prepare": 0, "empty": 0, "pending": 0, "added": 1, "replaced": 2
                "signer-added": 3, "signer-cancelled": 3, "signer-replaced": 4, "saved": 4, "viewer": 4,
                "removed": 5, "limit": 5, "signer-removed": 6, "restart": 6}
 EDIT_ORDER = (CUSTOMER, CUSTOMER, PERFORMER, PERFORMER, CUSTOMER, PERFORMER)
+CONTACT = "Учебный контакт QA-0107"
+REGISTRY_PHASES = {"prepare": 0, "contact": 1, "export-cancelled": 1, "editor": 1, "saved": 1,
+                   "viewer": 1, "restore-cancelled": 1, "restored": 2, "archive-cancelled": 2,
+                   "archived": 3, "protected": 3, "active": 4, "restart": 4}
 
 
 def read_only(path):
@@ -173,21 +179,84 @@ def verify_files(root, before, after, phase):
     print(f"PASS companies files {phase}: {count} edits, metadata, SHA256, history copies, staging and SQLite")
 
 
+def verify_company_book(path, editor):
+    headers = ["Краткое наименование", "Полное наименование", "ИНН", "КПП", "ОГРН", "Адрес",
+               "Тип компании", "ID карточки"]
+    expected = {"B2": "АО «Пример»", "G2": "Внешняя", "H2": CUSTOMER}
+    if editor:
+        headers.append("Рабочие контакты")
+        expected["I2"] = CONTACT
+    expected.update({chr(65 + i) + "1": name for i, name in enumerate(headers)})
+    assert path.resolve(strict=True) == path and path.is_file()
+    with ZipFile(path) as book:
+        assert book.testzip() is None
+        assert [p for p in book.namelist() if re.fullmatch(r"xl/worksheets/[^/]+\.xml", p)] == ["xl/worksheets/sheet1.xml"]
+        sheet, = ET.fromstring(book.read("xl/workbook.xml")).findall(".//{*}sheet")
+        assert sheet.get("name") == "Контрагенты"
+        strings = ["".join(el.itertext()) for el in ET.fromstring(book.read("xl/sharedStrings.xml"))]
+        assert set(strings) == set(expected.values()), "Unexpected data in shared strings"
+        data = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        assert not data.findall(".//{*}f")
+        cells = {}
+        for cell in data.findall(".//{*}c"):
+            ref = cell.get("r")
+            assert cell.get("t") == "s" and ref not in cells
+            cells[ref] = strings[int(cell.findtext("{*}v"))]
+        assert cells == expected, "Wrong selected company, contact permission, columns or row count"
+
+
+def verify_registry(root, before, after, phase):
+    count = REGISTRY_PHASES[phase]
+    original = json.loads(before[2][0])
+    customer, performer = original["companies"]
+    assert not customer["contact"] and not customer["archived"]
+    if count == 0:
+        verify(before, after, False)
+    else:
+        baseline = len(before[3])
+        assert after[:2] == before[:2] and after[3][:baseline] == before[3]
+        history = after[3][baseline:]
+        assert len(history) == count and history[-1][3] == after[2][1], "Missing or duplicate company update"
+        assert all(r[:2] == ("company:" + CUSTOMER, "updated") for r in history)
+        current = json.loads(after[2][0])
+        assert current == dict(original, companies=[current["companies"][0], performer])
+        versions = [json.loads(row[2]) for row in history] + [current["companies"][0]]
+        assert versions[0] == customer
+        for i, version in enumerate(versions[1:], 1):
+            assert version["updatedAt"] and version["updatedAt"] != versions[i-1]["updatedAt"]
+            assert version == dict(customer, contact=CONTACT if i == 1 else "", archived=i == 3,
+                                   updatedAt=version["updatedAt"]), f"Unexpected changes in version {i}"
+        checkpoint = root / f"registry-{count}.json"
+        if phase in ("contact", "restored", "archived", "active"):
+            with checkpoint.open("x", encoding="utf-8") as file:
+                json.dump(after[2:], file)
+        else:
+            assert json.dumps(after[2:]) == checkpoint.read_text(encoding="utf-8"), f"Unexpected write at {phase}"
+    modes = () if phase in {"prepare", "contact", "export-cancelled"} else (
+        ("editor",) if phase in {"editor", "saved"} else ("editor", "viewer"))
+    assert {p.name for p in root.glob("*.xlsx")} == {mode + ".xlsx" for mode in modes}
+    for mode in modes:
+        verify_company_book(root / (mode + ".xlsx"), mode == "editor")
+    print(f"PASS companies registry {phase}: {count} edits, linked IDs, history, SQLite and {len(modes)} verified XLSX")
+
+
 def main(phase):
     if (sys.platform != "win32" or not __debug__ or os.getenv("GITHUB_ACTIONS") != "true" or
             os.getenv("RUNNER_OS") != "Windows" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted" or
             not re.fullmatch("[0-9a-f]{40}", os.getenv("CANDIDATE_COMMIT", ""))):
         raise RuntimeError("Dedicated Windows candidate required")
     files = phase.startswith("files-")
+    registry = files and os.getenv("SBK_QA_COMPANY_REGISTRY_ONLY") == "true"
     phase = phase.removeprefix("files-")
-    if phase not in (FILE_PHASES if files else {"prepare", "cancelled", "saved", "viewer", "restart"}):
+    phases = REGISTRY_PHASES if registry else FILE_PHASES
+    if phase not in (phases if files else {"prepare", "cancelled", "saved", "viewer", "restart"}):
         raise ValueError(phase)
     base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "qa-upgrade"
     original = base / "ProductData"
     marker = original / "staff/attachments/qa-proof.txt"
     root = base / "CompaniesCheck"
     if files:
-        root = root / "Files"
+        root = root / ("Registry" if registry else "Files")
     workspace, profile = root / "ProductData", root / "BrowserProfile"
     db = Path("contract-experience/data.sqlite3")
     source, target = original / db, workspace / db
@@ -206,10 +275,12 @@ def main(phase):
             profile.mkdir()
             with closing(sqlite3.connect(target)) as dst:
                 src.backup(dst)
-            if files:
+            if files and not registry:
                 create_samples(root)
     with closing(read_only(target)) as dst:
         after = snapshot(dst)
+    if registry:
+        return verify_registry(root, before, after, phase)
     if files:
         return verify_files(root, before, after, phase)
     verify(before, after, phase in {"saved", "viewer", "restart"})

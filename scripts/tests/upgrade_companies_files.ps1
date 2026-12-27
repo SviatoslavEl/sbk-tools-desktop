@@ -1,5 +1,159 @@
 ﻿# Dot-sourced by upgrade_companies.ps1 -Attachments. Own window only.
 # "Open" below accepts a selection in the native picker. Never invoke the document viewer.
+param([switch]$RegistryOnly)
+
+# The separate registry run reuses the same guarded launcher, with its own copy and profile.
+if ($MyInvocation.InvocationName -ne '.') {
+    $ErrorActionPreference = 'Stop'
+    if (!$RegistryOnly) { throw 'Use -RegistryOnly or run upgrade_companies.ps1 -Attachments' }
+    $previousMode = $env:SBK_QA_COMPANY_REGISTRY_ONLY
+    try {
+        $env:SBK_QA_COMPANY_REGISTRY_ONLY = 'true'
+        & (Join-Path $PSScriptRoot 'upgrade_companies.ps1') -Attachments
+    } finally { $env:SBK_QA_COMPANY_REGISTRY_ONLY = $previousMode }
+    return
+}
+if ($env:SBK_QA_COMPANY_REGISTRY_ONLY -eq 'true') {
+    $root = Join-Path $base 'CompaniesCheck\Registry'
+}
+
+function Invoke-CompanyTwice([string]$Label) {
+    $node = Wait-CompanyNode $Label $button -Enabled $true
+    $action = $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $action.Invoke()
+    # Repeat only on this UIA object, never on a newly opened window.
+    $elapsed = $timer.ElapsedMilliseconds
+    $result = 'submitted'
+    try { $action.Invoke() } catch {
+        $why = $_.Exception.GetBaseException()
+        if ($why -isnot [Windows.Automation.ElementNotAvailableException] -and
+            $why -isnot [Windows.Automation.ElementNotEnabledException]) { throw }
+        $result = $why.GetType().Name
+    }
+    Write-Host "Company second UIA invoke '$Label' at $elapsed ms ($result)"
+}
+
+function Test-CompanySelectionExport([bool]$Editor) {
+    $box = [Windows.Automation.ControlType]::CheckBox
+    $label = 'Выгрузить в Excel'
+    $submit = 'Сохранить XLSX'
+    $mode = if ($Editor) { 'editor' } else { 'viewer' }
+    $path = Join-Path $root "$mode.xlsx"
+    Invoke-CompanyNode "Выбрать контрагента $customer" $box
+    $null = Wait-CompanyNode 'В архив выбранные (1)' $button -Enabled $Editor
+    Invoke-CompanyNode $label
+    $null = Wait-CompanyNode 'Текущая выборка (2)' ([Windows.Automation.ControlType]::RadioButton)
+    Invoke-CompanyNode 'Только отмеченные (1)' ([Windows.Automation.ControlType]::RadioButton)
+    Invoke-CompanyNode 'ID карточки' $box
+    foreach ($column in @('Рабочие контакты','Лица, принимающие решения','Телефон','Электронная почта')) {
+        $null = Wait-CompanyNode $column $box -Enabled $Editor
+    }
+    if ($Editor) {
+        Invoke-CompanyNode 'Рабочие контакты' $box
+        Invoke-CompanyNode $submit
+        Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $label -Action Cancel
+        $null = Wait-CompanyNode $submit $button -Enabled $true
+        Test-CompanyData export-cancelled
+    }
+    Invoke-CompanyNode $submit
+    Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $label -Action Save -Path $path
+    $null = Wait-CompanyNode 'Выгружено компаний · 1'
+    $null = Wait-CompanyNode $path
+    $null = Wait-CompanyNode 'Открыть папку' $button -Enabled $true
+    Test-CompanyData $mode
+    Invoke-CompanyNode 'Закрыть окно «Контрагенты в Excel»'
+    Invoke-CompanyNode 'Снять выбор'
+    Wait-CompanyNode 'В архив выбранные (1)' $button -Gone
+    Write-Host "PASS company $mode export: one selected ID from two rows, contact permissions and XLSX contents"
+}
+
+function Test-CompanyHistory([bool]$Editor) {
+    $title = "История изменений: $customer"
+    $restore = 'Восстановить это состояние'
+    Invoke-CompanyNode $title
+    $null = Wait-CompanyNode 'Отличия от текущей карточки: 1'
+    $null = Wait-CompanyNode 'Контакт'
+    $null = Wait-CompanyNode 'Учебный контакт QA-0107'
+    $null = Wait-CompanyNode $restore $button -Enabled $Editor
+    if ($Editor) {
+        Invoke-CompanyNode $restore
+        $null = Wait-CompanyNode 'Вернуть сохранённое состояние?'
+        Invoke-CompanyNode 'Отмена'
+        Wait-CompanyNode 'Вернуть сохранённое состояние?' -Gone
+        Test-CompanyData restore-cancelled
+        Invoke-CompanyNode $restore
+        Invoke-CompanyTwice 'Восстановить'
+        Wait-CompanyNode 'Вернуть сохранённое состояние?' -Gone
+        Test-CompanyData restored
+    }
+    Invoke-CompanyNode "Закрыть окно «$title»"
+    Wait-CompanyNode "Закрыть окно «$title»" $button -Gone
+    if ($Editor) {
+        Open-CompanyEditor $customer ''
+        if ((Get-CompanyValue 'Контакт').Current.Value) { throw 'History did not restore blank contact' }
+        Invoke-CompanyNode $close
+        Wait-CompanyNode $close $button -Gone
+    }
+    Write-Host "PASS company history: contact diff and restore permission, editor=$Editor"
+}
+
+function Test-CompanyArchive {
+    $box = [Windows.Automation.ControlType]::CheckBox
+    $archive = 'В архив выбранные (1)'
+    $select = "Выбрать контрагента $customer"
+    Invoke-CompanyNode $select $box
+    Invoke-CompanyNode $archive
+    $null = Wait-CompanyNode 'Перенести выбранные карточки в архив?'
+    Invoke-CompanyNode 'Отмена'
+    Wait-CompanyNode 'Перенести выбранные карточки в архив?' -Gone
+    Test-CompanyData archive-cancelled
+    Invoke-CompanyNode $archive
+    Invoke-CompanyTwice 'Подтвердить'
+    $null = Wait-CompanyNode 'Карточки перенесены в архив.'
+    Wait-CompanyNode $select $box -Gone
+    $null = Wait-CompanyNode "Выбрать контрагента $performer" $box
+    Test-CompanyData archived
+    Invoke-CompanyNode 'Архив' $box
+    Invoke-CompanyNode $select $box
+    Wait-CompanyNode "Выбрать контрагента $performer" $box -Gone
+    Invoke-CompanyNode 'Удалить выбранные (1)'
+    $null = Wait-CompanyNode 'Удалить выбранные карточки навсегда?'
+    Invoke-CompanyNode 'Удалить'
+    $null = Wait-CompanyNode "Действие не завершено. Нельзя удалить связанные с договорами компании: $customer. Их можно оставить в архиве. Проверьте доступ к рабочей папке и повторите попытку."
+    Test-CompanyData protected
+    Invoke-CompanyNode 'Отмена'
+    Invoke-CompanyNode 'Восстановить выбранные (1)'
+    Invoke-CompanyTwice 'Подтвердить'
+    $null = Wait-CompanyNode 'Карточки восстановлены.'
+    Wait-CompanyNode $select $box -Gone
+    Invoke-CompanyNode 'Архив' $box
+    foreach ($name in @($customer, $performer)) {
+        $null = Wait-CompanyNode "Редактировать контрагента $name" $button
+    }
+    Test-CompanyData active
+    Write-Host 'PASS company archive: cancel, archive, linked deletion blocked, both rows restored, no duplicate writes'
+}
+
+function Test-CompanyRegistryOnly([bool]$Restart) {
+    if (!$Restart) {
+        Open-CompanyRegistry $true
+        Open-CompanyEditor $customer ''
+        Set-CompanyValue 'Контакт' 'Учебный контакт QA-0107'
+        Invoke-CompanyTwice $save
+        Wait-CompanyNode $close $button -Gone
+        Test-CompanyData contact
+        Test-CompanySelectionExport $true
+        return
+    }
+    Open-CompanyRegistry $false
+    Test-CompanySelectionExport $false
+    Test-CompanyHistory $false
+    Open-CompanyRegistry $true
+    Test-CompanyHistory $true
+    Test-CompanyArchive
+}
+
 function Select-CompanyFile([string]$Name = '', [switch]$Replace, [switch]$Signer) {
     if ($Signer) {
         $command = if ($Replace) { 'Заменить доверенность' } else { 'Загрузить доверенность' }
@@ -118,6 +272,10 @@ function Test-CompanySigner([string]$Stage) {
     } else { throw "Unknown signer stage: $Stage" }
 }
 function Test-CompanyFiles([bool]$Restart) {
+    if ($env:SBK_QA_COMPANY_REGISTRY_ONLY -eq 'true') {
+        Test-CompanyRegistryOnly $Restart
+        return
+    }
     $first = 'Образец 01'
     $second = 'Образец 02'
     if (!$Restart) {
