@@ -1,4 +1,5 @@
 ﻿# Windows PowerShell 5.1. Run after installed_update against a fresh synthetic copy.
+param([switch]$InputOnly)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -13,13 +14,59 @@ $helper = Join-Path $PSScriptRoot 'upgrade_proposal_ui.py'
 if ((Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $binary -PathType Leaf) -or
     (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) { throw 'Closed app and a fresh proposal copy required' }
 $sourceHash = (Get-FileHash -LiteralPath $source).Hash
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','WindowsBase','System.Windows.Forms')
 . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class ProposalFocus {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
+    [StructLayout(LayoutKind.Sequential)] struct Mouse { public int x, y; public uint data, flags, time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Mouse mouse; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPhysicalPoint(Point p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint kind);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool SetPhysicalCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out Point p);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
+    static void Check(IntPtr h, uint owner, int x, int y) {
+        uint pid;
+        if (h == IntPtr.Zero || GetForegroundWindow() != h || GetWindowThreadProcessId(h, out pid) == 0 ||
+            owner != pid || GetAncestor(WindowFromPhysicalPoint(new Point { x=x, y=y }), 2) != h)
+            throw new InvalidOperationException("Pointer outside the foreground proposal test window");
+    }
+    public static void Move(IntPtr h, uint owner, int x, int y) {
+        Check(h,owner,x,y);
+        if (!SetPhysicalCursorPos(x,y)) throw new InvalidOperationException("No desktop pointer");
+    }
+    public static void DoubleClick(IntPtr h, uint owner, int x, int y) {
+        Point p;
+        Check(h,owner,x,y);
+        if (!GetPhysicalCursorPos(out p) || p.x != x || p.y != y)
+            throw new InvalidOperationException("Pointer moved before double click");
+        // Two primary-button strokes in one ordered Windows input batch, no UIA Invoke.
+        Input[] events = new Input[4];
+        events[0].mouse.flags = events[2].mouse.flags = 2;
+        events[1].mouse.flags = events[3].mouse.flags = 4;
+        int size = Marshal.SizeOf(typeof(Input));
+        uint sent = SendInput(4, events, size);
+        if (sent % 2 == 1) SendInput(1, new Input[] { events[1] }, size);
+        if (sent != 4) throw new InvalidOperationException("Incomplete native double click");
+    }
+    public static int Pixel(IntPtr h, uint owner, int x, int y) {
+        Check(h,owner,x,y);
+        IntPtr dc = GetDC(IntPtr.Zero);
+        if (dc == IntPtr.Zero) throw new InvalidOperationException("No screen DC");
+        try {
+            uint bgr = GetPixel(dc,x,y);
+            if (bgr == 0xffffffff) throw new InvalidOperationException("Proposal pixel unavailable");
+            return (int)(((bgr & 255) << 16) | (bgr & 0xff00) | ((bgr >> 16) & 255));
+        } finally { ReleaseDC(IntPtr.Zero,dc); }
+    }
 }
 '@
 $button = [Windows.Automation.ControlType]::Button
@@ -33,6 +80,7 @@ $price = 'Позиция 1: Цена за единицу, ₽'
 $save = 'Сохранить КП'
 $first = 'Поставка деталей'
 $changed = 'Поставка датчиков'
+$pointerTitle = 'Поставка датчиков и кабеля'
 $draft = 'Отменённая правка'
 $row = 'Открыть КП QA-7731 · редакция 1'
 $archive = 'Архивировать КП QA-7731 · редакция 1'
@@ -91,10 +139,13 @@ function Test-OfferField([string]$Label, [string]$Value, [bool]$Enabled = $true,
     throw "Proposal field mismatch: $Label"
 }
 function Select-OfferMode([bool]$Editor) {
-    Invoke-Offer 'Настройки' $null
     $command = if ($Editor) { 'Войти в режим редактирования' } else { 'Перейти в режим просмотра' }
     $chip = if ($Editor) { 'Режим редактора. Открыть настройки доступа' } else { 'Режим просмотра. Открыть настройки доступа' }
-    Invoke-Offer $command $null
+    $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$chip)
+    if (!$window.FindFirst([Windows.Automation.TreeScope]::Descendants,$query)) {
+        Invoke-Offer 'Настройки' $null
+        Invoke-Offer $command $null
+    }
     $null = Wait-Offer $chip
     Invoke-Offer 'Коммерческие предложения' $null
 }
@@ -255,6 +306,166 @@ function Test-OfferKeys {
     $null = Wait-Offer $save $button $false
     Write-Host 'PASS proposal UI editor Enter, Tab, Shift-Tab, arrows changed and restored quantity, Space returned to parties'
 }
+function Assert-OfferPoint($Item, $Point) {
+    Assert-OfferChild
+    $hit = [Windows.Automation.AutomationElement]::FromPoint($Point)
+    # WebView2 may return an inner text node or the arrow inside a button.
+    for ($i=0; $hit -and $i -lt 7; $i++) {
+        if ([Windows.Automation.Automation]::Compare($hit,$Item)) { return }
+        $hit = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+    }
+    throw "Point misses proposal control $($Item.Current.Name) bounds=$($Item.Current.BoundingRectangle)"
+}
+function Get-OfferPoint($Item) {
+    $scroll = $null
+    if ($Item.Current.IsEnabled) { $Item.SetFocus() }
+    if ($Item.Current.IsOffscreen -and $Item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+        $scroll.ScrollIntoView()
+    }
+    Start-Sleep -Milliseconds 250
+    $rect = $Item.Current.BoundingRectangle
+    if ($Item.Current.IsOffscreen -or $rect.IsEmpty -or $rect.Width -lt 25 -or $rect.Height -lt 12) {
+        throw "Proposal target not visible: $($Item.Current.Name) bounds=$rect"
+    }
+    $p = [Windows.Point]::new([int]($rect.Left+$rect.Width/2),[int]($rect.Top+$rect.Height/2))
+    Assert-OfferPoint $Item $p
+    return $p
+}
+function Invoke-OfferDoubleClick([string]$Label, $Kind, [bool]$Enabled) {
+    $item = Wait-Offer $Label $Kind $Enabled
+    $p = Get-OfferPoint $item
+    [ProposalFocus]::Move($handle,$app.Id,$p.X,$p.Y)
+    Start-Sleep -Milliseconds 200
+    Assert-OfferPoint $item $p
+    if ($item.Current.IsEnabled -ne $Enabled) { throw "Proposal control changed before click: $Label" }
+    [ProposalFocus]::DoubleClick($handle,$app.Id,$p.X,$p.Y)
+    Start-Sleep -Milliseconds 300
+    Write-Host "Proposal SendInput 4/4 target=$Label enabled=$Enabled"
+}
+function Test-OfferHover([string]$Mode, [string]$Label, [bool]$Enabled = $true) {
+    $item = Wait-Offer $Label $button $Enabled
+    $p = Get-OfferPoint $item
+    $box = $item.Current.BoundingRectangle
+    $x = [int]($box.Left + 6)
+    $outside = [int]($box.Left - 5)
+    $rgb = foreach ($px in @($outside,$p.X,$outside)) {
+        [ProposalFocus]::Move($handle,$app.Id,$px,$p.Y)
+        Start-Sleep -Milliseconds 180
+        Assert-OfferPoint $item $p
+        if (!$item.Current.BoundingRectangle.Equals($box)) { throw "Moving hover target $Label" }
+        [ProposalFocus]::Pixel($handle,$app.Id,$x,$p.Y)
+    }
+    $colors = ($rgb | ForEach-Object { '#{0:x6}' -f $_ }) -join '/'
+    $expected = if ($Label -eq 'Далее') { '#4c41d6/#392fb5/#4c41d6' } else { '#ffffff/#f4f5ff/#ffffff' }
+    if (($Enabled -and $colors -ne $expected) -or (!$Enabled -and ($rgb[0] -ne $rgb[1] -or $rgb[1] -ne $rgb[2]))) {
+        throw "Proposal $Mode hover mismatch $Label enabled=$Enabled $colors"
+    }
+    Write-Host "PASS proposal hover $Mode $Label enabled=$Enabled $colors"
+}
+function Test-OfferRing([string]$Label,$Kind) {
+    $item = Wait-Offer $Label $Kind $true
+    $box = $item.Current.BoundingRectangle
+    if (!$item.Current.HasKeyboardFocus -or $item.Current.IsOffscreen -or $box.IsEmpty) {
+        throw "Proposal keyboard focus missing on $Label"
+    }
+    $cx = [int]($box.Left+$box.Width/2)
+    $cy = [int]($box.Top+$box.Height/2)
+    # Look for a continuous section of the focus outline outside the control.
+    $sides = 0
+    foreach ($side in @('Left','Right','Top','Bottom')) {
+        $horizontal = $side -in @('Top','Bottom')
+        $sign = if ($side -in @('Left','Top')) { -1 } else { 1 }
+        for ($d=1; $d -le 6; $d++) {
+            $pos = [int]$box.$side + $sign*$d
+            $match = $true
+            foreach ($offset in @(0,-6,6)) {
+                if ($horizontal) { $x=$cx+$offset; $y=$pos } else { $x=$pos; $y=$cy+$offset }
+                if ([ProposalFocus]::Pixel($handle,$app.Id,$x,$y) -ne 0x4338ca) { $match=$false; break }
+            }
+            if ($match) { $sides++; break }
+        }
+    }
+    if ($sides -lt 2) { throw "Proposal focus outline missing on $Label sides=$sides bounds=$box" }
+    Write-Host "PASS proposal keyboard focus $Label sides=$sides outline=#4338ca"
+}
+function Test-OfferMenuKeys([bool]$Editor) {
+    $copy = if ($Editor) { 'Создать копию' } else { 'Локальная копия' }
+    Send-OfferKey 'Ещё' $null '{ENTER}' -Focus
+    $null = Wait-Offer $copy $button $true
+    Send-OfferKey $copy $button '{ESC}' -Focus
+    Wait-Offer $copy $button -Gone
+    $menu = Wait-Offer 'Ещё' $null $true
+    if (!$menu.Current.HasKeyboardFocus) { throw 'Esc failed to restore proposal menu focus' }
+    Write-Host "PASS proposal menu editor=$Editor Enter, Esc and focus returned"
+}
+function Test-OfferAppearance([scriptblock]$Check) {
+    # Keep input, SQLite and history checks running even on a visual regression.
+    # All failures are collected and still fail the test at the end.
+    try { & $Check } catch {
+        $failures.Add("Appearance $Check line $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)")
+        Write-Warning ($failures[$failures.Count-1])
+    }
+}
+function Test-OfferViewerInput {
+    Select-OfferMode $false
+    Open-Offer $changed $false
+    Test-OfferAppearance { Test-OfferMenuKeys $false }
+    Test-OfferAppearance { Test-OfferHover viewer 'К списку' }
+    Test-OfferAppearance { Test-OfferHover viewer 'Далее' }
+    Send-OfferKey 'Далее' $button '{ENTER}' -Focus
+    Test-OfferField $quantity '2,5' $false
+    Invoke-OfferDoubleClick $quantity $edit $false
+    foreach ($key in @('{UP}','{DOWN}')) {
+        Assert-OfferChild
+        if ([ProposalFocus]::GetForegroundWindow() -ne $handle) { throw 'Lost proposal viewer window' }
+        [Windows.Forms.SendKeys]::SendWait($key)
+        Start-Sleep -Milliseconds 180
+        Test-OfferField $quantity '2,5' $false
+    }
+    (Wait-Offer 'Далее' $button $true).SetFocus()
+    Start-Sleep -Milliseconds 200
+    Test-OfferAppearance { Test-OfferHover viewer $save $false }
+    Invoke-OfferDoubleClick $save $button $false
+    Test-OfferData viewer
+    Write-Host 'PASS proposal viewer disabled quantity, arrows and double click on disabled save, original history intact'
+    # Both the status selector and Save must be skipped when tabbing in the viewer.
+    $null = Wait-Offer 'Статус КП' $null $false
+    Send-OfferKey 'Назад' $button '{TAB}' -Focus
+    Test-OfferAppearance { Test-OfferRing 'Далее' $button }
+    Send-OfferKey 'Далее' $button '+{TAB}'
+    Test-OfferAppearance { Test-OfferRing 'Назад' $button }
+    Send-OfferKey 'Назад' $button ' '
+    Test-OfferField $subject $changed $false
+    Assert-OfferTotal
+    Close-Offer
+    Test-OfferData viewer
+    Write-Host 'PASS proposal viewer Enter, Tab, Shift-Tab skipped disabled controls, Space returned to parties'
+}
+function Test-OfferEditorInput {
+    Select-OfferMode $true
+    Open-Offer $changed $true
+    Test-OfferAppearance { Test-OfferMenuKeys $true }
+    Test-OfferAppearance { Test-OfferHover editor 'К списку' }
+    Test-OfferAppearance { Test-OfferHover editor 'Далее' }
+    Send-OfferKey 'Далее' $button '{ENTER}' -Focus
+    Send-OfferKey $quantity $edit '{TAB}' -Focus
+    Test-OfferAppearance { Test-OfferRing $price $edit }
+    Send-OfferKey $price $edit '+{TAB}'
+    Test-OfferAppearance { Test-OfferRing $quantity $edit }
+    Send-OfferKey 'Назад' $button ' ' -Focus
+    Test-OfferField $subject $changed
+    Test-OfferField $subject $pointerTitle -Write
+    $null = Wait-Offer 'Черновик сохранён отдельно'
+    Test-OfferAppearance { Test-OfferHover editor $save }
+    Invoke-OfferDoubleClick $save $button $true
+    $null = Wait-Offer 'Все изменения сохранены в общей базе'
+    $null = Wait-Offer $save $button $false
+    Close-Offer
+    Test-OfferData mouse
+    Open-Offer $pointerTitle $true
+    Close-Offer
+    Write-Host 'PASS proposal editor native double click saved exactly one edit, both old snapshots and reopened card verified'
+}
 function Assert-OfferOutput([string]$Path) {
     # The button becomes enabled after both success and failure. Require the exact
     # requested file and preserve the child UI's error before the next action.
@@ -302,7 +513,7 @@ function Test-OfferExport([string]$Mode) {
         }
     }
 }
-function Test-OfferSession([bool]$Restart) {
+function Test-OfferSession([bool]$Restart, [string]$Pointer = '') {
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
     if (Test-Path -LiteralPath $marker) { throw 'Unexpected GUI marker collision' }
@@ -328,8 +539,10 @@ function Test-OfferSession([bool]$Restart) {
         if (!$about.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Contains($env:CANDIDATE_COMMIT)) {
             throw 'Unexpected proposal UI revision'
         }
+        Write-Host "PASS proposal UI installed $env:CANDIDATE_COMMIT restart=$Restart pointer=$Pointer"
+        if ($Pointer -eq 'viewer') { Test-OfferViewerInput; return }
+        if ($Pointer -eq 'editor') { Test-OfferEditorInput; return }
         $null = Wait-Offer 'Режим редактора. Открыть настройки доступа'
-        Write-Host "PASS proposal UI installed $env:CANDIDATE_COMMIT restart=$Restart"
         if (!$Restart) {
             Invoke-Offer 'Коммерческие предложения' $null
             Test-OfferChanges
@@ -346,6 +559,7 @@ function Test-OfferSession([bool]$Restart) {
         Start-Sleep -Milliseconds 300
         if ($window.FindFirst([Windows.Automation.TreeScope]::Descendants, $query)) { Invoke-Offer $discardLabel }
         $null = Wait-Offer $row $button $true
+        if ($InputOnly) { return }
         foreach ($mode in @('editor','viewer')) {
             if ($mode -eq 'viewer') { Select-OfferMode $false }
             Open-Offer $changed ($mode -eq 'editor')
@@ -375,9 +589,20 @@ try {
     Test-OfferData prepare
     Test-OfferSession $false
     Test-OfferSession $true
-    Test-OfferData final
-    if ($failures.Count -or $env:SBK_QA_PROPOSAL_PATHS -eq '1') {
+    if ($InputOnly) { Test-OfferData restart } else { Test-OfferData final }
+    if (!$InputOnly -and ($failures.Count -or $env:SBK_QA_PROPOSAL_PATHS -eq '1')) {
         try { Test-OfferData probe } catch { $failures.Add($_.Exception.Message) }
+    }
+    # Keep both input passes independent and after export. Only the final editor
+    # pass may add a new revision to the isolated card.
+    foreach ($role in @('viewer','editor')) {
+        try {
+            Test-OfferSession $true -Pointer $role
+            if ($role -eq 'editor') { Test-OfferData mouse } else { Test-OfferData viewer }
+        } catch {
+            $failures.Add("Pointer $role line $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)")
+            Write-Warning ($failures[$failures.Count-1])
+        }
     }
     if ($failures.Count) { throw ($failures -join ' | ') }
 } finally {

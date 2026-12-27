@@ -19,6 +19,7 @@ from zipfile import ZipFile
 NUMBER = "QA-7731"
 FIRST = "Поставка деталей"
 SAVED = "Поставка датчиков"
+POINTER_TITLE = "Поставка датчиков и кабеля"
 DRAFT = "Отменённая правка"
 PRIVATE = "QA_PRIVATE_726"
 
@@ -29,7 +30,7 @@ def verify(db, stage, root):
     key, label, raw, archived, created, updated = row
     data = json.loads(raw)
     edited = stage not in ("created", "dirty", "discarded")
-    title = SAVED if edited else FIRST
+    title = POINTER_TITLE if stage == "mouse" else SAVED if edited else FIRST
     assert key and not archived and label == NUMBER + " · " + title
     assert data["kind"] == "proposal" and data["status"] == "draft" and data["revision"] == 1
     assert data["number"] == NUMBER and data["title"] == title and data["internalNote"] == PRIVATE
@@ -48,8 +49,12 @@ def verify(db, stage, root):
     history = db.execute("SELECT record_id,action,snapshot,created_at FROM history ORDER BY id").fetchall()
     assert history[0] == (key, "created", None, created)
     if edited:
-        assert len(history) == 2 and history[1][:2] == (key, "updated") and updated != created
-        assert history[1][3] == updated and json.loads(history[1][2]) == original
+        assert len(history) == (3 if stage == "mouse" else 2) and history[1][:2] == (key, "updated")
+        assert history[1][3] != created and json.loads(history[1][2]) == original
+        assert history[-1][3] == updated and updated != created
+        if stage == "mouse":
+            assert history[2][:2] == (key, "updated") and updated != history[1][3]
+            assert json.loads(history[2][2]) == dict(original, title=SAVED)
     else:
         assert len(history) == 1 and created == updated
     drafts = db.execute("SELECT key,payload FROM drafts WHERE key LIKE 'proposal:%'").fetchall()
@@ -312,7 +317,7 @@ def main(stage, output=None):
                 src.backup(target)
             print("PASS proposal UI isolated empty SQLite backup")
             return
-    assert stage in ("created", "dirty", "discarded", "saved", "viewer", "session-draft", "restart", "export", "final", "probe")
+    assert stage in ("created", "dirty", "discarded", "saved", "viewer", "session-draft", "restart", "export", "final", "probe", "mouse")
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
         data = verify(conn, stage, root)
     requested = os.getenv("SBK_QA_PROPOSAL_CACHE_COMMIT")

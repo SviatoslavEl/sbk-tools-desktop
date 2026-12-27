@@ -57,6 +57,12 @@ jobs:
         continue-on-error: true
         shell: powershell
         run: ./scripts/tests/upgrade_archive_ui.ps1 -Measure Original
+      - name: Prepare the isolated contracts comparison in 3.2.1 for the upgrade
+        if: env.CANDIDATE_RUN != ''
+        id: contracts_original
+        continue-on-error: true
+        shell: powershell
+        run: ./scripts/tests/upgrade_contracts_extra.ps1 -Phase Original
       - name: Prepare the calendar schedule in 3.2.1 for the upgrade
         if: env.CANDIDATE_RUN != ''
         id: calendar_original
@@ -134,9 +140,13 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_procurement.ps1
       - name: Verify calendar navigation, staff assignment, cancellation and persistence
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calendar.ps1
+      - name: Check proposal keyboard navigation in a standalone input test
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS == 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_proposal_ui.ps1 -InputOnly
       - name: Verify proposal persistence, cancellation and exports through the installed app
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
@@ -168,7 +178,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_ai.ps1
       - name: Validate calculator inputs, totals and persistence on a separate copy
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calculator.ps1
       - name: Verify isolated contract payments, balances, history and restart
@@ -187,12 +197,8 @@ jobs:
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_about.ps1
-      - name: Create the disposable scanner folder for a standalone conversion test
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS == 'true' && steps.installed_update.outcome == 'success' }}
-        shell: powershell
-        run: New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'qa-upgrade\ScannerNative') -ErrorAction Stop | Out-Null
       - name: Verify file replacement, merge order and conversion in the installed scanner
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Extended
       - name: Check packaged OCR on synthetic pages in ASCII and Cyrillic folders
@@ -215,16 +221,24 @@ jobs:
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_archive_ui.ps1
-      - name: Verify status details, concurrent changes and restart
+      - name: Compare installed contracts, keyboard navigation and archive
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_contracts_extra.ps1 -Phase Update
+      - name: Exercise dashboard controls with pointer and keyboard in both roles
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_dashboard_input.ps1
+      - name: Verify status details, concurrent changes and restart
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_status.ps1
       - name: Check backup, restore, abort and read-only verification in a disposable copy
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_access.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify encrypted backup, mirror copy and restoration in the installed app
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_access.ps1 -Revision $env:CANDIDATE_COMMIT -Mirror
       - name: Save synthetic proposal checks
@@ -248,6 +262,7 @@ jobs:
         shell: pwsh
         run: |
           if ('${{ steps.archive_original.outcome }}' -ne 'success') { throw 'Baseline archive data or timing assertions failed' }
+          if ('${{ steps.contracts_original.outcome }}' -ne 'success') { throw 'Baseline contract timings assertions failed' }
           if ('${{ steps.calendar_original.outcome }}' -ne 'success') { throw 'Baseline calendar migration assertions failed' }
           if ('${{ steps.ai_original.outcome }}' -ne 'success') { throw 'Baseline chat migration assertions failed' }
           $log = Join-Path $env:RUNNER_TEMP 'qa-supplement-errors.txt'

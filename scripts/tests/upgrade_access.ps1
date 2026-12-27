@@ -57,6 +57,7 @@ function Test-AccessFiles([ValidateSet('prepare','created','verified','viewer','
 }
 
 . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
+. (Join-Path $PSScriptRoot 'upgrade_devices.ps1')
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
 if (!('AccessTestInput' -as [type])) {
 Add-Type -TypeDefinition @'
@@ -285,6 +286,8 @@ function Test-AccessCreation {
     Invoke-AccessButton 'Перейти в режим просмотра'
     $null = Wait-AccessItem $viewer
     $null = Wait-AccessItem 'Войти в режим редактирования'
+    Test-DeviceInputs viewer
+    Invoke-AccessButton 'Рабочая папка'
     Open-AccessBackups
     foreach ($label in @($create,$restore,'Очистить старые копии','Сохранить общую политику','Открепить','Удалить')) {
         $null = Wait-AccessItem $label $button $false
@@ -488,6 +491,10 @@ function Start-AccessSession([ValidateSet('create','restore','restart')][string]
         Invoke-AccessButton 'Настройки'
         Assert-AccessText @('Общая рабочая папка',$workspace)
         Write-Host "PASS access $Phase isolated candidate $version $Revision"
+        if ($Phase -eq 'create' -and !$Mirror) {
+            Test-DeviceInputs editor
+            Invoke-AccessButton 'Рабочая папка'
+        }
         Open-AccessBackups
         switch ($Phase) {
             'create' { if ($Mirror) { Test-AccessMirrorCreation } else { Test-AccessCreation } }
