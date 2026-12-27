@@ -123,6 +123,52 @@ if ($assistants -or !$app.CloseMainWindow()) {{ throw 'Unexpected assistant or a
     return {"pid": pid, "readyMs": elapsed, "databases": len(databases)}
 
 
+# The Windows shell tree on some hosted images has no UIA SelectionPattern.
+# Ask MSAA for the name of the native caret item, without reading foreign
+# memory or sending any action from this observer.
+TREE_READER = r"""
+using System;
+using System.Runtime.InteropServices;
+using Accessibility;
+
+public static class FolderTreeReader {
+    [DllImport("oleacc.dll")]
+    static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint objectId, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out IAccessible value);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp,
+        uint flags, uint timeout, out IntPtr result);
+
+    static IntPtr Query(IntPtr tree, uint message, IntPtr parameter) {
+        IntPtr result;
+        if (SendMessageTimeout(tree, message, parameter, IntPtr.Zero, 2, 2000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Tree query timed out");
+        return result;
+    }
+
+    public static string SelectedName(IntPtr tree) {
+        IntPtr item = Query(tree, 0x110A, new IntPtr(9)); // TVGN_CARET
+        if (item == IntPtr.Zero) return null;
+        Guid iid = typeof(IAccessible).GUID;
+        IAccessible client;
+        Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(tree, 0xFFFFFFFC, ref iid, out client));
+        if (client == null) return null;
+        object selected = client.accSelection;
+        string name = null;
+        var element = selected as IAccessible;
+        if (element != null) name = element.get_accName(0);
+        else if (selected is int && (int)selected != 0) name = client.get_accName(selected);
+        if (String.IsNullOrEmpty(name)) {
+            // TVM_MAPHTREEITEMTOACCID takes the item in wParam.
+            IntPtr id = Query(tree, 0x112B, item);
+            if (id != IntPtr.Zero) name = client.get_accName(id.ToInt32());
+        }
+        return item == Query(tree, 0x110A, new IntPtr(9)) ? name : null;
+    }
+}
+"""
+
+
 def wait_tree_name(wizard, tree, expected):
     # SHBrowseForFolder expands its initial path asynchronously. A deep enough
     # TVGN_CARET can still be one of the intermediate folders. Read the actual
@@ -135,6 +181,12 @@ Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes')
 $owner = Get-Process -Id ([int]$env:SBK_PICKER_PID)
 $handle = [IntPtr]::new([long]$env:SBK_PICKER_TREE)
 $tree = [Windows.Automation.AutomationElement]::FromHandle($handle)
+$pattern = $null
+if (!$tree.TryGetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern, [ref]$pattern)) {
+    Add-Type -AssemblyName Accessibility
+    Add-Type -TypeDefinition $env:SBK_PICKER_READER -ReferencedAssemblies ([Accessibility.IAccessible].Assembly.Location)
+    Write-Host 'Picker: reading the native selection through MSAA'
+}
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $matchesInRow = 0
 do {
@@ -143,20 +195,26 @@ do {
         throw 'Folder tree no longer belongs to the installer'
     }
     try {
-        $pattern = $tree.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
-        $items = $pattern.Current.GetSelection()
-        if ($items.Length -eq 1 -and $items[0].Current.ProcessId -eq $owner.Id -and
-            $items[0].Current.Name -ceq $env:SBK_PICKER_EXPECTED) {
+        $name = $null
+        if ($pattern) {
+            $items = $pattern.Current.GetSelection()
+            if ($items.Length -eq 1 -and $items[0].Current.ProcessId -eq $owner.Id) {
+                $name = $items[0].Current.Name
+            }
+        } else {
+            $name = [FolderTreeReader]::SelectedName($handle)
+        }
+        if ($name -ceq $env:SBK_PICKER_EXPECTED) {
             $matchesInRow++
             if ($matchesInRow -ge 3) { exit 0 }
         } else { $matchesInRow = 0 }
     } catch [Windows.Automation.ElementNotAvailableException] { $matchesInRow = 0 }
     Start-Sleep -Milliseconds 100
 } while ($timer.ElapsedMilliseconds -lt 10000)
-throw 'The expected folder did not become the stable selection'
+throw ('The expected folder did not become the stable selection, observed length=' + $name.Length)
 """
     env = dict(os.environ, SBK_PICKER_PID=str(wizard.process.pid), SBK_PICKER_TREE=str(tree),
-               SBK_PICKER_EXPECTED=expected)
+               SBK_PICKER_EXPECTED=expected, SBK_PICKER_READER=TREE_READER)
     sp.run([shell, "-NoProfile", "-NonInteractive", "-Command", command], check=True, timeout=20, env=env)
     require(wizard.process.poll() is None and wizard.ready(tree), "Folder tree owner changed")
     print(f"Picker verified stable tree selection {ascii(expected)}")
