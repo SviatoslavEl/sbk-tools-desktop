@@ -1,0 +1,263 @@
+﻿# Windows PowerShell 5.1, after upgrade_scanner_ui.ps1 on the same disposable runner.
+# Reopen results only through Scanner. No external viewer, print or signature actions.
+param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'upgrade_scanner_ui.ps1') -Revision $Revision -LibraryOnly
+. Initialize-ScannerTest -Extra
+
+$allowed = @(
+    'О программе','Техническая справка о сборке','Настройки','Перейти в режим просмотра',
+    'Войти в режим редактирования','Сканер документов','Выбрать файл','Заменить файл',
+    'Обработка документа','Объединение файлов','Конвертер файлов','2','3','4',
+    'Выбрать несколько файлов','Добавить файлы','Выбрать папку','Конвертировать',
+    'Показать лист 1','Показать лист 2','Показать лист 3',
+    'Переместить лист 1 в конец','Переместить лист 2 в начало','Переместить лист 3 выше',
+    'Переместить лист 1 ниже','Переместить лист 3 в начало','Переместить лист 4 выше',
+    'Объединить 3 стр. из 2 файлов','Объединить 4 стр. из 3 файлов'
+)
+$inputs = @('Первый документ.pdf','Второй документ.pdf','Лист оранжевый.png','Лист бирюзовый.jpg') |
+    ForEach-Object { Join-Path $testRoot $_ }
+$mergeTitle = 'Выберите файлы в порядке объединения'
+$folderTitle = 'Выберите папку для результатов конвертации'
+$textKind = [Windows.Automation.ControlType]::Text
+
+function Read-ExtraPdf([ValidateSet('create','two','three','convert')][string]$Action) {
+    $record = python -I (Join-Path $PSScriptRoot 'upgrade_scanner_extra.py') $Action $mode
+    if ($LASTEXITCODE -ne 0 -or !$record) { throw "Independent file check failed: $Action" }
+    return ($record | ConvertFrom-Json).result
+}
+function Assert-ExtraInputs {
+    if (Compare-Object $before @(Read-ScannerHashes -Sources $inputs)) {
+        throw 'A source PDF, PNG, JPEG, upgrade database or test attachment changed'
+    }
+}
+function Wait-ExtraText([string]$Value, [int]$Seconds = 15) {
+    # Chromium can split a single line of interpolated text into multiple text runs.
+    $filter = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, $textKind)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $wanted = $Value -replace '\s',''
+    do {
+        if ($app.HasExited -or $window.Current.ProcessId -ne $app.Id) { throw 'Lost scanner window' }
+        try {
+            $lines = @($window.FindAll($descendants, $filter) | ForEach-Object { $_.Current.Name })
+            if ((($lines -join '') -replace '\s','').Contains($wanted)) { return }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 160
+    } while ($clock.Elapsed.TotalSeconds -lt $Seconds)
+    throw "Missing scanner text: $Value"
+}
+function Open-ExtraDocument([string]$Command, [string]$Path, [int[]]$Leaves) {
+    $start = [Diagnostics.Stopwatch]::StartNew()
+    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    $name = [IO.Path]::GetFileName($Path)
+    Invoke-ScanDialog $Command $openTitle 'Open' $Path
+    $visible = @()
+    for ($n=1; $n -le $Leaves.Count; $n++) {
+        if ($n -gt 1) { Invoke-Scan "$n" }
+        $null = Wait-ScanNode "Обработка страницы $n" $image -Seconds 45
+        $null = Wait-ScanNode 'Страница целиком' $button -Enabled $true -Seconds 45
+        Wait-ExtraText "$name · Страница $n из $($Leaves.Count)"
+        $node = Wait-ScanNode "Обработка страницы $n" $image
+        Assert-ScanOwner $node
+        $rect = $node.Current.BoundingRectangle
+        $wide = $Leaves[$n-1] -in @(3,5)
+        if ($rect.IsEmpty -or $rect.Height -le 0 -or $rect.Width -le 0 -or ($rect.Width -gt $rect.Height) -ne $wide) {
+            throw "Wrong page orientation for $name page $n, size $($rect.Width)x$($rect.Height)"
+        }
+        $visible += @{ page=$n; width=[int]$rect.Width; height=[int]$rect.Height }
+    }
+    if (Find-ScanNode "$($Leaves.Count+1)" $button) { throw "Unexpected extra page in $name" }
+    $null = Wait-ScanNode 'Исходный файл не изменяется'
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $hash) { throw 'Opening changed a document' }
+    Write-ScanEvent 'extra-document' 'pass' @{ file=$name; command=$Command; pages=$visible; elapsedMs=$start.ElapsedMilliseconds }
+}
+function Move-ExtraLeaf([string]$Command, [int]$Destination, [int]$SourceIndex, [int]$SourcePage) {
+    Invoke-Scan $Command
+    Start-Sleep -Milliseconds 160
+    Invoke-Scan "Показать лист $Destination"
+    $name = [IO.Path]::GetFileName($inputs[$SourceIndex])
+    $label = "Предпросмотр страницы $SourcePage файла $name"
+    $null = Wait-ScanNode $label $image -Seconds 30
+    Wait-ScanNode 'Загружаем лист' -Gone -Seconds 45
+    $node = Wait-ScanNode $label $image
+    Assert-ScanOwner $node
+    if (Find-ScanNode 'Не удалось обработать документ') { throw "Merge preview failed after $Command" }
+    $rect = $node.Current.BoundingRectangle
+    if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { throw "Empty merge preview: $Command" }
+    Write-ScanEvent 'extra-moved-preview' 'pass' @{ action=$Command; index=$Destination; file=$name; page=$SourcePage }
+}
+function Save-ExtraMerge([string]$Command, [string]$Name, [string]$Case) {
+    $outputPath = Join-Path $folder $Name
+    Invoke-ScanDialog $Command 'Сохранить объединённый PDF' 'Save' $outputPath
+    $null = Wait-ScanNode 'Сохранить ещё одну копию' $button -Enabled $true -Seconds 120
+    $null = Wait-ScanNode $outputPath $textKind
+    $pdf = Read-ExtraPdf $Case
+    Assert-ExtraInputs
+    $saved[$Case] = @{ file=$outputPath; proof=$pdf }
+    Write-ScanEvent "extra-merged-$Case" 'pass' $pdf
+}
+function Test-ExtraMerge {
+    Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
+    Open-ExtraDocument 'Заменить файл' $inputs[1] @(3)
+    Assert-ExtraInputs
+    Write-ScanEvent 'extra-replaced-source' 'pass' @{ before=2; next=1; firstPage='landscape' }
+
+    Invoke-Scan 'Объединение файлов'
+    Invoke-ScanDialog 'Выбрать несколько файлов' $mergeTitle 'Open' $inputs[0]
+    $null = Wait-ScanNode 'Объединить 2 стр. из 1 файлов' $button -Enabled $false -Seconds 40
+    Invoke-ScanDialog 'Добавить файлы' $mergeTitle 'Open' $inputs[1]
+    $null = Wait-ScanNode 'Объединить 3 стр. из 2 файлов' $button -Enabled $true -Seconds 40
+    $null = Wait-ScanNode 'Переместить лист 1 выше' $button -Enabled $false
+    $null = Wait-ScanNode 'Переместить лист 3 ниже' $button -Enabled $false
+    # 1 2 3 -> 2 3 1 -> 3 2 1 -> 3 1 2.
+    Move-ExtraLeaf 'Переместить лист 1 в конец' 3 0 1
+    Move-ExtraLeaf 'Переместить лист 2 в начало' 1 1 1
+    Move-ExtraLeaf 'Переместить лист 3 выше' 2 0 1
+    Save-ExtraMerge 'Объединить 3 стр. из 2 файлов' 'Два документа.pdf' 'two'
+
+    # Add a different input type without losing the previous order or overwriting its PDF.
+    Invoke-ScanDialog 'Добавить файлы' $mergeTitle 'Open' $inputs[2]
+    $null = Wait-ScanNode 'Объединить 4 стр. из 3 файлов' $button -Enabled $true -Seconds 40
+    $null = Wait-ScanNode 'Переместить лист 4 в конец' $button -Enabled $false
+    # 3 1 2 4 -> 1 3 2 4 -> 2 1 3 4 -> 2 1 4 3.
+    Move-ExtraLeaf 'Переместить лист 1 ниже' 2 1 1
+    Move-ExtraLeaf 'Переместить лист 3 в начало' 1 0 2
+    Move-ExtraLeaf 'Переместить лист 4 выше' 3 2 1
+    Save-ExtraMerge 'Объединить 4 стр. из 3 файлов' 'Три документа.pdf' 'three'
+}
+function Test-ExtraRestart {
+    $command = 'Выбрать файл'
+    foreach ($case in @('two','three')) {
+        if (!$saved.ContainsKey($case)) { continue }
+        $path = $saved[$case].file
+        $proof = $saved[$case].proof
+        Open-ExtraDocument $command $path $proof.pages
+        $result = Read-ExtraPdf $case
+        if ($result.sha256 -ne $proof.sha256) { throw "Changed merged copy after restart: $case" }
+        Assert-ExtraInputs
+        Write-ScanEvent "extra-reopened-$case" 'pass' $result
+        $command = 'Заменить файл'
+    }
+}
+
+function Set-ExtraDestination([string]$Target) {
+    New-Item -ItemType Directory -Path $Target | Out-Null
+    Invoke-ScanDialog 'Выбрать папку' $folderTitle 'Folder' $Target
+    $value = Wait-ScanNode $Target $textKind
+    Assert-ScanOwner $value
+    if ($value.Current.Name -cne $Target) { throw 'Selected output directory differs from the empty test folder' }
+}
+function Assert-ExtraQueue {
+    foreach ($path in @($inputs[0],$inputs[2],$inputs[3])) {
+        $label = 'Убрать ' + [IO.Path]::GetFileName($path)
+        $null = Wait-ScanNode $label $button -Enabled $true
+        $filter = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty, $label)
+        if ($window.FindAll($descendants,$filter).Count -ne 1) { throw "Queue lost or duplicated $label" }
+    }
+}
+function Test-ExtraConvert {
+    Invoke-Scan 'Конвертер файлов'
+    $selectTitle = 'Выберите файлы для конвертации'
+    Invoke-ScanDialog 'Добавить файлы' $selectTitle 'Open' $inputs[0]
+    Wait-ExtraText 'Уже в формате PDF'
+    $unavailable = Join-Path $folder 'Недоступная папка'
+    Set-ExtraDestination $unavailable
+    $null = Wait-ScanNode 'Конвертировать' $button -Enabled $false
+    foreach ($index in @(2,2,3)) {
+        Invoke-ScanDialog 'Добавить файлы' $selectTitle 'Open' $inputs[$index]
+    }
+    Assert-ExtraQueue
+    $null = Wait-ScanNode 'Конвертировать' $button -Enabled $true
+    Write-ScanEvent 'extra-same-format-and-duplicate' 'pass' @{ queued=3; convertible=2 }
+    # Move only this newly created empty directory. Do not change any Windows permissions.
+    $moved = Join-Path $folder 'Перенесённая пустая папка'
+    $dir = [IO.DirectoryInfo]::new($unavailable)
+    if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $dir.GetFileSystemInfos().Length) {
+        throw 'Not an empty private output directory'
+    }
+    $failure = $null
+    try {
+        [IO.Directory]::Move($unavailable, $moved)
+        Invoke-Scan 'Конвертировать'
+        Wait-ExtraText 'Выберите доступную папку сохранения' 40
+        $null = Wait-ScanNode 'Конвертировать' $button -Enabled $true -Seconds 40
+        Assert-ExtraQueue
+        if ((Test-Path -LiteralPath $unavailable) -or (Get-ChildItem -LiteralPath $moved -Force) -or
+            (Find-ScanNode 'Открыть папку' $button)) { throw 'Unexpected result for an unavailable directory' }
+        Write-ScanEvent 'extra-missing-folder' 'pass' @{ queueRetained=3 }
+    } catch {
+        # A missing error message should not hide the independent positive case.
+        if ($app.HasExited -or $_.Exception.Message -like 'BLOCKED *') { throw }
+        $failure = $_
+        Write-ScanEvent 'extra-missing-folder' 'error' @{ reason=$_.Exception.Message }
+    }
+
+    $destination = Join-Path $folder 'Результаты'
+    Set-ExtraDestination $destination
+    Assert-ExtraQueue
+    Invoke-Scan 'Конвертировать'
+    Wait-ExtraText 'Сохранено файлов: 2' 60
+    $null = Wait-ScanNode 'Конвертировать' $button -Enabled $true
+    $checked = @(Read-ExtraPdf 'convert')
+    if ($checked.Count -ne 2) { throw 'Expected two converted PDF proofs' }
+    Assert-ExtraInputs
+    Write-ScanEvent 'extra-converted' 'pass' @{ retry=(!$failure); files=$checked }
+    Invoke-Scan 'Обработка документа'
+    $command = 'Выбрать файл'
+    for ($i=0; $i -lt 2; $i++) {
+        $name = [IO.Path]::GetFileNameWithoutExtension($inputs[$i+2]) + ' ' + [char]0x2014 + ' конвертация.pdf'
+        $path = Join-Path $destination $name
+        Open-ExtraDocument $command $path $checked[$i].pages
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $checked[$i].sha256) {
+            throw "Converted copy changed after reading $name"
+        }
+        $command = 'Заменить файл'
+    }
+    Assert-ExtraInputs
+    Write-ScanEvent 'extra-reopened-converted' 'pass' @{ files=2; unchanged=$true }
+    if ($failure) { throw $failure }
+}
+
+$previous = @{}
+foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
+    $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+}
+$mode = 'fixture'
+$scenario = 'extra'
+Write-ScanEvent 'extra-created' 'pass' (Read-ExtraPdf 'create')
+$before = @(Read-ScannerHashes -Sources $inputs)
+$errorsByMode = @()
+try {
+    foreach ($mode in @('editor','viewer')) {
+        $saved = @{}
+        foreach ($stage in @('merge','restart','convert')) {
+            if ($stage -eq 'restart' -and !$saved.Count) { continue }
+            $scenario = if ($stage -eq 'restart') { 'merge' } else { $stage }
+            try {
+                switch ($stage) {
+                    'merge'   { Test-ScanSession $mode -Run { Test-ExtraMerge } }
+                    'restart' { Test-ScanSession $mode -Restart -Run { Test-ExtraRestart } }
+                    'convert' { Test-ScanSession $mode -Run { Test-ExtraConvert } }
+                }
+                Assert-ExtraInputs
+                Write-ScanEvent "extra-closed-$stage"
+            } catch {
+                $reason = $_.Exception.Message
+                $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
+                Write-ScanEvent "extra-session-$stage" $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
+                $errorsByMode += "$mode $stage $reason"
+            }
+        }
+    }
+} finally {
+    foreach ($key in $previous.Keys) {
+        [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process')
+    }
+    Assert-ExtraInputs
+    $mode = 'fixture'
+    $scenario = 'extra'
+    Write-ScanEvent 'extra-unchanged-sha256'
+}
+if ($errorsByMode.Count) { throw ($errorsByMode -join ' | ') }

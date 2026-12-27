@@ -1,46 +1,58 @@
 ﻿# Windows PowerShell 5.1. Run after upgrade_probe.ps1, with no other SBK instance.
 # No desktop tree, simulated input, external viewer, print command or production data.
-param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT)
-$ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
-    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
-    !$Revision -or $Revision -ne $env:CANDIDATE_COMMIT) {
-    throw 'Only run on an isolated GitHub Windows runner after upgrading the candidate'
-}
-$base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
-$binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
-$mainData = Join-Path $base 'ProductData'
-$attachment = Join-Path $mainData 'staff\attachments\qa-proof.txt'
-$testRoot = Join-Path $base 'ScannerNative'
-if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or
-    !(Test-Path -LiteralPath $attachment -PathType Leaf) -or
-    [IO.File]::ReadAllText($attachment) -cne 'Свидетельство № 001. Учебный набор' -or
-    (Test-Path -LiteralPath $testRoot) -or
-    (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) {
-    throw 'An unused scanner directory and a closed installed upgrade session are required'
-}
-. (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
-$descendants = [Windows.Automation.TreeScope]::Descendants
-$button = [Windows.Automation.ControlType]::Button
-$image = [Windows.Automation.ControlType]::Image
-$openTitle = 'Выберите PDF, DOCX, JPEG и PNG'
-$saveTitle = 'Сохранить обработанный PDF'
-$source = Join-Path $testRoot 'Три страницы.pdf'
-$stamp = Join-Path $testRoot 'Метка QA.png'
-$allowed = @(
-    'О программе','Техническая справка о сборке','Настройки','Перейти в режим просмотра',
-    'Войти в режим редактирования','Сканер документов','Выбрать файл','Заменить файл',
-    'Показать оригинал','Показать обработку','Страница целиком','На весь экран','Закрыть полный экран',
-    '1','2','3','↷ 90°','↶ Отменить','↷ Повторить','Проверить итоговый вид','Вернуться к редактированию',
-    'Добавить факсимиле','Печать · 40 мм','Зафиксировать','Сохранить PDF','Другой файл',
-    'Конвертер файлов','Добавить файлы','Выбрать папку','Обработка документа','Объединение файлов'
-)
+param([ValidatePattern('^[0-9a-f]{40}$')][string]$Revision = $env:CANDIDATE_COMMIT,
+      [switch]$LibraryOnly)
 
-function Read-ScannerHashes {
+# Dot-source this function only when the caller intends to start a test.
+function Initialize-ScannerTest([switch]$Extra) {
+    $ErrorActionPreference = 'Stop'
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
+        $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
+        !$Revision -or $Revision -ne $env:CANDIDATE_COMMIT) {
+        throw 'Only run on an isolated GitHub Windows runner after upgrading the candidate'
+    }
+    $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
+    $binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
+    $mainData = Join-Path $base 'ProductData'
+    $attachment = Join-Path $mainData 'staff\attachments\qa-proof.txt'
+    $testRoot = Join-Path $base 'ScannerNative'
+    if ($Extra) {
+        $parent = Get-Item -LiteralPath $testRoot -Force
+        if (!$parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Missing or redirected ScannerNative root'
+        }
+        $testRoot = Join-Path $testRoot 'Extra'
+    }
+    if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or
+        !(Test-Path -LiteralPath $attachment -PathType Leaf) -or
+        [IO.File]::ReadAllText($attachment) -cne 'Свидетельство № 001. Учебный набор' -or
+        (Test-Path -LiteralPath $testRoot) -or
+        (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) {
+        throw 'An unused scanner directory and a closed installed upgrade session are required'
+    }
+    . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+    $descendants = [Windows.Automation.TreeScope]::Descendants
+    $button = [Windows.Automation.ControlType]::Button
+    $image = [Windows.Automation.ControlType]::Image
+    $openTitle = 'Выберите PDF, DOCX, JPEG и PNG'
+    $saveTitle = 'Сохранить обработанный PDF'
+    $source = Join-Path $testRoot 'Три страницы.pdf'
+    $stamp = Join-Path $testRoot 'Метка QA.png'
+    $allowed = @(
+        'О программе','Техническая справка о сборке','Настройки','Перейти в режим просмотра',
+        'Войти в режим редактирования','Сканер документов','Выбрать файл','Заменить файл',
+        'Показать оригинал','Показать обработку','Страница целиком','На весь экран','Закрыть полный экран',
+        '1','2','3','↷ 90°','↶ Отменить','↷ Повторить','Проверить итоговый вид','Вернуться к редактированию',
+        'Добавить факсимиле','Печать · 40 мм','Зафиксировать','Сохранить PDF','Другой файл',
+        'Конвертер файлов','Добавить файлы','Выбрать папку','Обработка документа','Объединение файлов'
+    )
+}
+
+function Read-ScannerHashes([string[]]$Sources = @($source, $stamp)) {
     $db = @(Get-ChildItem -LiteralPath $mainData -File -Recurse -Filter 'data.sqlite3' | Sort-Object FullName)
     if ($db.Count -lt 7) { throw 'Upgrade database fixture is incomplete' }
-    foreach ($path in @($db.FullName) + @($attachment, $source, $stamp)) {
+    foreach ($path in @($db.FullName) + @($attachment) + $Sources) {
         $path + '=' + (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     }
 }
@@ -260,7 +272,7 @@ function Assert-ScanOwner($Node) {
 }
 function Invoke-Scan([string]$Name) {
     if ($Name -cnotin $allowed) { throw "Unapproved scanner action: $Name" }
-    $kind = if ($Name -match '^[123]$') { $button } else { $null }
+    $kind = if ($Name -match '^[1234]$') { $button } else { $null }
     $node = Wait-ScanNode $Name $kind -Enabled $true
     Assert-ScanOwner $node
     $pattern = $null
@@ -456,14 +468,24 @@ function Test-ScanDocument {
     Write-ScanEvent 'cancel-converter-pickers-twice-and-retain-page'
 }
 
-function Test-ScanSession([string]$Mode) {
+function Test-ScanSession([string]$Mode, [scriptblock]$Run = { Test-ScanDocument }, [switch]$Restart) {
     if (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) { throw 'Previous application still running' }
     $webProcesses = @{}
-    $sessionName = if ($scenario -eq 'ocr') { $Mode } else { "$Mode-raster" }
+    $sessionName = if ($scenario -eq 'ocr') { $Mode } else { "$Mode-$scenario" }
     $folder = Join-Path $testRoot $sessionName
     $env:SBK_TOOLS_WORKSPACE = Join-Path $folder 'ProductData'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $folder 'BrowserProfile'
-    New-Item -ItemType Directory -Path $folder,$env:SBK_TOOLS_WORKSPACE,$env:WEBVIEW2_USER_DATA_FOLDER | Out-Null
+    $paths = @($folder, $env:SBK_TOOLS_WORKSPACE, $env:WEBVIEW2_USER_DATA_FOLDER)
+    if ($Restart) {
+        foreach ($path in $paths) {
+            $item = Get-Item -LiteralPath $path -Force
+            if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Missing or redirected scanner profile on restart'
+            }
+        }
+    } else {
+        New-Item -ItemType Directory -Path $paths | Out-Null
+    }
     $outputPath = Join-Path $folder 'Проверено.pdf'
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
@@ -495,7 +517,7 @@ function Test-ScanSession([string]$Mode) {
         }
         Set-ScanRole $Mode
         Write-ScanEvent 'isolated-start' 'pass' @{ elapsedMs=$clock.ElapsedMilliseconds; pid=$app.Id }
-        Test-ScanDocument
+        & $Run
     } catch {
         $failure = $_
         Write-ScanEvent 'document' 'error' @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$_.Exception.Message; trace=$_.ScriptStackTrace }
@@ -516,6 +538,8 @@ function Test-ScanSession([string]$Mode) {
     }
 }
 
+if ($LibraryOnly) { return }
+. Initialize-ScannerTest
 $previous = @{}
 foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key,'Process')

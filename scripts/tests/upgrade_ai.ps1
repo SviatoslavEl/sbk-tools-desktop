@@ -152,10 +152,10 @@ function Set-AiValue([string]$Label, [string]$Value) {
 }
 function Send-AiKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focus) {
     $keys = @{ Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Enter='{ENTER}'; Esc='{ESC}'
-        End='{END}'; Left='{LEFT}'; Right='{RIGHT}'; Backspace='{BACKSPACE}'; Up='{UP}' }
+        End='{END}'; Left='{LEFT}'; Right='{RIGHT}'; Backspace='{BACKSPACE}'; Home='{HOME}' }
     $valid = ($Kind -eq $edit -and $Label -eq $search -and $Key -in @('End','Left','Right','Backspace')) -or
         ($Kind -eq $edit -and $Label -in @($projectName,$chatName) -and $Key -eq 'Esc') -or
-        ($Kind -eq $combo -and $Label -eq $move -and $Key -eq 'Up') -or
+        ($Kind -eq $combo -and $Label -eq $move -and $Key -eq 'Home') -or
         ($Kind -eq $combo -and $Label -eq 'Сохранённые подключения' -and $Key -eq 'BackTab') -or
         ($Kind -eq $button -and $Label -in @('Настроить подключение','Свернуть подключение','Новый чат',
             'Новый проект','Чаты','Создать проект','Действия с открытым чатом',$closeChat) -and
@@ -171,6 +171,7 @@ function Send-AiKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focu
     }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (!$item.Current.HasKeyboardFocus -and $timer.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 60 }
+    if ($Label -eq $move) { Start-Sleep -Milliseconds 100 }
     Assert-AiChild
     if (!$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled -or [AiTestFocus]::GetForegroundWindow() -ne $handle) {
         throw "Blocked $Key without focus on $Label in test child"
@@ -281,6 +282,23 @@ function Open-AiActions([string]$Title) {
     Invoke-AiNode "Действия: $Title"
     Assert-AiValue $chatName $Title
     $null = Wait-AiNode 'Переименовать' $button -Enabled $false
+    # Allow the portal to finish moving focus before acting on its controls.
+    Start-Sleep -Milliseconds 140
+    Assert-AiValue $chatName $Title
+}
+function Wait-AiActionsClosed([string]$Action) {
+    try { Wait-AiNode $closeChat $button -Gone }
+    catch {
+        Assert-AiChild
+        $phase = $_.Exception.Message
+        $focused = $window.FindFirst($scope, [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true))
+        $control = 'other'
+        if ($focused -and $focused.Current.Name -in @($move,$closeChat,$chatName,'Переименовать','Архивировать чат')) {
+            $control = $focused.Current.Name
+        }
+        throw "AI action=$Action, focused=$control, $phase"
+    }
 }
 function Test-AiSearch([bool]$Editor) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -324,21 +342,23 @@ function Test-AiSeries([bool]$Editor) {
         Set-AiValue $chatName $renamed
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Invoke-AiNode 'Переименовать'
-        Wait-AiNode $closeChat $button -Gone
+        Wait-AiActionsClosed "rename row $($position+1)"
         Assert-AiValue $composer $title
         Assert-AiValue $search ''
         $changed = @($remaining | ForEach-Object { if ($_ -ceq $title) { $renamed } else { $_ } })
         Assert-AiRows ($changed + $longTitles)
         $saveMs = $clock.ElapsedMilliseconds
+        Write-Host "PASS AI editor=$Editor row=$($position+1) rename, full order, unfiltered list and original text"
         Open-AiActions $renamed
-        # The only option before this project is "Без проекта".
-        Send-AiKey $move Up $combo -Focus
-        Wait-AiNode $closeChat $button -Gone
+        # Home selects the explicit first option ("Без проекта") regardless of the previous index.
+        Send-AiKey $move Home $combo -Focus
+        Wait-AiActionsClosed "move row $($position+1)"
         Assert-AiRows @($renamed)
         Assert-AiValue $composer $title
+        Write-Host "PASS AI editor=$Editor row=$($position+1) moved into unassigned folder with the same text"
         Open-AiActions $renamed
         Invoke-AiNode 'Архивировать чат'
-        Wait-AiNode $closeChat $button -Gone
+        Wait-AiActionsClosed "archive row $($position+1)"
         $null = Wait-AiNode 'Пока нет чатов'
         Assert-AiRows @()
         Invoke-AiNode 'Архив чатов'
@@ -347,6 +367,7 @@ function Test-AiSeries([bool]$Editor) {
         $null = Wait-AiNode 'Чат в архиве'
         $null = Wait-AiNode $title
         Wait-AiNode $composer $edit -Gone
+        Write-Host "PASS AI editor=$Editor row=$($position+1) archived, text retained, input hidden"
         Invoke-AiNode 'Вернуть из архива'
         Assert-AiValue $composer $title
         Assert-AiRows @($renamed)
@@ -375,7 +396,7 @@ function Test-AiArchive([bool]$Restart) {
         Add-AiDraft $archived
         Open-AiActions $archived
         Invoke-AiNode 'Архивировать чат'
-        Wait-AiNode $closeChat $button -Gone
+        Wait-AiActionsClosed 'archive before restart'
         Assert-AiRows $longTitles
     }
     Invoke-AiNode 'Архив чатов'

@@ -6,7 +6,7 @@ function Invoke-UpgradeFileDialog {
         [Parameter(Mandatory)][int]$Child,
         [Parameter(Mandatory)][IntPtr]$Handle,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Title,
-        [Parameter(Mandatory)][ValidateSet('Open','Save','Cancel')][string]$Action,
+        [Parameter(Mandatory)][ValidateSet('Open','Save','Cancel','Folder')][string]$Action,
         [string]$Path
     )
     $ErrorActionPreference = 'Stop'
@@ -19,6 +19,17 @@ function Invoke-UpgradeFileDialog {
     if (!$process -or $process.Path -ne (Join-Path $base 'App\SBK-Tools-Fast.exe') -or
         $Handle -eq [IntPtr]::Zero -or $process.MainWindowHandle -ne $Handle) {
         throw 'BLOCKED dialog: unexpected owner process or window'
+    }
+    function Assert-EmptyScannerOutput {
+        $prefix = (Join-Path $base 'ScannerNative\Extra') + '\'
+        if (!$Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'BLOCKED dialog: folder outside the scanner test'
+        }
+        $outDir = [IO.DirectoryInfo]::new($Path)
+        if (!$outDir.Exists -or ($outDir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ($outDir.GetFileSystemInfos().Length -ne 0)) {
+            throw 'BLOCKED dialog: expected a new empty local test folder'
+        }
     }
     if ($Action -ne 'Cancel') {
         if (!$Path -or ![IO.Path]::IsPathRooted($Path) -or [IO.Path]::GetFullPath($Path) -cne $Path -or
@@ -44,6 +55,8 @@ function Invoke-UpgradeFileDialog {
             if (!$file -or $file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                 throw 'BLOCKED dialog: expected a regular test input file'
             }
+        } elseif ($Action -eq 'Folder') {
+            Assert-EmptyScannerOutput
         } elseif (Test-Path -LiteralPath $Path) {
             throw 'BLOCKED dialog: refusing to overwrite an existing output'
         }
@@ -224,7 +237,7 @@ public static class UpgradeDialogOwner {
         $node = Get-DialogControl $Id $kind
         if ($node -and $node.Current.ProcessId -eq $Child -and !$node.Current.IsOffscreen) { return $node }
         # The DirectUI host on recent Windows builds can name these buttons instead of giving them numeric IDs.
-        $names = if ($Id -eq '2') { @('Cancel','Отмена') } elseif ($Action -eq 'Save') { @('Save','Сохранить') } else { @('Open','Открыть') }
+        $names = if ($Id -eq '2') { @('Cancel','Отмена') } elseif ($Action -eq 'Save') { @('Save','Сохранить') } elseif ($Action -eq 'Folder') { @('Select Folder','Выбор папки','Выбрать папку') } else { @('Open','Открыть') }
         $test = [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ControlTypeProperty, $kind)
         $buttons = @($dialog.FindAll($scope,$test) | Where-Object {
@@ -292,6 +305,7 @@ public static class UpgradeDialogOwner {
                 throw 'BLOCKED dialog: native file-name readback mismatch'
             }
             Write-Host "Owned dialog $Action file-name readback matched (pid=$Child, native=$(!$fileName))"
+            if ($Action -eq 'Folder') { Assert-EmptyScannerOutput }
             if ($Action -eq 'Save' -and (Test-Path -LiteralPath $Path)) { throw 'BLOCKED dialog: output now exists' }
         }
         $verifyDelayedZip = $false

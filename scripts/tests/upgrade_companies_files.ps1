@@ -49,6 +49,7 @@ function Test-CompanyFileLimits {
     $unsupported = if ($env:CANDIDATE_COMMIT -in @(
         '7b8c091e35e9bb99a89747cb716db1156c6fcb54',
         '2562075b673213a8d8893377e5160f19f77d47b1',
+        'ed9289daceb0df2bbb4d1e85927c406d39d8bc4c',
         '013a3fe84ec570837778c9b91f2e27db3b7a5ff3'
     )) {
         'Не удалось прикрепить «Неверный.txt» — Error: Неподдерживаемый формат'
