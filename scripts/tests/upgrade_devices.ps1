@@ -23,14 +23,16 @@ function Test-DeviceInputs([ValidateSet('editor','viewer')][string]$Role) {
     if ($toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne
         [Windows.Automation.ToggleState]::Off) { throw 'RustDesk autostart should be off on the disposable machine' }
     $null = Wait-AccessItem 'Запустить RustDesk' -Gone
-    $null = Send-AccessKey 'Обновить статус' Space
+    Invoke-AccessButton 'Обновить статус'
     Assert-AccessText @('Клиент не запущен') @('Проверяем клиент…')
-    $null = Send-AccessKey 'Выбрать RustDesk.exe' Enter
+    Invoke-AccessButton 'Выбрать RustDesk.exe'
     Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title 'Выберите ваш клиент RustDesk для Windows' -Action Cancel
     $null = Wait-AccessItem 'Выбрать RustDesk.exe'
     $null = Wait-AccessItem 'Запускать RustDesk вместе с СБК' $check $false
     Assert-AccessText @('Клиент не запущен') @('Проверяем клиент…','Изменить файл')
     Write-Host "PASS devices $Role status refresh and cancel executable picker, autostart off and unavailable"
+    Test-AccessTab 'Выбрать RustDesk.exe' 'Обновить статус' Tab
+    Test-AccessTab 'Обновить статус' 'Выбрать RustDesk.exe' BackTab
     Test-AccessTab 'RustDesk' 'EnotDesk' Tab
     $null = Send-AccessKey 'EnotDesk' Space
     Assert-AccessText @('Разовая помощь · EnotDesk') @('Проверяем состояние окна…')

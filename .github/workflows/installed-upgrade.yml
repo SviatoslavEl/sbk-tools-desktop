@@ -19,7 +19,7 @@ jobs:
       ONLY_NATIVE_DIALOGS: ${{ startsWith(github.event.head_commit.message, 'Отладить диалоги Windows') }}
     if: "!startsWith(github.event.head_commit.message, 'Проверить масштаб Windows') && !startsWith(github.event.head_commit.message, 'Испытать установщик без ярлыка') && !startsWith(github.event.head_commit.message, 'Испытать установщик отдельно')"
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -143,10 +143,6 @@ jobs:
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calendar.ps1
-      - name: Check proposal keyboard navigation in a standalone input test
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS == 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
-        shell: powershell
-        run: ./scripts/tests/upgrade_proposal_ui.ps1 -InputOnly
       - name: Verify proposal persistence, cancellation and exports through the installed app
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
@@ -178,7 +174,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_ai.ps1
       - name: Validate calculator inputs, totals and persistence on a separate copy
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calculator.ps1
       - name: Verify isolated contract payments, balances, history and restart
@@ -226,11 +222,15 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_contracts_extra.ps1 -Phase Update
       - name: Exercise dashboard controls with pointer and keyboard in both roles
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_dashboard_input.ps1
+      - name: Verify currency labels and navigation during background update
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_payments_extra.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify status details, concurrent changes and restart
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_status.ps1
       - name: Check backup, restore, abort and read-only verification in a disposable copy

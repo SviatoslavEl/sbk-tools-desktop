@@ -147,7 +147,8 @@ function Assert-AccessText([string[]]$Present,[string[]]$Absent=@()) {
 function Invoke-AccessButton([string]$Label) {
     if ($Label -cnotin @('О программе','Настройки','Рабочая папка','Резервные копии','Закрепить',
         'Перейти в режим просмотра','Войти в режим редактирования',$restore,$create,'Проверить','Отмена',
-        'Дополнительная папка автокопий','Сохранить общую политику','Проверить файл')) { throw 'Unexpected access command' }
+        'Дополнительная папка автокопий','Сохранить общую политику','Проверить файл',
+        'Обновить статус','Выбрать RustDesk.exe')) { throw 'Unexpected access command' }
     $item = Wait-AccessItem $Label
     $pattern = $null
     Assert-AccessWindow

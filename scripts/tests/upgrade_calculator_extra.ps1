@@ -26,33 +26,51 @@ function Test-CalculatorCopies {
     if ($failures.Count) { throw ($failures -join ' | ') }
 }
 
+$calculatorSteps = @('1. Задача','2. Расходы','3. Условия','4. Конкуренты','5. Итог')
+
+function Select-CalculatorStepFromHint([ValidateRange(1,5)][int]$Hint, [ValidateRange(1,5)][int]$Step, [switch]$FocusHint) {
+    # WebView2 may report IsKeyboardFocusable=False on every untouched button
+    # after loading a record. Walk the real tab order from the hint immediately
+    # after the five buttons. Never send a key to an unexpected focused node.
+    Send-CalculatorKey "Подсказка к шагу $Hint" BackTab $null -Focus:$FocusHint
+    for ($j = $calculatorSteps.Count; $j -gt $Step; $j--) {
+        Send-CalculatorKey $calculatorSteps[$j-1] BackTab
+    }
+    Send-CalculatorKey $calculatorSteps[$Step-1] Enter
+    $null = Wait-CalculatorNode "Подсказка к шагу $Step" $null $true
+}
+
 function Test-CalculatorHints([string]$Role) {
-    $steps = @('1. Задача','2. Расходы','3. Условия','4. Конкуренты','5. Итог')
     $tips = @('Укажите себестоимость, включён ли в неё НДС','Добавьте логистику, комиссию площадки',
         'Если есть агент, соисполнители, валютные закупки','При наличии предложений конкурентов',
         'Проверьте цену, прибыль и предупреждения')
     # Escape has just returned focus to the closed menu. Use its actual Tab
     # successor instead of asking UIA to refocus the already selected step.
     Send-CalculatorKey 'Действия с расчётом' Tab $null
-    for ($i = 0; $i -lt $steps.Count; $i++) {
+    for ($i = 0; $i -lt $calculatorSteps.Count; $i++) {
         $summary = "Подсказка к шагу $($i+1)"
         if ($i -eq 0) {
             # Send-CalculatorKey checks focus, enablement, foreground HWND and
             # the process before Enter. No fallback to a different step.
-            Send-CalculatorKey $steps[$i] Enter
+            Send-CalculatorKey $calculatorSteps[$i] Enter
+            $null = Wait-CalculatorNode $summary $null $true
             Write-Host "PASS calculator $Role Tab from the dismissed actions menu reached the task step"
         } else {
-            Send-CalculatorKey $steps[$i] Enter -Focus
+            Select-CalculatorStepFromHint $i ($i+1)
         }
-        $null = Wait-CalculatorNode $summary $null $true
         Assert-CalculatorText @($tips[$i]) -Gone
-        Send-CalculatorKey $summary Enter $null -Focus
+        # Enter keeps focus on the selected step. Walk forward to the hint
+        # through all remaining steps and check HasKeyboardFocus on each one.
+        for ($j = $i; $j -lt $calculatorSteps.Count; $j++) {
+            Send-CalculatorKey $calculatorSteps[$j] Tab
+        }
+        Send-CalculatorKey $summary Enter $null
         Assert-CalculatorText @($tips[$i])
         Send-CalculatorKey $summary Space $null
         Assert-CalculatorText @($tips[$i]) -Gone
         Write-Host "PASS calculator $Role hint $($i+1) opened with Enter, correct text, closed with Space"
     }
-    Invoke-CalculatorNode '1. Задача'
+    Select-CalculatorStepFromHint 5 1
     Test-CalculatorField $nameField $title
     Test-CalculatorField $cost '25 000,4'
     Test-CalculatorField $offer '183 000,61'
@@ -174,7 +192,7 @@ function Test-CalculatorExchange([ValidateSet('viewer','editor')][string]$Role) 
     Invoke-CalculatorPicker 'Импорт' Cancel
     Test-CalculatorField $nameField $title
     Assert-CalculatorText $current
-    Send-CalculatorKey '5. Итог' Enter -Focus
+    Select-CalculatorStepFromHint 1 5 -FocusHint
     Invoke-CalculatorPicker 'Экспортировать результат' Cancel
     Assert-CalculatorText $current
     Test-CalculatorData cancel $Role

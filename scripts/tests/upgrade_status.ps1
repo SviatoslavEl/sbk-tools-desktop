@@ -342,14 +342,25 @@ function Send-StatusKey([string]$Label,[ValidateSet('Enter','Space','Tab','BackT
         }
         $item.SetFocus()
     }
+    # WebView2 can replace the focused node during navigation. Verify the
+    # actual live target without setting focus on an expected Tab destination.
+    $expected = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Label),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true))
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $stable = 0
     do {
         Start-Sleep -Milliseconds 90
         Assert-StatusWindow
-        if ($item.Current.HasKeyboardFocus -and $item.Current.IsEnabled -and [SbkStatusWindow]::GetForegroundWindow() -eq $handle) {
-            $stable++
-        } else { $stable = 0 }
+        try {
+            $active = $item
+            if (!$active -or !$active.Current.HasKeyboardFocus) { $active = $window.FindFirst($scope,$expected) }
+            if ($active -and $active.Current.Name -ceq $Label -and (!$Kind -or $active.Current.ControlType -eq $Kind) -and
+                $active.Current.HasKeyboardFocus -and $active.Current.IsEnabled -and
+                [SbkStatusWindow]::GetForegroundWindow() -eq $handle) {
+                $stable++
+            } else { $stable = 0 }
+        } catch [Windows.Automation.ElementNotAvailableException] { $stable = 0; $item = $null }
     } while ($stable -lt 3 -and $timer.ElapsedMilliseconds -lt 4000)
     if ($stable -lt 3) { throw "BLOCKED $Key without stable focus on $Label" }
     [Windows.Forms.SendKeys]::SendWait($keys[$Key])
@@ -602,6 +613,68 @@ function Test-StatusReadback([string]$Mode,[int]$Expected) {
     Test-StatusData $Mode
     Write-Host "PASS status $Mode confirmed decision filter, exactly one disclosure, expected rights"
 }
+function Assert-StatusBuild {
+    $label = 'Техническая справка о сборке'
+    $edit = [Windows.Automation.ControlType]::Edit
+    $query = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Информация о сборке'),
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$edit))
+    Invoke-StatusAction 'О программе'
+    $null = Wait-StatusItem 'Открыть справку: О программе'
+    $null = Wait-StatusItem 'Скопировать информацию о сборке' $button $true
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $method = 'already open'
+    $closed = 0
+    $state = 'Unavailable'
+    do {
+        Assert-StatusWindow
+        try {
+            $fields = $window.FindAll($scope,$query)
+            if ($fields.Count -gt 1) { throw 'Ambiguous status build identity' }
+            if ($fields.Count -eq 1) {
+                $field = $fields[0]
+                $pattern = $null
+                if ($field.Current.IsEnabled -and $field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
+                    $value = $pattern.Current
+                    if ($value.Value) {
+                        $lines = $value.Value -split '\r?\n'
+                        if (!$value.IsReadOnly -or "Сборка: $version" -cnotin $lines -or
+                            "Ревизия: $env:CANDIDATE_COMMIT" -cnotin $lines -or
+                            'Вариант: установочный Windows' -cnotin $lines) {
+                            throw 'Unexpected installed status candidate version or revision'
+                        }
+                        Write-Host "PASS status read-only installed build identity via $method"
+                        return
+                    }
+                }
+            } else {
+                $summary = Wait-StatusItem $label $null $true -Focusable
+                $expand = $null
+                $state = 'Unavailable'
+                if ($summary.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand)) {
+                    $state = $expand.Current.ExpandCollapseState.ToString()
+                }
+                # Never toggle an open summary while its Edit node is still
+                # being published. Only the read-only build gate can use UIA
+                # Expand. The status keyboard tests still send each key once.
+                if ($state -eq 'Expanded') { $closed = 0 }
+                else { $closed++ }
+                if ($closed -ge 3 -and $method -eq 'already open') {
+                    if ($state -in @('Collapsed','PartiallyExpanded')) {
+                        $expand.Expand()
+                        $method = 'UIA Expand'
+                    } elseif ($state -in @('Unavailable','LeafNode')) {
+                        $method = 'focused Enter'
+                        Send-StatusKey $label Enter
+                    }
+                    $closed = 0
+                }
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] { $closed = 0 }
+        Start-Sleep -Milliseconds 120
+    } while ($timer.ElapsedMilliseconds -lt 15000)
+    throw "Status build field unavailable, disclosure=$state method=$method restart=$Restart"
+}
 function Start-StatusSession([switch]$Restart) {
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
@@ -616,14 +689,7 @@ function Start-StatusSession([switch]$Restart) {
         $handle = $app.MainWindowHandle
         $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
         $null = Wait-StatusItem $editor $button
-        Invoke-StatusAction 'О программе'
-        Send-StatusKey 'Техническая справка о сборке' Enter
-        $field = Wait-StatusItem 'Информация о сборке' ([Windows.Automation.ControlType]::Edit)
-        $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current
-        $lines = $value.Value -split '\r?\n'
-        if (!$value.IsReadOnly -or "Сборка: $version" -cnotin $lines -or "Ревизия: $env:CANDIDATE_COMMIT" -cnotin $lines) {
-            throw 'Unexpected status candidate version or revision'
-        }
+        Assert-StatusBuild
         Invoke-StatusAction 'Настройки'
         Assert-StatusText @('Общая рабочая папка',$workspace)
         Write-Host "PASS status isolated profile, installed $version $env:CANDIDATE_COMMIT restart=$Restart"
