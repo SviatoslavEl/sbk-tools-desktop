@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -88,11 +89,15 @@ def inspect_pdf(path, expected, original=None):
     return dict(pages=expected, colors=markers, sha256=before)
 
 
-def inspect_images(folder, action):
+def inspect_images(folder, action, repeat=False):
     extension, dpi = FORMATS[action]
     stem = Path(INPUTS[0]).stem
     names = [f"{stem} \u2014 конвертация \u2014 стр. {page}.{extension}" for page in (1, 2)]
-    require(folder.resolve(strict=True) == folder and sorted(p.name for p in folder.iterdir()) == names,
+    expected = names.copy()
+    if repeat:
+        names = [f"{Path(name).stem} (2).{extension}" for name in names]
+        expected.extend(names)
+    require(folder.resolve(strict=True) == folder and sorted(p.name for p in folder.iterdir()) == sorted(expected),
             "Missing page, unexpected filename, extra file or redirected output folder")
     # Each source page is 288 x 396 PDF points. PDFium rounds the scaled
     # viewport up, including a fractional last pixel at 150 and 300 dpi.
@@ -139,10 +144,40 @@ def create_actions(root):
 def inspect_batch(folder, complete):
     expected = list(QUEUE.items())[:3 if complete else 1]
     outputs = [folder / f"{stem} \u2014 обработано.pdf" for stem, _ in expected]
-    require(folder.resolve(strict=True) == folder and set(folder.iterdir()) == set(outputs),
-            "Unexpected or unfinished batch files")
+    require(folder.resolve(strict=True) == folder, "Redirected batch folder")
+    files = set(folder.iterdir())
+    require(files == set(outputs), f"Unexpected or unfinished batch files: {len(files)} entries, "
+            f"{sum(p.suffix == '.pdf' for p in files)} PDF, {sum(p.suffix == '.part' for p in files)} part")
     return [dict(name=path.name, **inspect_pdf(path, order))
             for path, (_, order) in zip(outputs, expected, strict=True)]
+
+
+def inspect_cancelled(folder, scratch):
+    """Diagnose a forced stop independently of the strict no-leftovers assertion."""
+    require(folder.resolve(strict=True) == folder and scratch.resolve(strict=True) == scratch,
+            "Redirected batch folder or worker temporary root")
+    first = folder / "01 QA \u2014 обработано.pdf"
+    parts = set(folder.iterdir()) - {first}
+    journals = scratch / "ScanDocument-private"
+    require(journals.resolve() == journals, "Redirected journal directory")
+    pending = set(journals.glob("PendingOutput-*.journal"))
+    state = dict(first=inspect_pdf(first, [1]), partCount=len(parts), pendingJournals=len(pending),
+                 registered=False, partBytes=0)
+    if not parts:
+        return state
+    require(len(parts) == 1, f"Unexpected extra entries after cancel: {len(parts)}")
+    part, = parts
+    match = re.fullmatch(r"\.02 QA \u2014 обработано\.pdf\.scandocument-([1-9]\d*)-([a-f0-9]{32})\.part", part.name)
+    require(match and part.resolve(strict=True) == part and part.is_file(),
+            f"Unexpected output after cancel, extension {part.suffix!r}")
+    journal = journals / f"PendingOutput-{match[1]}-{match[2]}.journal"
+    state["partBytes"] = part.stat().st_size
+    if pending == {journal} and journal.resolve(strict=True) == journal and journal.is_file():
+        require(journal.stat().st_size <= 32768, "Invalid batch journal size")
+        # Never follow a path supplied by a journal. Only compare with this test's known part.
+        recorded = journal.read_text(encoding="utf-8").removeprefix("\\\\?\\")
+        state["registered"] = Path(recorded) == part
+    return state
 
 
 def inspect_mark(target):
@@ -180,8 +215,18 @@ def check(root, action, mode):
     if action == "actions":
         return create_actions(root)
     require(mode in ("viewer", "editor"), "Unexpected test role")
-    if action in ("partial", "complete"):
-        return inspect_batch(root / f"{mode}-batch" / "Пакет", action == "complete")
+    if action in ("cancelled", "partial", "complete"):
+        folder = root / f"{mode}-batch" / "Пакет"
+        scratch = root / f"BatchTemp-{mode}"
+        if action == "cancelled":
+            return inspect_cancelled(folder, scratch)
+        proof = inspect_batch(folder, action == "complete")
+        journals = scratch / "ScanDocument-private"
+        require(journals.resolve() == journals and not any(journals.glob("PendingOutput-*.journal")),
+                "Journal remains after batch processing")
+        return proof
+    if action == "print":
+        return inspect_pdf(root / f"{mode}-print" / "Проверка отмены.pdf", [1, 2])
     if action in ("marked", "recovered", "templates"):
         folder = root / f"{mode}-marks"
         if action == "templates":
@@ -192,6 +237,8 @@ def check(root, action, mode):
         return inspect_pdf(root / f"{mode}-merge" / name, order)
     if action in FORMATS:
         return inspect_images(root / f"{mode}-formats" / action, action)
+    if action == "repeat":
+        return inspect_images(root / f"{mode}-formats" / "jpeg", "jpeg", repeat=True)
     require(action == "convert", "Unknown operation")
     folder = root / f"{mode}-convert" / "Результаты"
     output = [folder / f"{Path(name).stem} \u2014 конвертация.pdf" for name in INPUTS[2:]]

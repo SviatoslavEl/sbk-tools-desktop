@@ -34,6 +34,60 @@ function Invoke-CompanyTwice([string]$Label) {
     Write-Host "Company second UIA invoke '$Label' at $elapsed ms ($result)"
 }
 
+function Add-CompanyCheckFailure([string]$Reason) {
+    # Keep unrelated history and archive checks running. The final SQLite check fails
+    # the entire step if an observation was missed, even if a later retry succeeds.
+    Assert-CompanyChild
+    [IO.File]::AppendAllText((Join-Path $root 'registry-errors.txt'), $Reason + [Environment]::NewLine)
+    Write-Host "FAIL companies registry: $Reason"
+}
+
+function Test-CompanyDialogText([string]$Title, [string]$Action, [string[]]$Expected) {
+    # WebView2 may expose a React label, its separator and its number as different
+    # UIA names. Use only the active dialog containing its own named close button.
+    $closeNode = Wait-CompanyNode "Закрыть окно «$Title»" $button -Enabled $true
+    $area = $closeNode
+    $tree = [Windows.Automation.TreeWalker]::ControlViewWalker
+    $anchor = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Action)
+    $found = $false
+    for ($i = 0; $i -lt 8; $i++) {
+        $area = $tree.GetParent($area)
+        if (!$area -or [Windows.Automation.Automation]::Compare($area, $window) -or
+            $area.Current.ControlType -eq [Windows.Automation.ControlType]::Document) { break }
+        if ($area.Current.Name -ceq $Title -or $area.FindFirst([Windows.Automation.TreeScope]::Descendants, $anchor)) {
+            $found = $true
+            break
+        }
+    }
+    if (!$found) {
+        Add-CompanyCheckFailure "Unable to identify dialog group: $Title"
+        return
+    }
+    $request = [Windows.Automation.CacheRequest]::new()
+    $request.Add([Windows.Automation.AutomationElement]::NameProperty)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-CompanyChild
+        $active = $request.Activate()
+        try { $nodes = $area.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) }
+        finally { $active.Dispose() }
+        $names = @($nodes | ForEach-Object { $_.Cached.Name } | Where-Object { $_ })
+        $text = ($names -join ' ') -replace '\s+', ' '
+        $missing = @($Expected | Where-Object {
+            # Token boundaries prevent accepting 10 or 11 for an expected count of 1.
+            $text -cnotmatch ('(?<!\S)' + [regex]::Escape(($_ -replace '\s+', ' ')) + '(?!\S)')
+        })
+        if (!$missing.Count) {
+            Write-Host "PASS company dialog '$Title' text: $(($Expected -join ' | ').Replace($root,'<fixture>'))"
+            return
+        }
+        Start-Sleep -Milliseconds 120
+    } while ($timer.ElapsedMilliseconds -lt 4000)
+    $details = ($names -join ' | ').Replace($root, '<fixture>')
+    Write-Host "Company UIA nodes: $($details.Substring(0, [Math]::Min(850, $details.Length)))"
+    Add-CompanyCheckFailure "Missing in '$Title': $(($missing -join ', ').Replace($root,'<fixture>'))"
+}
+
 function Test-CompanySelectionExport([bool]$Editor) {
     $box = [Windows.Automation.ControlType]::CheckBox
     $label = 'Выгрузить в Excel'
@@ -58,24 +112,32 @@ function Test-CompanySelectionExport([bool]$Editor) {
     }
     Invoke-CompanyNode $submit
     Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $label -Action Save -Path $path
-    $null = Wait-CompanyNode 'Выгружено компаний · 1'
-    $null = Wait-CompanyNode $path
-    $null = Wait-CompanyNode 'Открыть папку' $button -Enabled $true
+    # The native writer renames the completed .part file atomically. Check its
+    # bytes and selection before any receipt assertion, including on UI failure.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!(Test-Path -LiteralPath $path -PathType Leaf) -and $timer.ElapsedMilliseconds -lt 8000) {
+        Assert-CompanyChild
+        Start-Sleep -Milliseconds 100
+    }
     Test-CompanyData $mode
+    Test-CompanyDialogText 'Контрагенты в Excel' 'Открыть папку' @('Выгружено компаний · 1', $path)
+    try { $null = Wait-CompanyNode 'Открыть папку' $button -Enabled $true }
+    catch {
+        if (!$_.Exception.Message.StartsWith('Companies UIA timeout: Открыть папку ')) { throw }
+        Add-CompanyCheckFailure "$mode export: missing enabled folder button"
+    }
     Invoke-CompanyNode 'Закрыть окно «Контрагенты в Excel»'
     Invoke-CompanyNode 'Снять выбор'
     Wait-CompanyNode 'В архив выбранные (1)' $button -Gone
-    Write-Host "PASS company $mode export: one selected ID from two rows, contact permissions and XLSX contents"
+    Write-Host "PASS company $mode export dialog closed and selection cleared"
 }
 
 function Test-CompanyHistory([bool]$Editor) {
     $title = "История изменений: $customer"
     $restore = 'Восстановить это состояние'
     Invoke-CompanyNode $title
-    $null = Wait-CompanyNode 'Отличия от текущей карточки: 1'
-    $null = Wait-CompanyNode 'Контакт'
-    $null = Wait-CompanyNode 'Учебный контакт QA-0107'
     $null = Wait-CompanyNode $restore $button -Enabled $Editor
+    Test-CompanyDialogText $title $restore @('Отличия от текущей карточки: 1', 'Контакт', 'Учебный контакт QA-0107')
     if ($Editor) {
         Invoke-CompanyNode $restore
         $null = Wait-CompanyNode 'Вернуть сохранённое состояние?'
@@ -95,7 +157,7 @@ function Test-CompanyHistory([bool]$Editor) {
         Invoke-CompanyNode $close
         Wait-CompanyNode $close $button -Gone
     }
-    Write-Host "PASS company history: contact diff and restore permission, editor=$Editor"
+    Write-Host "PASS company history: restore permission, editor=$Editor"
 }
 
 function Test-CompanyArchive {

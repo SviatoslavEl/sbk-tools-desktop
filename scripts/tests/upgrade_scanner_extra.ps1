@@ -22,8 +22,8 @@ $mergeTitle = 'Выберите файлы в порядке объединен�
 $folderTitle = 'Выберите папку для результатов конвертации'
 $textKind = [Windows.Automation.ControlType]::Text
 
-function Read-ExtraResult([ValidateSet('create','two','three','convert','png','jpeg','actions',
-                          'partial','complete','marked','recovered','templates')][string]$Action) {
+function Read-ExtraResult([ValidateSet('create','two','three','convert','png','jpeg','actions','repeat',
+                          'cancelled','partial','complete','marked','recovered','templates','print')][string]$Action) {
     $record = python -I (Join-Path $PSScriptRoot 'upgrade_scanner_extra.py') $Action $mode
     if ($LASTEXITCODE -ne 0 -or !$record) { throw "Independent file check failed: $Action" }
     return ($record | ConvertFrom-Json).result
@@ -306,6 +306,32 @@ function Test-ExtraFormats {
         $checked[$format] = $proof
         Assert-ExtraInputs
         Write-ScanEvent "extra-format-$format" 'pass' @{ files=$proof }
+    }
+    if ($Extended) {
+        $directory = Join-Path $folder 'jpeg'
+        $originalTimes = foreach ($file in $checked['jpeg']) {
+            (Get-Item -LiteralPath (Join-Path $directory $file.name)).LastWriteTimeUtc.Ticks
+        }
+        Invoke-Scan 'Конвертировать'
+        # A previous success label may still be visible while React starts the repeat.
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while (@(Get-ChildItem -LiteralPath $directory -File -Filter '*.jpg').Count -lt 4) {
+            if ($app.HasExited -or $watch.Elapsed.TotalSeconds -gt 60) { throw 'Repeated JPEG files missing' }
+            Start-Sleep -Milliseconds 160
+        }
+        Wait-ExtraText 'Сохранено файлов: 2' 30
+        $null = Wait-ScanNode 'Конвертировать' $button -Enabled $true
+        $repeat = @(Read-ExtraResult 'repeat')
+        if ($repeat.Count -ne 2) { throw 'Expected two additional JPEG files' }
+        for ($i=0; $i -lt 2; $i++) {
+            $original = $checked['jpeg'][$i]
+            $path = Join-Path $directory $original.name
+            if ((Get-Item -LiteralPath $path).LastWriteTimeUtc.Ticks -ne $originalTimes[$i] -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $original.sha256 -or
+                $repeat[$i].sha256 -ne $original.sha256) { throw 'Repeat changed a JPEG page' }
+        }
+        Assert-ExtraInputs
+        Write-ScanEvent 'extra-repeat-jpeg' 'pass' @{ files=$repeat; originalsUnchanged=$true }
     }
     Invoke-Scan 'Обработка документа'
     $command = 'Выбрать файл'

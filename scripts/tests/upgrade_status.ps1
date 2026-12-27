@@ -330,9 +330,9 @@ function Assert-StatusText([string[]]$Present,[string[]]$Absent=@()) {
     } while ($timer.ElapsedMilliseconds -lt 9000)
     throw "Status text mismatch: missing $miss unexpected $extra"
 }
-function Send-StatusKey([string]$Label,[ValidateSet('Enter','Space','Tab','BackTab','End','Down','Up')][string]$Key,
+function Send-StatusKey([string]$Label,[ValidateSet('Enter','Space','Tab','BackTab','Home','End','Down','Up')][string]$Key,
         $Kind=$null,[switch]$AlreadyFocused) {
-    $keys = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; End='{END}'; Down='{DOWN}'; Up='{UP}' }
+    $keys = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; Home='{HOME}'; End='{END}'; Down='{DOWN}'; Up='{UP}' }
     $item = Wait-StatusItem $Label $Kind $true -Focusable
     if (!$item.Current.IsKeyboardFocusable) { throw "Not keyboard focusable: $Label" }
     if (!$AlreadyFocused) {
@@ -541,6 +541,10 @@ function Test-StatusConflict {
 function Test-StatusReadback([string]$Mode,[int]$Expected) {
     $found = Open-StatusPage $Mode
     if ($found -ne $Expected) { throw "Status findings changed in $Mode, $found instead of $Expected" }
+    # A previous visit may have retained a filter. Start at the first
+    # option and check the pending count before selecting confirmed items.
+    Send-StatusKey 'Решения' Home $combo
+    Assert-StatusText @("Найдено $($Expected-1) из $Expected") @('Кадры · Раскрытие')
     Send-StatusKey 'Решения' Down $combo
     Assert-StatusText @("Найдено 1 из $Expected",'Кадры · Раскрытие','Подтверждено ·','Учебная карточка обновления') @('QA-OTHER-189','Кадры · Вложение','Кадры · Сертификат')
     $null = Wait-StatusItem 'Открыть карточку' $button $true

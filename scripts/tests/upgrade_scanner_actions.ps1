@@ -21,6 +21,26 @@ Write-ScanEvent 'extra-action-fixtures' 'pass' (Read-ExtraResult 'actions')
 Assert-ExtraInputs
 $inputs = @($inputs) + @($mark) + @($queueNames | ForEach-Object { Join-Path $queue $_ })
 $before = @(Read-ScannerHashes -Sources $inputs)
+# Report defects at the end so a failed clean-up assertion cannot hide recovery checks.
+$actionFailures = [Collections.Generic.List[string]]::new()
+
+function Start-ExtraBatchSession {
+    # Give the child its own journal directory; never inspect the runner's shared TMP.
+    $scratch = Join-Path $testRoot "BatchTemp-$mode"
+    New-Item -ItemType Directory -Path $scratch | Out-Null
+    $savedEnvironment = @{}
+    try {
+        foreach ($name in @('TMP','TEMP','TMPDIR')) {
+            $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
+            [Environment]::SetEnvironmentVariable($name,$scratch,'Process')
+        }
+        Test-ScanSession $mode -Run { Test-ExtraBatch }
+    } finally {
+        foreach ($name in $savedEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($name,$savedEnvironment[$name],'Process')
+        }
+    }
+}
 
 function Assert-QueueFolder {
     foreach ($path in @($queue,$testRoot,(Split-Path $testRoot),$base)) {
@@ -136,7 +156,22 @@ function Test-ExtraBatch {
     Wait-ExtraText 'Сохранена часть пакета' 45
     Wait-ExtraText 'Готовые результаты не изменены'
     $null = Wait-ScanNode $save $button -Enabled $true
-    $partial = @(Read-ExtraResult 'partial')
+    $pending = Read-ExtraResult 'cancelled'
+    if ($pending.partCount -or $pending.pendingJournals) {
+        Write-ScanEvent 'batch-pending-at-stop' 'observed' $pending
+        Start-Sleep -Milliseconds 1200
+        $pending = Read-ExtraResult 'cancelled'
+    }
+    if ($pending.partCount -or $pending.pendingJournals) {
+        Write-ScanEvent 'batch-immediate-cleanup' 'error' $pending
+        $actionFailures.Add("$mode batch: $($pending.partCount) part files, $($pending.pendingJournals) journals after cancel")
+        # A known temporary file must never be treated as a finished document.
+        # Keep checking the first PDF and require strict clean-up on retry.
+        $partial = @($pending.first)
+    } else {
+        $partial = @(Read-ExtraResult 'partial')
+        Write-ScanEvent 'batch-immediate-cleanup' 'pass' $pending
+    }
     if ($partial.Count -ne 1) { throw 'Unexpected partial result count' }
     $time = (Get-Item -LiteralPath $expected[0]).LastWriteTimeUtc.Ticks
     Assert-ExtraInputs
@@ -150,19 +185,30 @@ function Test-ExtraBatch {
         throw 'Retry lost or replaced a completed result'
     }
     Assert-ExtraInputs
-    Write-ScanEvent 'batch-retry' 'pass' @{ files=$complete }
+    Write-ScanEvent 'batch-retry' 'pass' @{ files=$complete; unchangedFirst=$true; noPendingFiles=$true }
     # Three completed files cause the app to show its own chooser, before
     # the system dialog. The only exit used here is the chooser's Cancel.
-    Invoke-Scan 'Печать'
-    $null = Wait-ScanNode 'Открыть окно печати' $button -Enabled $true
-    $null = Wait-ScanNode $expected[0] $textKind
-    Set-ExtraOption 'LastFile'
-    $null = Wait-ScanNode $expected[2] $textKind
-    Set-ExtraOption 'PreviousFile'
-    $null = Wait-ScanNode $expected[1] $textKind
-    Invoke-Scan 'Отмена'
-    Wait-ScanNode 'Открыть окно печати' $button -Gone
-    Write-ScanEvent 'batch-print-choice-cancelled' 'pass' @{ order=@(1,3,2) }
+    try {
+        Invoke-Scan 'Печать'
+        $null = Wait-ScanNode 'Открыть окно печати' $button -Enabled $true
+        $null = Wait-ScanNode $expected[0] $textKind
+        Set-ExtraOption 'LastFile'
+        $null = Wait-ScanNode $expected[2] $textKind
+        Set-ExtraOption 'PreviousFile'
+        $null = Wait-ScanNode $expected[1] $textKind
+        Invoke-Scan 'Отмена'
+        Wait-ScanNode 'Открыть окно печати' $button -Gone
+        Write-ScanEvent 'batch-print-choice-cancelled' 'pass' @{ order=@(1,3,2) }
+    } catch {
+        $reason = $_.Exception.Message
+        $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
+        Write-ScanEvent 'batch-print-choice-cancelled' $status @{ reason=$reason }
+        $actionFailures.Add("$mode batch chooser: $reason")
+        if (Find-ScanNode 'Открыть окно печати' $button) {
+            Invoke-Scan 'Отмена'
+            Wait-ScanNode 'Открыть окно печати' $button -Gone
+        }
+    }
     Invoke-Scan 'Другой пакет'
     for ($i=0; $i -lt 3; $i++) {
         Open-ExtraDocument 'Заменить файл' $expected[$i] $complete[$i].pages
@@ -174,57 +220,139 @@ function Test-ExtraBatch {
     Write-ScanEvent 'batch-reopened-three' 'pass' @{ files=3; pages=6 }
 }
 
-function Test-ExtraPrintCancel([string]$Pdf) {
-    # Use only the already verified result, and only on a runner with local
-    # virtual printers. No simulated keystrokes or positive button action.
+function Initialize-ExtraPrint {
+    # A WinForms modal can be owned by an invisible window and have no
+    # Process.MainWindowHandle. Search only threads of the verified child.
+    if ('ScannerPrintWindow' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public static class ScannerPrintWindow {
+    delegate bool WindowProc(IntPtr w,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(int thread,WindowProc call,IntPtr data);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr w,out int pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,StringBuilder s,int n);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr w,StringBuilder s,int n);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr w,int msg,IntPtr first,IntPtr last);
+
+    static bool IsDialog(IntPtr w,int child,bool matchTitle) {
+        int pid;
+        if(w==IntPtr.Zero || GetWindowThreadProcessId(w,out pid)==0 || pid!=child || !IsWindowVisible(w)) return false;
+        var s=new StringBuilder(128);
+        if(GetClassName(w,s,s.Capacity)==0 || s.ToString()!="#32770") return false;
+        if(!matchTitle) return true;
+        s.Clear();
+        return GetWindowText(w,s,s.Capacity)>0 && (s.ToString()=="Print" || s.ToString()=="Печать");
+    }
+    public static IntPtr Find(Process child,bool matchTitle) {
+        IntPtr found=IntPtr.Zero;
+        int count=0;
+        if(child.HasExited) return found;
+        foreach(ProcessThread thread in child.Threads) {
+            EnumThreadWindows(thread.Id,delegate(IntPtr w,IntPtr data) {
+                if(IsDialog(w,child.Id,matchTitle)) { found=w; count++; }
+                return true;
+            },IntPtr.Zero);
+        }
+        return count==1 && !child.HasExited && IsDialog(found,child.Id,matchTitle) ? found : IntPtr.Zero;
+    }
+    public static bool CloseOnly(Process child,IntPtr w) {
+        return w!=IntPtr.Zero && Find(child,true)==w && IsDialog(w,child.Id,true) &&
+            PostMessage(w,0x0010,IntPtr.Zero,IntPtr.Zero); // WM_CLOSE, never IDOK
+    }
+}
+'@
+}
+
+function Test-ExtraPrintCancel {
+    # Last, independent profile. Only a verified, freshly produced PDF on
+    # local virtual printers. No simulated keystrokes or positive button action.
     Add-Type -AssemblyName System.Drawing
     $printers = @([System.Drawing.Printing.PrinterSettings]::InstalledPrinters)
     if (!$printers.Count -or @($printers | Where-Object { $_ -notin @('Microsoft Print to PDF','Microsoft XPS Document Writer') }).Count) {
-        Write-ScanEvent 'print-dialog' 'blocked' @{ reason='No exclusively local virtual printer setup' }
-        return
+        throw 'BLOCKED no exclusively local virtual printer setup'
     }
-    if ($Pdf -ne (Join-Path $folder 'Метка.pdf') -or $app.HasExited -or
-        $app.Path -ne $binary -or (Get-CimInstance Win32_PrintJob)) { throw 'BLOCKED unexpected print test data' }
+    Initialize-ExtraPrint
+    Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
+    $pdf = Join-Path $folder 'Проверка отмены.pdf'
+    Invoke-ScanDialog 'Сохранить PDF' $saveTitle 'Save' $pdf
+    $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
+    $proof = Read-ExtraResult 'print'
+    if ($scenario -ne 'print' -or $app.HasExited -or $app.Path -ne $binary -or
+        (Get-CimInstance Win32_PrintJob)) { throw 'BLOCKED unexpected print test data' }
     $null = Wait-ScanNode $Pdf $textKind
     $beforePrint = (Get-FileHash -LiteralPath $Pdf -Algorithm SHA256).Hash
+    if ($beforePrint -ne $proof.sha256) { throw 'Unexpected PDF before print dialog' }
     $executable = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $started = Get-Date
+    $diag = @{ processSeen=$false; childVerified=$false; mainHwnd=$false; visibleDialog=$false;
+               exactDialog=$false; busy=$false; idle=$false; outcome='none'; closed=$false }
+    $responses = @{
+        'Не удалось прочитать PDF для печати. Проверьте сохранённый файл.'='invalid-pdf'
+        'Принтеры не найдены. Проверьте настройки печати в Windows.'='no-printer'
+        'Ошибка при передаче документа принтеру. Проверьте очередь печати.'='failed'
+        'Не удалось открыть системное окно печати. Откройте PDF и выберите печать в программе просмотра.'='unavailable'
+        'Печать отменена или не завершена.'='cancelled'
+        'Задание передано системе печати.'='submitted'
+    }
     Invoke-Scan 'Печать'
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $closed = $false
+    try {
     do {
         Start-Sleep -Milliseconds 180
-        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id) AND Name = 'powershell.exe'" |
+        if ($app.HasExited) { throw 'Scanner exited during print dialog' }
+        if (Find-ScanNode 'Окно печати…' $button) { $diag.busy = $true }
+        $owned = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id) AND Name = 'powershell.exe'")
+        if ($owned.Count) { $diag.processSeen = $true }
+        $children = @($owned |
             Where-Object { $_.ExecutablePath -eq $executable -and $_.CreationDate -ge $started.AddSeconds(-1) -and
-                $_.CommandLine.Contains('SBK_PRINT_PDF') -and $_.CommandLine.Contains('System.Windows.Forms.PrintDialog') })
+                $_.CommandLine -and $_.CommandLine.Contains('SBK_PRINT_PDF') -and $_.CommandLine.Contains('System.Windows.Forms.PrintDialog') })
         if ($children.Count -gt 1 -or $app.HasExited) { throw 'BLOCKED ambiguous print process' }
-        if ($children.Count -ne 1) { continue }
+        if ($children.Count -ne 1) {
+            if ($clock.ElapsedMilliseconds -gt 1200 -and (Find-ScanNode 'Печать' $button)) {
+                $diag.idle = $true
+                foreach ($name in $responses.Keys) {
+                    if (Find-ScanNode $name) { $diag.outcome = $responses[$name]; break }
+                }
+                if ($diag.outcome -ne 'none' -or $clock.ElapsedMilliseconds -gt 6000) { break }
+            }
+            continue
+        }
         $child = Get-Process -Id $children[0].ProcessId -ErrorAction SilentlyContinue
-        if (!$child -or $child.HasExited -or $child.Path -ne $executable) { continue }
-        $hwnd = $child.MainWindowHandle
+        if (!$child -or $child.HasExited -or $child.Path -ne $executable -or $child.StartTime -lt $started.AddSeconds(-1)) { continue }
+        $diag.childVerified = $true
+        if ($child.MainWindowHandle -ne [IntPtr]::Zero) { $diag.mainHwnd = $true }
+        if ([ScannerPrintWindow]::Find($child,$false) -ne [IntPtr]::Zero) { $diag.visibleDialog = $true }
+        $hwnd = [ScannerPrintWindow]::Find($child,$true)
         if ($hwnd -eq [IntPtr]::Zero) { continue }
-        $dialog = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
-        if ($dialog.Current.ProcessId -ne $child.Id -or $dialog.Current.ClassName -ne '#32770' -or
-            $dialog.Current.Name -notin @('Print','Печать') -or $dialog.Current.IsOffscreen) { continue }
-        $close = $null
-        if (!$dialog.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern,[ref]$close)) { continue }
+        $diag.exactDialog = $true
         $child.Refresh()
-        if ($child.HasExited -or $app.HasExited -or $hwnd -ne $child.MainWindowHandle -or
-            $dialog.Current.ProcessId -ne $child.Id -or $dialog.Current.NativeWindowHandle -ne $hwnd.ToInt32()) {
+        if ($child.HasExited -or $app.HasExited -or $child.Path -ne $executable -or
+            ![ScannerPrintWindow]::CloseOnly($child,$hwnd)) {
             throw 'BLOCKED print window changed'
         }
-        $close.Close()
         if (!$child.WaitForExit(12000)) { throw 'Print dialog child did not exit after cancellation' }
-        $closed = $true
+        $diag.closed = $true
         break
-    } while ($clock.Elapsed.TotalSeconds -lt 35)
-    if (!$closed) { throw 'BLOCKED no verified Windows print dialog to close' }
+    } while ($clock.Elapsed.TotalSeconds -lt 20)
+    if (!$diag.closed) {
+        if ($diag.outcome -in @('submitted','invalid-pdf','failed')) { throw "Print action failed: $($diag.outcome)" }
+        throw "BLOCKED no verified Windows print dialog to close, app status $($diag.outcome)"
+    }
     $null = Wait-ScanNode 'Печать отменена или не завершена.'
+    $diag.outcome = 'cancelled'
     if ((Get-CimInstance Win32_PrintJob) -or
         (Get-FileHash -LiteralPath $Pdf -Algorithm SHA256).Hash -ne $beforePrint) {
         throw 'Unexpected print job or changed PDF'
     }
-    Write-ScanEvent 'print-dialog' 'pass' @{ cancelled=$true; emptyQueue=$true; unchanged=$true }
+    Assert-ExtraInputs
+    Write-ScanEvent 'print-dialog' 'pass' @{ cancelled=$true; emptyQueue=$true; unchanged=$true; sha256=$proof.sha256 }
+    } finally {
+        Write-ScanEvent 'print-diagnostics' 'observed' $diag
+    }
 }
 
 function New-ExtraTemplate {
@@ -274,7 +402,6 @@ function Test-ExtraMark {
     $proof = Read-ExtraResult 'marked'
     Assert-ExtraInputs
     Write-ScanEvent 'selected-moved-and-saved' 'pass' @{ movedBy=$movement; file=$proof }
-    Test-ExtraPrintCancel $target
 
     $kind = [Windows.Automation.ControlType]::CheckBox
     $draft = Wait-ScanNode $draftLabel $kind -Enabled $true
@@ -292,6 +419,7 @@ function Test-ExtraMark {
     Start-Sleep -Milliseconds 2200
     if ((Find-ScanNode 'Другой файл' $button) -and (Find-ScanNode $draftLabel $kind)) {
         Write-ScanEvent 'draft-reload' 'blocked' @{reason='The installed WebView did not reload on F5'}
+        $actionFailures.Add("BLOCKED $mode draft: WebView did not reload on F5")
         return
     }
     Set-ScanRole $mode
@@ -321,7 +449,7 @@ foreach ($mode in @('editor','viewer')) {
     foreach ($scenario in @('batch','marks')) {
         try {
             if ($scenario -eq 'batch') {
-                Test-ScanSession $mode -Run { Test-ExtraBatch }
+                Start-ExtraBatchSession
             } else {
                 Test-ScanSession $mode -Run { New-ExtraTemplate }
                 $original = Read-ExtraResult 'templates'
@@ -345,3 +473,28 @@ foreach ($mode in @('editor','viewer')) {
         }
     }
 }
+
+# The Windows dialog is a separate capability on hosted images. A blocked
+# dialog must not abort the draft checks or the other role's batch recovery.
+$scenario = 'print'
+foreach ($mode in @('editor','viewer')) {
+    try {
+        Test-ScanSession $mode -Run {
+            try {
+                Test-ExtraPrintCancel
+            } catch {
+                $reason = $_.Exception.Message
+                $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
+                Write-ScanEvent 'print-dialog' $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
+                $actionFailures.Add("$mode print: $reason")
+            }
+        }
+        Assert-ExtraInputs
+    } catch {
+        $reason = $_.Exception.Message
+        $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
+        Write-ScanEvent 'print-session' $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
+        $actionFailures.Add("$mode print session: $reason")
+    }
+}
+$errorsByMode += @($actionFailures)

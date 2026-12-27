@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import time
 import xml.etree.ElementTree as ET
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 
 DIRECTORY = "company-directory-v1"
@@ -179,7 +179,7 @@ def verify_files(root, before, after, phase):
     print(f"PASS companies files {phase}: {count} edits, metadata, SHA256, history copies, staging and SQLite")
 
 
-def verify_company_book(path, editor):
+def verify_company_book(path, editor, report=False):
     headers = ["Краткое наименование", "Полное наименование", "ИНН", "КПП", "ОГРН", "Адрес",
                "Тип компании", "ID карточки"]
     expected = {"B2": "АО «Пример»", "G2": "Внешняя", "H2": CUSTOMER}
@@ -188,21 +188,27 @@ def verify_company_book(path, editor):
         expected["I2"] = CONTACT
     expected.update({chr(65 + i) + "1": name for i, name in enumerate(headers)})
     assert path.resolve(strict=True) == path and path.is_file()
+    if report:
+        print(f"Company XLSX {path.name}: {path.stat().st_size} bytes, SHA256 {digest(path)}", flush=True)
     with ZipFile(path) as book:
-        assert book.testzip() is None
-        assert [p for p in book.namelist() if re.fullmatch(r"xl/worksheets/[^/]+\.xml", p)] == ["xl/worksheets/sheet1.xml"]
+        assert book.testzip() is None, "Damaged XLSX"
+        sheets = [p for p in book.namelist() if re.fullmatch(r"xl/worksheets/[^/]+\.xml", p)]
+        assert sheets == ["xl/worksheets/sheet1.xml"], "Expected exactly one worksheet"
         sheet, = ET.fromstring(book.read("xl/workbook.xml")).findall(".//{*}sheet")
-        assert sheet.get("name") == "Контрагенты"
+        assert sheet.get("name") == "Контрагенты", "Wrong worksheet title"
         strings = ["".join(el.itertext()) for el in ET.fromstring(book.read("xl/sharedStrings.xml"))]
-        assert set(strings) == set(expected.values()), "Unexpected data in shared strings"
         data = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
-        assert not data.findall(".//{*}f")
+        assert not data.findall(".//{*}f"), "Unexpected formula"
         cells = {}
         for cell in data.findall(".//{*}c"):
             ref = cell.get("r")
-            assert cell.get("t") == "s" and ref not in cells
+            assert cell.get("t") == "s" and ref not in cells, f"Unexpected or duplicate cell {ref}"
             cells[ref] = strings[int(cell.findtext("{*}v"))]
-        assert cells == expected, "Wrong selected company, contact permission, columns or row count"
+        differing = sorted(ref for ref in cells.keys() | expected.keys() if cells.get(ref) != expected.get(ref))
+        assert not differing, f"Incorrect cells: {differing}"
+        assert set(strings) == set(expected.values()), "Unexpected data in shared strings"
+    if report:
+        print(f"PASS company {path.name}: selected {CUSTOMER} only, {len(headers)} columns, contact={editor}", flush=True)
 
 
 def verify_registry(root, before, after, phase):
@@ -234,10 +240,34 @@ def verify_registry(root, before, after, phase):
             assert json.dumps(after[2:]) == checkpoint.read_text(encoding="utf-8"), f"Unexpected write at {phase}"
     modes = () if phase in {"prepare", "contact", "export-cancelled"} else (
         ("editor",) if phase in {"editor", "saved"} else ("editor", "viewer"))
-    assert {p.name for p in root.glob("*.xlsx")} == {mode + ".xlsx" for mode in modes}
+    print(f"PASS companies registry {phase}: {count} edits, linked IDs, history and SQLite", flush=True)
+    failures = root / "registry-errors.txt"
+    expected = {mode + ".xlsx" for mode in modes}
+    actual = {p.name for p in root.glob("*.xlsx")}
+    problems = []
+    if expected != actual:
+        problems.append(f"missing={sorted(expected - actual)}, unexpected={len(actual - expected)}")
     for mode in modes:
-        verify_company_book(root / (mode + ".xlsx"), mode == "editor")
-    print(f"PASS companies registry {phase}: {count} edits, linked IDs, history, SQLite and {len(modes)} verified XLSX")
+        path = root / (mode + ".xlsx")
+        if path.name not in actual:
+            continue
+        try:
+            verify_company_book(path, mode == "editor", report=mode == phase)
+        except (AssertionError, BadZipFile, OSError, ET.ParseError, KeyError, IndexError, ValueError, TypeError) as error:
+            problems.append(f"{path.name}: {type(error).__name__} {error if isinstance(error, AssertionError) else ''}")
+    if problems:
+        reason = f"XLSX {phase}: {'; '.join(problems)}"
+        print(f"FAIL company {reason}", flush=True)
+        if not modes or phase == "restart":
+            raise AssertionError(reason)
+        # A workbook failure must not mask archive and history defects. Remember
+        # it across both processes and fail the run after the final integrity check.
+        with failures.open("a", encoding="utf-8") as file:
+            file.write(reason + "\n")
+    if phase == "restart":
+        if failures.exists():
+            raise AssertionError(f"Company checks failed:\n{failures.read_text(encoding='utf-8-sig')}")
+        print("PASS company registry: both XLSX files, UI receipts and SQLite rechecked")
 
 
 def main(phase):

@@ -77,6 +77,7 @@ $viewer = 'Режим просмотра. Открыть настройки до
 $create = 'Создать резервную копию'
 $restore = 'Восстановить из файла…'
 $picker = 'Выберите резервную копию'
+$inputFailures = [Collections.Generic.List[string]]::new()
 $idle = @('Проверяем список копий','Загружаем общую политику','Создаём резервную копию',
     'Проверяем целостность резервной копии','Восстанавливаем данные','Прошло времени')
 function Assert-AccessWindow {
@@ -130,7 +131,7 @@ function Assert-AccessText([string[]]$Present,[string[]]$Absent=@()) {
 }
 function Invoke-AccessButton([string]$Label) {
     if ($Label -cnotin @('О программе','Настройки','Рабочая папка','Резервные копии','Закрепить',
-        'Перейти в режим просмотра','Войти в режим редактирования',$restore)) { throw 'Unexpected access command' }
+        'Перейти в режим просмотра','Войти в режим редактирования',$restore,$create,'Проверить','Отмена')) { throw 'Unexpected access command' }
     $item = Wait-AccessItem $Label
     $pattern = $null
     Assert-AccessWindow
@@ -139,28 +140,83 @@ function Invoke-AccessButton([string]$Label) {
     elseif ($item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)) { $pattern.Select() }
     else { throw "No UIA command $Label" }
 }
-function Send-AccessKey([string]$Label,[ValidateSet('Enter','Tab','BackTab','Space','Esc')][string]$Key,
-        $Kind=$button,[switch]$AlreadyFocused) {
-    $keys = @{ Enter='{ENTER}'; Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Esc='{ESC}' }
-    $item = Wait-AccessItem $Label $Kind -Focus
-    if (!$AlreadyFocused) {
-        $scroll = $null
-        if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
-            $scroll.ScrollIntoView()
-        }
-        $item.SetFocus()
-    }
+function Wait-AccessFocus([string]$Label,$Kind=$button,$Origin=$null) {
+    # Query the live WebView subtree. A node obtained before a keypress may be
+    # replaced, and setting focus on the expected destination would mask a bug.
+    $focused = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true)
+    $named = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty,$Label)
+    $expected = [Windows.Automation.AndCondition]::new($focused,$named)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $stable = 0
     do {
         Start-Sleep -Milliseconds 80
         Assert-AccessWindow
-        if ($item.Current.HasKeyboardFocus -and $item.Current.IsEnabled -and
-            [AccessTestInput]::GetForegroundWindow() -eq $handle) { $stable++ } else { $stable = 0 }
-    } while ($stable -lt 3 -and $clock.ElapsedMilliseconds -lt 4000)
-    if ($stable -ne 3) { throw "BLOCKED $Key without stable focus on $Label" }
+        try {
+            $active = $Origin
+            if (!$active -or !$active.Current.HasKeyboardFocus) { $active = $window.FindFirst($scope,$expected) }
+            if ($active -and $active.Current.Name -ceq $Label -and (!$Kind -or $active.Current.ControlType -eq $Kind) -and
+                $active.Current.HasKeyboardFocus -and $active.Current.IsEnabled -and
+                [AccessTestInput]::GetForegroundWindow() -eq $handle) {
+                $stable++
+                if ($stable -eq 3) { return }
+            } else { $stable = 0 }
+        } catch [Windows.Automation.ElementNotAvailableException] { $stable = 0; $Origin = $null }
+    } while ($clock.ElapsedMilliseconds -lt 4000)
+    $actual = 'none'
+    try {
+        $active = $window.FindFirst($scope,$focused)
+        if ($active) {
+            $actual = $active.Current.ControlType.ProgrammaticName
+            # Never include arbitrary text from a focused field in the log.
+            if ($active.Current.ControlType -eq $button -and
+                $active.Current.Name -cin @($create,'Проверить файл',$restore,'Резервные копии','Проверить','Отмена','Очистить старые копии')) {
+                $actual += " $($active.Current.Name)"
+            }
+        }
+    } catch [Windows.Automation.ElementNotAvailableException] { $actual = 'replaced' }
+    $foreground = [AccessTestInput]::GetForegroundWindow() -eq $handle
+    throw "BLOCKED unstable focus expected='$Label' actual='$actual' foreground=$foreground"
+}
+function Add-AccessInputFailure([string]$Issue) {
+    Assert-AccessWindow
+    $inputFailures.Add($Issue)
+    Write-Warning "ACCESS INPUT FAILED $Issue"
+}
+function Send-AccessKey([string]$Label,[ValidateSet('Enter','Tab','BackTab','Space','Esc')][string]$Key,
+        $Kind=$button) {
+    $keys = @{ Enter='{ENTER}'; Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Esc='{ESC}' }
+    try {
+        $item = Wait-AccessItem $Label $Kind -Focus
+        $scroll = $null
+        if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+            $scroll.ScrollIntoView()
+        }
+        $item.SetFocus()
+        Wait-AccessFocus $Label $Kind $item
+    } catch {
+        # Only the read-only verification and the cancel action have a fallback.
+        # It is safe here because no key has been sent yet.
+        if ($Label -cnotin @('Проверить','Отмена')) { throw }
+        Add-AccessInputFailure "before $Key on '$Label': $($_.Exception.Message)"
+        Invoke-AccessButton $Label
+        return 'UIA'
+    }
     [Windows.Forms.SendKeys]::SendWait($keys[$Key])
     Start-Sleep -Milliseconds 180
+    return $Key
+}
+function Test-AccessTab([string]$From,[string]$To,[ValidateSet('Tab','BackTab')][string]$Key) {
+    # Set only the origin for each independent direction, even if the other failed.
+    try {
+        $null = Send-AccessKey $From $Key
+        Write-Host "ACCESS sent $Key from '$From'"
+        Wait-AccessFocus $To
+        Write-Host "PASS access $Key from '$From' to '$To'"
+    } catch {
+        Add-AccessInputFailure "$Key from '$From' to '$To': $($_.Exception.Message)"
+    }
 }
 function Open-AccessBackups {
     # The only physical click is on this non-destructive navigation tab.
@@ -184,18 +240,20 @@ function Open-AccessBackups {
 }
 function Test-AccessCreation {
     Assert-AccessText @('Резервных копий пока нет в рабочей папке','Целостность существующих копий в этом сеансе не проверялась.') $idle
-    Send-AccessKey $create Tab
-    Send-AccessKey 'Проверить файл' BackTab -AlreadyFocused
+    Write-Host 'PASS access mouse opened backup tab, no backups or verification reported'
+    Test-AccessTab $create 'Проверить файл' Tab
+    Test-AccessTab 'Проверить файл' $create BackTab
+    $null = Wait-AccessItem $editor
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    Send-AccessKey $create Enter -AlreadyFocused
+    Invoke-AccessButton $create
     Assert-AccessText @('Резервная копия создана:','Последняя копия:') $idle
     $elapsed = $clock.ElapsedMilliseconds
     Test-AccessFiles created
     $name = (Get-Content -LiteralPath (Join-Path $case 'manual.json') -Raw | ConvertFrom-Json).name
     Assert-AccessText @("Резервная копия создана: $name",$name) $idle
-    Write-Host "PASS access editor mouse tab, Tab, Shift-Tab, Enter, one archive, 8 databases and attachment, elapsed including UIA=$elapsed ms"
+    Write-Host "PASS access editor create via UIA, one archive, 8 databases and attachment, elapsed including UIA=$elapsed ms"
     $clock.Restart()
-    Send-AccessKey 'Проверить' Space
+    $inputMethod = Send-AccessKey 'Проверить' Space
     Assert-AccessText @("Проверена в этом сеансе: $name",'Копия проверена: 8 разделов, 9 файлов',
         'Повреждений не обнаружено.') ($idle + @('Резервная копия создана:','Ошибка проверки:','Ошибка комплектности'))
     $elapsed = $clock.ElapsedMilliseconds
@@ -206,7 +264,7 @@ function Test-AccessCreation {
     $null = Wait-AccessItem 'Открепить'
     $null = Wait-AccessItem 'Удалить' $button $false
     Assert-AccessText @("★ $name") $idle
-    Write-Host "PASS access editor Space, manual receipt advanced, pin disables deletion, elapsed including UIA=$elapsed ms"
+    Write-Host "PASS access editor verification via $inputMethod, manual receipt advanced, pin disables deletion, elapsed including UIA=$elapsed ms"
     Invoke-AccessButton 'Рабочая папка'
     Assert-AccessText @('Общая рабочая папка',$workspace)
     Invoke-AccessButton 'Перейти в режим просмотра'
@@ -217,11 +275,11 @@ function Test-AccessCreation {
         $null = Wait-AccessItem $label $button $false
     }
     $null = Wait-AccessItem 'Проверить файл'
-    Send-AccessKey 'Проверить' Enter
+    $inputMethod = Send-AccessKey 'Проверить' Enter
     Assert-AccessText @("Проверена в этом сеансе: $name",'В режиме просмотра результат не записывается в общий журнал.',
         'Копия проверена: 8 разделов, 9 файлов','Повреждений не обнаружено.') ($idle + @('Ошибка проверки:','Ошибка комплектности'))
     Test-AccessFiles viewer
-    Write-Host 'PASS access viewer verification did not rewrite receipt, six mutation controls disabled'
+    Write-Host "PASS access viewer verification via $inputMethod did not rewrite receipt, six mutation controls disabled"
     Invoke-AccessButton 'Рабочая папка'
     Invoke-AccessButton 'Войти в режим редактирования'
     $null = Wait-AccessItem $editor
@@ -246,11 +304,11 @@ function Test-AccessRecovery {
             'будет создана страховочная копия всех текущих данных без шифрования')
         $null = Wait-AccessItem $confirm
         if ($cancel) {
-            Send-AccessKey 'Отмена' Esc
+            $inputMethod = Send-AccessKey 'Отмена' Esc
             Wait-AccessItem $confirm -Gone
             $null = Wait-AccessItem $restore
             Test-AccessFiles ready
-            Write-Host 'PASS access Esc preserved all eight edited databases and second attachment, no safety archive or restore log'
+            Write-Host "PASS access cancellation via $inputMethod preserved all eight edited databases and second attachment, no safety archive or restore log"
             continue
         }
         # The only restore invocation. Repeat the path and archive checks after
@@ -268,7 +326,8 @@ function Test-AccessRecovery {
         $pattern.Invoke()
         Wait-AccessItem $confirm -Gone
         $log = Join-Path $workspace 'logs\backup-restore.log'
-        while (!(Select-String -LiteralPath $log -SimpleMatch 'restore completed; safety backup:' -Quiet)) {
+        while (!(Test-Path -LiteralPath $log -PathType Leaf) -or
+            !(Select-String -LiteralPath $log -SimpleMatch 'restore completed; safety backup:' -Quiet)) {
             if ($app.HasExited -or $clock.ElapsedMilliseconds -gt 30000) { throw 'No completed restore after confirmation' }
             Start-Sleep -Milliseconds 150
         }
@@ -296,7 +355,7 @@ function Start-AccessSession([ValidateSet('create','restore','restart')][string]
         $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
         $null = Wait-AccessItem $editor
         Invoke-AccessButton 'О программе'
-        Send-AccessKey 'Техническая справка о сборке' Enter $null
+        $null = Send-AccessKey 'Техническая справка о сборке' Enter $null
         $field = Wait-AccessItem 'Информация о сборке' ([Windows.Automation.ControlType]::Edit)
         $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current
         $lines = $value.Value -split '\r?\n'
@@ -343,6 +402,7 @@ try {
     Start-AccessSession restore
     Start-AccessSession restart
     Test-AccessFiles restart
+    if ($inputFailures.Count) { throw ('Access keyboard/focus failed: ' + ($inputFailures -join ' | ')) }
 } finally {
     foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }
     if ((Get-AccessSourceHashes) -cne $hashes) { throw 'Original upgrade fixture changed' }
