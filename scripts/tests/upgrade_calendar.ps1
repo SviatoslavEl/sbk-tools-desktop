@@ -48,7 +48,7 @@ $combo = [Windows.Automation.ControlType]::ComboBox
 $editorChip = 'Режим редактора. Открыть настройки доступа'
 $viewerChip = 'Режим просмотра. Открыть настройки доступа'
 $hint = 'Чтобы назначить закупку, дважды щёлкните по дню или выберите его и нажмите Enter.'
-$hintErrors = [Collections.Generic.List[string]]::new()
+$calendarFailures = [Collections.Generic.List[string]]::new()
 $title = 'Учебный план 3237'
 $employee = 'Учебная карточка обновления'
 $nameField = 'Название заявки *'
@@ -129,10 +129,10 @@ function Test-CalendarHint([bool]$Editor) {
     $hasHint = $content.Contains(($hint -replace '\s+',''))
     Write-Host "Calendar keyboard hint editor=$Editor exact=$hasHint"
     if ($Editor -and !$hasHint) {
-        $hintErrors.Add('Missing keyboard hint for editor')
+        $calendarFailures.Add('Missing keyboard hint for editor')
     }
     if (!$Editor -and ($content.Contains('назначитьзакупку') -or $content.Contains('Дваждыщёлкнитеподню'))) {
-        $hintErrors.Add('Viewer received instructions for a forbidden assignment')
+        $calendarFailures.Add('Viewer received instructions for a forbidden assignment')
     }
 }
 function Write-CalendarState([string]$Phase) {
@@ -142,28 +142,23 @@ function Write-CalendarState([string]$Phase) {
         $front = [SbkCalendarFocus]::GetForegroundWindow() -eq $handle
         $focusQuery = [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty, $true)
-        $focus = $window.FindFirst($scope, $focusQuery)
-        $focusName = if ($focus) { $focus.Current.Name } else { 'none' }
+        $focused = $window.FindAll($scope, $focusQuery)
         $markers = @($editorChip, $viewerChip, (Get-CalendarDay $chosen $true),
             (Get-CalendarDay $chosen $false), 'Календарь пока пуст', $createPlan,
             'Новая заявка в календаре', 'План подготовки заявки', $nameField,
             $closePlan, $savePlan, $discardPlan, 'Загружаем календарь и связанные данные…')
         $present = @($markers | Where-Object { Find-CalendarItem $_ })
-        if ($focusName -notin $markers) { $focusName = 'other' }
-        Write-Host "Calendar state $Phase pid=$($app.Id) foreground=$front focus=$focusName present=[$($present -join ', ')]"
+        $focusNames = foreach ($node in $focused) {
+            $name = $node.Current.Name
+            if ($name -match '^День (\d{4}-\d{2}-\d{2})(:|$)') { $name = $Matches[1] }
+            elseif ($name -notin ($markers + @('Календарь','Распределение','Загрузка специалистов',
+                'Следующий месяц','Предыдущий месяц','Главная','Отмена','Сотрудник','Роль'))) { $name = 'other' }
+            "$($node.Current.ControlType.ProgrammaticName)=$name"
+        }
+        Write-Host "Calendar state $Phase pid=$($app.Id) foreground=$front focus=[$($focusNames -join ', ')] present=[$($present -join ', ')]"
     } catch { Write-Warning "Calendar state unavailable at $Phase ($($_.Exception.GetType().Name))" }
 }
-function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End','Home','Tab')][string]$Key, [switch]$AlreadyFocused) {
-    $keys = @{ Enter='{ENTER}'; Esc='{ESC}'; End='{END}'; Home='{HOME}'; Tab='{TAB}' }
-    $item = Wait-CalendarItem $Label $Kind -Enabled $true
-    if (!$item.Current.IsKeyboardFocusable) { throw "Not keyboard focusable: $Label" }
-    if (!$AlreadyFocused) {
-        $scroll = $null
-        if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
-            $scroll.ScrollIntoView()
-        }
-        $item.SetFocus()
-    }
+function Test-CalendarFocus([string]$Label, $Kind, $Item) {
     # The first HasKeyboardFocus notification can precede WebView2 finishing
     # a tab transition. Require the same live target across independent reads.
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -181,13 +176,26 @@ function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End
         Start-Sleep -Milliseconds 100
     } while ($timer.ElapsedMilliseconds -lt 4000)
     Assert-CalendarWindow
-    if ($stable -ne 3 -or !$item.Current.IsEnabled -or !$item.Current.HasKeyboardFocus -or
-        [SbkCalendarFocus]::GetForegroundWindow() -ne $handle) {
+    return ($stable -eq 3 -and $Item.Current.IsEnabled -and $Item.Current.HasKeyboardFocus -and
+        [SbkCalendarFocus]::GetForegroundWindow() -eq $handle)
+}
+function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End','Home','Tab')][string]$Key, [switch]$AlreadyFocused) {
+    $keys = @{ Enter='{ENTER}'; Esc='{ESC}'; End='{END}'; Home='{HOME}'; Tab='{TAB}' }
+    $item = Wait-CalendarItem $Label $Kind -Enabled $true
+    if (!$item.Current.IsKeyboardFocusable) { throw "Not keyboard focusable: $Label" }
+    if (!$AlreadyFocused) {
+        $scroll = $null
+        if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+            $scroll.ScrollIntoView()
+        }
+        $item.SetFocus()
+    }
+    if (!(Test-CalendarFocus $Label $Kind $item)) {
         Write-CalendarState "blocked $Key"
         throw "BLOCKED calendar key $Key without stable focus on $Label"
     }
     [Windows.Forms.SendKeys]::SendWait($keys[$Key])
-    Write-Host "Calendar key $Key once, target=$Label stable=$stable viaTab=$AlreadyFocused"
+    Write-Host "Calendar key $Key once, target=$Label stable=3 viaTab=$AlreadyFocused"
     Start-Sleep -Milliseconds 220
 }
 function Get-CalendarValue([string]$Label) {
@@ -272,16 +280,26 @@ function New-CalendarPlan {
     Wait-CalendarItem $closePlan $button -Gone
     $null = Wait-CalendarItem $editorChip
     $day = Get-CalendarDay $chosen $true
-    $null = Wait-CalendarItem $day
+    $targetDay = Wait-CalendarItem $day -Enabled $true
     $previous = Get-CalendarDay ($chosen.AddDays(-1)) $true
     Send-CalendarKey $previous $null Tab
     Write-CalendarState 'after Tab, before Enter'
-    Send-CalendarKey $day $null Enter -AlreadyFocused
+    # A failed Tab transition must fail the step, but is not evidence that
+    # Enter failed. Test the latter independently on the same verified day.
+    $viaTab = Test-CalendarFocus $day $null $targetDay
+    if ($viaTab) {
+        Write-Host "PASS calendar Tab from previous day to $iso"
+    } else {
+        Write-CalendarState 'Tab did not reach expected day'
+        $calendarFailures.Add("Tab did not reach $iso from the previous day")
+        Write-Warning "FAIL calendar Tab to $iso. Continuing with independent focus and Enter."
+    }
+    Send-CalendarKey $day $null Enter -AlreadyFocused:$viaTab
     Write-CalendarState 'after Enter'
     $null = Wait-CalendarItem 'Новая заявка в календаре'
     $null = Wait-CalendarItem $closePlan $button -Enabled $true
     $null = Wait-CalendarItem $nameField $edit -Enabled $true
-    Write-Host "PASS calendar keyboard Tab from prior day, Enter on $iso opened new plan"
+    Write-Host "PASS calendar Enter on $iso opened new plan viaTab=$viaTab"
     Set-CalendarValue $nameField $title
     Set-CalendarValue 'Примечания' 'Проверка 3237'
     Invoke-CalendarItem 'Добавить назначение'
@@ -438,7 +456,7 @@ try {
     Test-CalendarSession $true
     if ((Read-CalendarSnapshot) -cne $first) { throw 'Plan or history changed after restart, cancellation or viewer actions' }
     Write-Host 'PASS calendar after restart id, data, timestamps, history unchanged, SQLite integrity ok'
-    if ($hintErrors.Count) { throw ($hintErrors -join ', ') }
+    if ($calendarFailures.Count) { throw ($calendarFailures -join ', ') }
     Write-Host 'PASS calendar creation hint shown only to editors'
 } finally {
     if ((@(Read-CalendarFixtureHashes) -join '|') -cne ($before -join '|')) { throw 'Original fixture altered' }

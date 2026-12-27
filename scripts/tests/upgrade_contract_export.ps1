@@ -223,6 +223,63 @@ function Assert-ExportSelection([int]$Count) {
     }
 }
 
+# A hosted Windows TaskDialog can expose CommandButton_1 as a Pane without
+# InvokePattern. Only accept its one native OK, never a dialog-wide default.
+if (!('ContractReceiptButton' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ContractReceiptButton {
+    delegate bool ChildProc(IntPtr window,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent,ChildProc visit,IntPtr data);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,int relation);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr control);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window,out int pid);
+    [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr control);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr control);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,StringBuilder name,int size);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr control,uint message,IntPtr first,StringBuilder text,uint flags,uint timeout,out IntPtr result);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr control,uint message,IntPtr first,IntPtr last,uint flags,uint timeout,out IntPtr result);
+    static bool Matches(IntPtr window,int child,string kind) {
+        int pid;
+        var name = new StringBuilder(128);
+        return window!=IntPtr.Zero && GetWindowThreadProcessId(window,out pid)!=0 && pid==child &&
+            IsWindowVisible(window) && (kind==null || (GetClassName(window,name,name.Capacity)>0 && name.ToString()==kind));
+    }
+    static bool Owned(IntPtr owner,int child,IntPtr popup) {
+        return Matches(owner,child,null) && Matches(popup,child,"#32770") &&
+            GetWindow(owner,6)==popup && GetWindow(popup,4)==owner;
+    }
+    public static void InvokeOK(IntPtr owner,int child,IntPtr popup,string label) {
+        if((label!="OK" && label!="ОК") || !Owned(owner,child,popup))
+            throw new InvalidOperationException("Lost ZIP notification or unexpected command");
+        IntPtr match=IntPtr.Zero;
+        int buttons=0;
+        EnumChildWindows(popup,delegate(IntPtr hwnd,IntPtr data) {
+            if(!Matches(hwnd,child,"Button") || !IsChild(popup,hwnd)) return true;
+            buttons++;
+            var sink=GetParent(hwnd);
+            var text=new StringBuilder(32);
+            IntPtr count;
+            if(GetDlgCtrlID(hwnd)==0 && Matches(sink,child,"CtrlNotifySink") && IsChild(popup,sink) &&
+               SendMessageTimeout(hwnd,13,new IntPtr(text.Capacity),text,2,300,out count)!=IntPtr.Zero &&
+               text.ToString()==label) match=hwnd;
+            return true;
+        },IntPtr.Zero);
+        IntPtr result;
+        if(buttons!=1 || !Matches(match,child,"Button") || !IsChild(popup,match) || !IsWindowEnabled(match) ||
+           !Owned(owner,child,popup) || SendMessageTimeout(match,0xF5,IntPtr.Zero,IntPtr.Zero,2,2000,out result)==IntPtr.Zero)
+            throw new InvalidOperationException("Unique native ZIP receipt OK unavailable");
+    }
+}
+'@
+}
+
 # The test.135 control lacks dialog:allow-message. New candidates must show
 # the native ZIP receipt and re-enable the same window before we continue.
 function Close-ArchiveReceipt {
@@ -242,31 +299,53 @@ function Close-ArchiveReceipt {
     } while ($clock.ElapsedMilliseconds -lt 8000)
     if ($popup -eq [IntPtr]::Zero) { throw 'BLOCKED dialog: missing directly owned ZIP notification' }
 
-    $dialog = [Windows.Automation.AutomationElement]::FromHandle($popup)
     $clock.Restart()
     do {
+        $dialog = [Windows.Automation.AutomationElement]::FromHandle($popup)
         if ($app.HasExited -or [UpgradeDialogOwner]::Find($handle,$app.Id,$caption) -ne $popup -or
             $dialog.Current.ProcessId -ne $app.Id) { throw 'BLOCKED dialog: lost ZIP notification owner' }
         $nodes = $dialog.FindAll($scope,[Windows.Automation.Condition]::TrueCondition)
-        $message = @($nodes | Where-Object { $_.Current.Name -ceq $expected -and !$_.Current.IsOffscreen })
+        $message = @($nodes | Where-Object {
+            $_.Current.ProcessId -eq $app.Id -and $_.Current.Name -ceq $expected -and !$_.Current.IsOffscreen
+        })
         $commands = @($nodes | Where-Object {
-            $_.Current.ControlType -eq $button -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
+            ($_.Current.ControlType -eq $button -or
+                ($_.Current.ControlType -eq [Windows.Automation.ControlType]::Pane -and
+                 $_.Current.ClassName -ceq 'CCPushButton')) -and
+            $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
             $_.Current.AutomationId -ne 'Close' -and $_.Current.Name -notin @('Close','Закрыть')
         })
-        if ($message.Count -eq 1 -and $commands.Count -eq 1 -and
-            $commands[0].Current.Name -in @('OK','ОК')) { break }
-        if ($clock.ElapsedMilliseconds -gt 5500) { throw 'BLOCKED dialog: exact ZIP success message and single OK required' }
+        if ($message.Count -eq 1 -and $commands.Count -eq 1 -and $commands[0].Current.ProcessId -eq $app.Id -and
+            $commands[0].Current.Name -cin @('OK','ОК') -and ($commands[0].Current.ControlType -eq $button -or
+            $commands[0].Current.AutomationId -ceq 'CommandButton_1')) { break }
+        if ($clock.ElapsedMilliseconds -gt 5500) {
+            Write-Host "Contract ZIP receipt exactMessages=$($message.Count) commands=$($commands.Count) pid=$($app.Id)"
+            foreach ($node in ($nodes | Select-Object -First 24)) {
+                $info = $node.Current
+                if ($info.ProcessId -ne $app.Id) { continue }
+                Write-Host "Contract ZIP UIA role=$($info.ControlType.ProgrammaticName) id=[$($info.AutomationId)] class=[$($info.ClassName)] enabled=$($info.IsEnabled) offscreen=$($info.IsOffscreen)"
+            }
+            throw 'BLOCKED dialog: exact ZIP success message and single OK required'
+        }
         Start-Sleep -Milliseconds 100
     } while ($true)
     $ok = $commands[0]
     $invoke = $null
-    if (!$ok.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke) -or
-        $app.HasExited -or [UpgradeDialogOwner]::Find($handle,$app.Id,$caption) -ne $popup -or
+    $hasInvoke = $ok.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)
+    if ($app.HasExited -or [UpgradeDialogOwner]::Find($handle,$app.Id,$caption) -ne $popup -or
         $message[0].Current.ProcessId -ne $app.Id -or $message[0].Current.Name -cne $expected -or
-        $ok.Current.ProcessId -ne $app.Id -or !$ok.Current.IsEnabled -or $ok.Current.IsOffscreen) {
+        $message[0].Current.IsOffscreen -or $ok.Current.ProcessId -ne $app.Id -or
+        $ok.Current.Name -cnotin @('OK','ОК') -or !$ok.Current.IsEnabled -or $ok.Current.IsOffscreen) {
         throw 'BLOCKED dialog: unexpected owner or ZIP receipt control'
     }
-    $invoke.Invoke()
+    Write-Host "Contract ZIP receipt exactMessage=True pid=$($app.Id) role=$($ok.Current.ControlType.ProgrammaticName) id=[$($ok.Current.AutomationId)] class=[$($ok.Current.ClassName)] invoke=$hasInvoke"
+    if ($hasInvoke) {
+        $invoke.Invoke()
+    } elseif ($ok.Current.ClassName -ceq 'CCPushButton' -and $ok.Current.AutomationId -ceq 'CommandButton_1') {
+        [ContractReceiptButton]::InvokeOK($handle,$app.Id,$popup,$ok.Current.Name)
+    } else {
+        throw 'BLOCKED dialog: no verified ZIP receipt action available'
+    }
     $clock.Restart()
     while ([UpgradeDialogOwner]::Owned($handle,$popup,$app.Id,$caption) -or !$window.Current.IsEnabled) {
         if ($app.HasExited -or $clock.ElapsedMilliseconds -gt 5500) { throw 'ZIP notification did not release the contract window' }
@@ -310,8 +389,14 @@ function Test-ContractExportSession {
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
     if (Test-Path -LiteralPath $marker) { throw 'Unexpected GUI marker collision' }
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    $verified = $false
+    $completed = $false
+    $handle = [IntPtr]::Zero
     $app = Start-Process -FilePath $binary -PassThru
     try {
+        $childId = $app.Id
+        $started = $app.StartTime
+        $null = $app.Handle
         do {
             if ($app.HasExited) { throw 'Candidate exited before export checks' }
             Start-Sleep -Milliseconds 150
@@ -331,6 +416,8 @@ function Test-ContractExportSession {
         if (!$info.Contains($Revision) -or !(Get-ChildItem -LiteralPath $env:WEBVIEW2_USER_DATA_FOLDER -Force | Select-Object -First 1)) {
             throw 'Unexpected installed revision or missing disposable browser profile'
         }
+        $verified = $true
+        Write-Host "Contract export installed revision=$Revision pid=$childId"
         $null = Wait-ExportNode $editor
         Invoke-ExportNode 'Реестр договоров'
         $null = Wait-ExportNode 'Открыть справку: Реестр договоров'
@@ -342,12 +429,37 @@ function Test-ContractExportSession {
         Invoke-ExportNode 'Выбрать договор 00042' $checkbox
         Assert-ExportSelection 0
         $null = Wait-ExportNode $editor
+        $completed = $true
     } finally {
-        $app.Refresh()
-        if (!$app.HasExited -and ($app.MainWindowHandle -ne $handle -or !$app.CloseMainWindow() -or !$app.WaitForExit(20000))) {
-            throw 'Could not close the verified contract test window normally'
+        try {
+            $app.Refresh()
+            if ($app.HasExited -or $app.Path -ne $binary -or $handle -eq [IntPtr]::Zero -or
+                $app.MainWindowHandle -ne $handle -or !$app.CloseMainWindow() -or !$app.WaitForExit(20000)) {
+                throw 'Could not close the verified contract test window normally'
+            }
+            if ($app.ExitCode -ne 0) { throw "Contract export process exited with code $($app.ExitCode)" }
+            Write-Host "PASS contract export child closed normally pid=$childId exit=0"
+        } catch {
+            # Keep the original assertion if cleanup also fails. Never target by
+            # name or by PID alone, and never report forced cleanup as success.
+            $cleanupError = $_.Exception.Message
+            Write-Warning "Contract export cleanup pid=$childId : $cleanupError"
+            try {
+                if ($verified -and !$app.HasExited -and $app.Id -eq $childId -and
+                    $app.StartTime -eq $started -and $app.Path -eq $binary -and
+                    $env:SBK_TOOLS_WORKSPACE -ceq (Join-Path $testRoot 'ProductData') -and
+                    $env:WEBVIEW2_USER_DATA_FOLDER -ceq (Join-Path $testRoot 'BrowserProfile')) {
+                    $app.Kill()
+                    if (!$app.WaitForExit(10000)) { throw 'Isolated child did not exit after failed cleanup' }
+                    Write-Warning "Terminated only the failed contract test child pid=$childId"
+                }
+            } catch {
+                Write-Warning "Contract export child cleanup failed pid=$childId : $($_.Exception.Message)"
+            }
+            if ($completed) { throw $cleanupError }
+        } finally {
+            $app.Dispose()
         }
-        $app.Dispose()
     }
 }
 

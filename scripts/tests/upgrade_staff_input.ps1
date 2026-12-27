@@ -13,9 +13,17 @@ $fixtureTool = Join-Path $PSScriptRoot 'upgrade_staff_copy.py'
 if ((Test-Path -LiteralPath $copy) -or !(Test-Path -LiteralPath $program -PathType Leaf)) {
     throw 'A fresh personnel test directory and the installed candidate are required'
 }
-if ([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA' -or
-    (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) {
-    throw 'Requires a separate STA PowerShell process with no other running candidate'
+if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
+    throw 'BLOCKED staff input: Windows PowerShell -STA is required for clipboard operations'
+}
+$wait = [Diagnostics.Stopwatch]::StartNew()
+do {
+    $prior = @(Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)
+    if (!$prior.Count) { break }
+    Start-Sleep -Milliseconds 250
+} while ($wait.ElapsedMilliseconds -lt 6000)
+if ($prior.Count) {
+    throw "BLOCKED staff input: previous candidate still running, pid=$($prior.Id -join ',')"
 }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
 . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')

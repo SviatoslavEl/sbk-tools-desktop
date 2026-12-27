@@ -109,6 +109,60 @@ public static class StaffConfirmOwner {
         if(Find(owner,child,title)!=popup) throw new InvalidOperationException("Lost confirmation window during inspection");
         return controls.ToArray();
     }
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr control);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr control);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr control,uint message,IntPtr first,IntPtr last,uint flags,uint timeout,out IntPtr result);
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct TitleInfo {
+        public uint Size;
+        public Rect Bar;
+        [MarshalAs(UnmanagedType.ByValArray,SizeConst=6)] public uint[] State;
+        [MarshalAs(UnmanagedType.ByValArray,SizeConst=6)] public Rect[] Buttons;
+    }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr window,uint message,IntPtr first,ref TitleInfo info,uint flags,uint timeout,out IntPtr result);
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X,Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+
+    // Query only this owned dialog's Close area. Accept coordinates solely when
+    // the same dialog reports HTCLOSE. Do not send mouse or keyboard events.
+    public static int[] ClosePoint(IntPtr owner,int child,string title,IntPtr popup) {
+        if(popup==IntPtr.Zero || Find(owner,child,title)!=popup) return null;
+        var info = new TitleInfo { Size=(uint)Marshal.SizeOf(typeof(TitleInfo)), State=new uint[6], Buttons=new Rect[6] };
+        IntPtr result;
+        if(SendMessageTimeout(popup,0x33F,IntPtr.Zero,ref info,2,500,out result)==IntPtr.Zero ||
+           (info.State[5] & 0x18001)!=0) return null;
+        Rect r=info.Buttons[5];
+        if(r.Right<=r.Left || r.Bottom<=r.Top) return null;
+        var point = new Point { X=(r.Left+r.Right)/2, Y=(r.Top+r.Bottom)/2 };
+        var param = new IntPtr((point.Y<<16) | (point.X & 0xFFFF));
+        if(WindowFromPoint(point)!=popup || Find(owner,child,title)!=popup ||
+           SendMessageTimeout(popup,0x84,IntPtr.Zero,param,2,500,out result)==IntPtr.Zero || result.ToInt32()!=20)
+            return null;
+        return new int[] {point.X,point.Y};
+    }
+    // A TaskDialog on hosted Windows exposes CCPushButton as a UIA Pane.
+    // If it has no InvokePattern, require the exact matching Win32 button
+    // under CtrlNotifySink in this popup. Never use an ambiguous dialog ID.
+    public static void InvokeButton(IntPtr owner,int child,string title,IntPtr popup,string label) {
+        if(label!="OK" && label!="ОК" && label!="Cancel" && label!="Отмена")
+            throw new InvalidOperationException("Unexpected native label");
+        IntPtr match=IntPtr.Zero;
+        foreach(var entry in Inspect(owner,child,title,popup)) {
+            if(entry.Role!="Button" || entry.Id!=0 || entry.Name!=label) continue;
+            var parent=GetParent(entry.Handle);
+            var name=new StringBuilder(128);
+            if(!Matches(parent,child) || !IsChild(popup,parent) || GetClassName(parent,name,name.Capacity)==0 ||
+               name.ToString()!="CtrlNotifySink") continue;
+            if(match!=IntPtr.Zero) throw new InvalidOperationException("Ambiguous native button");
+            match=entry.Handle;
+        }
+        IntPtr result;
+        if(!Matches(match,child) || !IsChild(popup,match) || !IsWindowEnabled(match) ||
+           Find(owner,child,title)!=popup || SendMessageTimeout(match,0xF5,IntPtr.Zero,IntPtr.Zero,2,2000,out result)==IntPtr.Zero)
+            throw new InvalidOperationException("Native confirmation command not available");
+    }
     static bool Matches(IntPtr window,int child) {
         int pid;
         return window!=IntPtr.Zero && GetWindowThreadProcessId(window,out pid)!=0 && pid==child && IsWindowVisible(window);
@@ -218,17 +272,27 @@ function Close-StaffConfirmCard {
     throw 'Failed to close unsaved staff card'
 }
 function Find-StaffConfirmClose($NativeDialog) {
-    # Only the caption button of this owned dialog. Never close the application
-    # window, send keys, or treat Cancel as proof that the X button works.
     $titles = @($NativeDialog.FindAll($scope, [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::TitleBar)))
-    if ($titles.Count -ne 1 -or $titles[0].Current.ProcessId -ne $app.Id) { return $null }
-    $controls = @($titles[0].FindAll($scope,[Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::ControlTypeProperty,$button)) | Where-Object {
-        $_.Current.ProcessId -eq $app.Id -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
-        ($_.Current.AutomationId -eq 'Close' -or $_.Current.Name -in @('Close','Закрыть'))
-    })
-    if ($controls.Count -eq 1) { return $controls[0] }
+    if ($titles.Count -eq 1 -and $titles[0].Current.ProcessId -eq $app.Id) {
+        $buttons = @($titles[0].FindAll($scope,[Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ControlTypeProperty,$button)) | Where-Object {
+            $_.Current.ProcessId -eq $app.Id -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
+            ($_.Current.AutomationId -eq 'Close' -or $_.Current.Name -in @('Close','Закрыть'))
+        })
+        if ($buttons.Count -eq 1) { return $buttons[0] }
+        if ($buttons.Count -gt 1) { return $null }
+    }
+    # In some builds the task dialog exposes only its client area as descendants.
+    # Require a matching hit-test on its own title bar and an actual UIA Close.
+    $position = [StaffConfirmOwner]::ClosePoint($handle,$app.Id,$caption,$popup)
+    if (!$position) { return $null }
+    $point = [Windows.Point]::new($position[0],$position[1])
+    $entry = [Windows.Automation.AutomationElement]::FromPoint($point)
+    if ($entry.Current.ProcessId -eq $app.Id -and $entry.Current.ControlType -eq $button -and
+        $entry.Current.IsEnabled -and !$entry.Current.IsOffscreen -and $entry.Current.BoundingRectangle.Contains($point) -and
+        ($entry.Current.AutomationId -eq 'Close' -or $entry.Current.Name -in @('Close','Закрыть')) -and
+        [StaffConfirmOwner]::Find($handle,$app.Id,$caption) -eq $popup) { return $entry }
 }
 function Write-StaffConfirmControls($Nodes,$Controls) {
     if ($app.HasExited -or [StaffConfirmOwner]::Find($handle,$app.Id,$caption) -ne $popup) {
@@ -248,7 +312,10 @@ function Write-StaffConfirmControls($Nodes,$Controls) {
 function Find-StaffConfirmCommand($Nodes,$Controls,[int]$Id,[string[]]$Names) {
     # Never match by ID alone. The caption Close control may also have an ID of 2.
     $result = @($Nodes | Where-Object {
-        $_.Current.ProcessId -eq $app.Id -and $_.Current.ControlType -eq $button -and
+        $_.Current.ProcessId -eq $app.Id -and
+        ($_.Current.ControlType -eq $button -or
+            ($_.Current.ControlType -eq [Windows.Automation.ControlType]::Pane -and
+             $_.Current.ClassName -ceq 'CCPushButton' -and $_.Current.AutomationId -ceq "CommandButton_$Id")) -and
         $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
         (([string]$_.Current.Name).Replace('&','').Trim() -in $Names)
     })
@@ -309,30 +376,42 @@ function Invoke-StaffConfirmDialog([ValidateSet('Cancel','Close','OK')][string]$
         Start-Sleep -Milliseconds 100
     } while ($true)
     Write-Host "Staff confirm $Phase $Decision exact full message, OK id=[$($accept[0].Current.AutomationId)] name=[$($accept[0].Current.Name)], Cancel id=[$($cancel[0].Current.AutomationId)] name=[$($cancel[0].Current.Name)]"
-    $command = if ($Decision -eq 'Close') {
-        $closeButton = Find-StaffConfirmClose $native
-        if (!$closeButton -or [Windows.Automation.Automation]::Compare($closeButton,$cancel[0]) -or
-            [Windows.Automation.Automation]::Compare($closeButton,$accept[0])) {
+    $skipClose = $false
+    $invoke = $null
+    if ($Decision -eq 'Close') {
+        $command = Find-StaffConfirmClose $native
+        if (!$command -or [Windows.Automation.Automation]::Compare($command,$cancel[0]) -or
+            [Windows.Automation.Automation]::Compare($command,$accept[0]) -or
+            !$command.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
             Write-StaffConfirmControls $nodes $controls
-            # Clean up only the already verified prompt, then fail this case.
-            if (!$app.HasExited -and [StaffConfirmOwner]::Find($handle,$app.Id,$caption) -eq $popup -and
-                $cancel[0].Current.ProcessId -eq $app.Id -and $cancel[0].Current.IsEnabled -and !$cancel[0].Current.IsOffscreen) {
-                $cancel[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            }
-            throw 'BLOCKED: no unique caption Close button on the owned native confirmation'
+            Write-Warning 'BLOCKED staff confirm Close: no unique caption Close with InvokePattern. Cancelling for cleanup only.'
+            $script:captionBlocked = $true
+            $skipClose = $true
+            $command = $cancel[0]
+            $invoke = $null
         }
-        $closeButton
-    } elseif ($Decision -eq 'Cancel') { $cancel[0] } else { $accept[0] }
-    $invoke = $command.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+    } elseif ($Decision -eq 'Cancel') { $command = $cancel[0] } else { $command = $accept[0] }
     if ($app.HasExited -or [StaffConfirmOwner]::Find($handle,$app.Id,$caption) -ne $popup -or
         $command.Current.ProcessId -ne $app.Id -or !$command.Current.IsEnabled -or $command.Current.IsOffscreen) {
         throw 'BLOCKED: native command is not in this active confirmation'
     }
-    $invoke.Invoke()
+    if ($invoke -or $command.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
+        $invoke.Invoke()
+    } elseif ($command.Current.ClassName -ceq 'CCPushButton' -and
+        $command.Current.AutomationId -in @('CommandButton_1','CommandButton_2')) {
+        [StaffConfirmOwner]::InvokeButton($handle,$app.Id,$caption,$popup,$command.Current.Name)
+    } else {
+        throw 'BLOCKED: no exact confirmation action available'
+    }
     $timer.Restart()
     while ([StaffConfirmOwner]::Find($handle,$app.Id,$caption) -ne [IntPtr]::Zero) {
         if ($timer.ElapsedMilliseconds -gt 5500) { throw 'Confirmation remained open after invocation' }
         Start-Sleep -Milliseconds 100
+    }
+    if ($skipClose) {
+        Start-Sleep -Milliseconds 600
+        Assert-StaffConfirmDocument
+        return
     }
     Write-Host "PASS staff confirm $Phase $Decision exact owned #32770, matching certificate message, native OK/Cancel"
     if ($Decision -ne 'OK') {
@@ -426,6 +505,7 @@ try {
     } finally {
         Test-StaffConfirmData 'verify'
     }
+    if ($script:captionBlocked) { throw 'BLOCKED: native caption Close not exposed. See separate Cancel, OK, discard and database checks.' }
     Write-Host "PASS staff confirm $Phase native Cancel, caption Close, OK and discard, no persisted changes revision=$revision"
 } finally {
     foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }

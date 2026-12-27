@@ -101,16 +101,20 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: python -I scripts/tests/upgrade_proposals.py
+      - name: Check keyboard, mouse, clipboard and document selection in staff cards
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_staff_input.ps1
       - name: Confirm dashboard settings survive restart in two disposable profiles
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_dashboard_restart.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Check staff history and archives on a copy of the isolated fixture
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_staff_extra.ps1
       - name: Edit, validate, reopen and filter 301 synthetic procurements in both roles
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_procurement.ps1
       - name: Verify calendar navigation, staff assignment, cancellation and persistence
@@ -118,17 +122,17 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_calendar.ps1
       - name: Verify proposal persistence, cancellation and exports through the installed app
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         env:
           SBK_QA_PROPOSAL_CACHE_COMMIT: ${{ env.CANDIDATE_COMMIT == 'd4c05f01c5d0d8e469e1081cb13751638f031a73' && env.CANDIDATE_COMMIT || '' }}
         run: ./scripts/tests/upgrade_proposal_ui.ps1
       - name: Verify company records in both modes and their SQLite history after restart
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1
       - name: Validate attachments, replacement and cancellation in the company directory
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Attachments
       - name: Reopen the original private offline history after the update
@@ -136,23 +140,23 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_ai.ps1 -Phase Updated
       - name: Check a legacy Word document through the local engine
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: pwsh
         run: python -I scripts/tests/upgrade_ai_doc.py
       - name: Verify offline chat drafts, search, archive and keyboard navigation without a model
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_ai.ps1
       - name: Validate calculator inputs, totals and persistence on a separate copy
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calculator.ps1
       - name: Verify isolated contract payments, balances, history and restart
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_payments.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify keyboard focus, clipboard and search in both installed roles
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_help_keys.ps1
       - name: Check PDF processing through the installed scanner and its own file dialogs
@@ -160,7 +164,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_ui.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify file replacement, merge order and conversion in the installed scanner
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Check packaged OCR on synthetic pages in ASCII and Cyrillic folders
@@ -172,13 +176,9 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_contract_export.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Check staff export and import with a separate staff fixture
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_staff_exchange.ps1
-      - name: Check keyboard, mouse, clipboard and document selection in staff cards
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
-        shell: powershell
-        run: ./scripts/tests/upgrade_staff_input.ps1
       - name: Confirm removal only after explicit consent in the installed update
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell

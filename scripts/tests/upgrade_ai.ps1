@@ -120,8 +120,22 @@ function Invoke-AiNode([string]$Label, $Kind = $button) {
     if ($item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke() }
     elseif ($item.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $pattern.Toggle() }
     elseif ($item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { $pattern.Select() }
-    elseif ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand() }
+    elseif ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        # WebView2 can expose the aria-expanded connection button as an expander.
+        # Expand() on the already open panel raises InvalidOperationException.
+        if ($Label -eq 'Свернуть подключение') { $pattern.Collapse() }
+        else { $pattern.Expand() }
+    }
     else { throw "No UIA command for $Label" }
+    if ($Label -eq 'Настроить подключение') {
+        $null = Wait-AiNode 'Свернуть подключение' $button -Enabled $true
+        $null = Wait-AiNode 'Сохранённые подключения' $combo
+        Wait-AiNode $composer $edit -Gone
+    } elseif ($Label -eq 'Свернуть подключение') {
+        $null = Wait-AiNode 'Настроить подключение' $button -Enabled $true
+        Wait-AiNode 'Сохранённые подключения' $combo -Gone
+        $null = Wait-AiNode $composer $edit
+    }
 }
 function Get-AiValue([string]$Label) {
     $item = Wait-AiNode $Label $edit
@@ -489,6 +503,9 @@ function Test-AiUpgrade {
         Set-AiValue 'Название' $profileName
         Invoke-AiNode 'Сохранить подключение'
         $null = Wait-AiNode 'Подключение сохранено на этом компьютере. Ключ доступа не сохранён.'
+        Assert-AiValue 'Название' $profileName
+        Assert-AiValue 'Модель' ''
+        Write-Host 'PASS AI baseline profile saved and read back with empty model before panel collapse'
         Invoke-AiNode 'Свернуть подключение'
         $null = Wait-AiNode $noModel
         Assert-AiRows $longTitles
@@ -593,5 +610,7 @@ try {
 if ($Phase -eq 'Original') {
     $identity = [string[]]@($baseline,$env:CANDIDATE_COMMIT,(Get-FileHash -LiteralPath $binary).Hash)
     [IO.File]::WriteAllLines($proof,$identity)
+    if (([IO.File]::ReadAllLines($proof) -join '|') -cne ($identity -join '|')) { throw 'Baseline identity readback mismatch' }
+    Write-Host "PASS AI baseline seed marker recorded for $baseline -> $env:CANDIDATE_COMMIT"
 }
 Write-Host "PASS AI installed UI phase=$Phase finished in $($elapsed.ElapsedMilliseconds) ms"

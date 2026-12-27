@@ -105,8 +105,8 @@ else:
         content = "".join(page.extract_text().split())
         if not expect_ocr:
             assert not content, "Unexpected text in raster-only PDF"
-        elif not rotated:
-            assert "4826" in content and "7350" in content, "OCR numbers missing on upright page"
+        else:
+            assert "4826" in content and "7350" in content, f"OCR numbers missing on page {i+1}"
         proof.append(dict(page=i+1, marker=sample, landscape=rotated, stampPixels=purple, ocrChars=len(content)))
     print(json.dumps(dict(pages=proof, sha256=hashlib.sha256(target.read_bytes()).hexdigest())))
 '@
@@ -169,12 +169,15 @@ for label, rotate, localized, local_temp in (
                 errorClass=last.get("class"), outputExists=target.is_file(),
                 completed=max((x.get("currentPage",0) or 0 for x in log if x.get("type")=="progress"),default=0))
     data["ok"] = result.returncode == 0 and last.get("type") == "complete" and target.is_file()
+    if data["errorClass"] == "OcrUnavailableError":
+        # Pass only this worker error to the local allowlist below. Never log stderr or arbitrary messages.
+        data["ocrFailure"] = last.get("message", "")
     if data["ok"]:
         pages = PdfReader(target).pages
         texts = ["".join(p.extract_text().split()) for p in pages]
         data["landscape"] = [p.mediabox.width > p.mediabox.height for p in pages]
         data["numbers"] = ["4826" in t and "7350" in t for t in texts]
-        data["ok"] = (data["landscape"] == [False,rotate,False] and data["numbers"][0] and data["numbers"][2]
+        data["ok"] = (data["landscape"] == [False,rotate,False] and all(data["numbers"])
                       and Path(last["outputPath"]) == target and target.stat().st_size == last["outputBytes"])
     print(json.dumps(data),flush=True)
 '@
@@ -183,6 +186,15 @@ for label, rotate, localized, local_temp in (
     $failed = @()
     foreach ($line in $records) {
         $detail = $line | ConvertFrom-Json
+        if ($detail.errorClass -eq 'OcrUnavailableError') {
+            $detail.ocrFailure = switch -Regex ($detail.ocrFailure) {
+                '^В сборку не включён локальный OCR-модуль\.$' { 'engine-missing' }
+                '^Не удалось загрузить языки OCR\.' { 'language-data' }
+                '^Модуль OCR не прочитал временное изображение\.' { 'temporary-image' }
+                '^Не удалось распознать страницу\. Код OCR (-?\d+)\.$' { "exit-$($Matches[1])" }
+                default { 'other' }
+            }
+        }
         if ($detail.ok) { Write-ScanEvent 'engine-ocr' 'pass' $detail }
         else {
             Write-ScanEvent 'engine-ocr' 'error' $detail
@@ -450,6 +462,11 @@ function Test-ScanDocument {
     $null = Wait-ScanNode 'Исходный файл не изменяется'
     if ((Get-FileHash -LiteralPath $outputPath -Algorithm SHA256).Hash -ne $proof.sha256) {
         throw 'Reopening modified the exported PDF'
+    }
+    if ($scenario -eq 'ocr') {
+        $checked = Test-ScanPdf $outputPath
+        if ($checked.sha256 -ne $proof.sha256) { throw 'OCR PDF changed while checking the text layer' }
+        Write-ScanEvent 'reopened-ocr-text' 'pass' $checked
     }
     Write-ScanEvent 'reopened-pdf' 'pass' $reopened
 
