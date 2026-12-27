@@ -22,7 +22,7 @@ $mergeTitle = 'Выберите файлы в порядке объединен�
 $folderTitle = 'Выберите папку для результатов конвертации'
 $textKind = [Windows.Automation.ControlType]::Text
 
-function Read-ExtraResult([ValidateSet('create','two','three','convert','png','jpeg','actions','repeat',
+function Read-ExtraResult([ValidateSet('create','neighbors','two','three','convert','png','jpeg','actions','repeat',
                           'cancelled','partial','complete','marked','recovered','templates','print')][string]$Action) {
     $record = python -I (Join-Path $PSScriptRoot 'upgrade_scanner_extra.py') $Action $mode
     if ($LASTEXITCODE -ne 0 -or !$record) { throw "Independent file check failed: $Action" }
@@ -89,6 +89,11 @@ function Move-ExtraLeaf([string]$Command, [int]$Destination, [int]$SourceIndex, 
     if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { throw "Empty merge preview: $Command" }
     Write-ScanEvent 'extra-moved-preview' 'pass' @{ action=$Command; index=$Destination; file=$name; page=$SourcePage }
 }
+function Test-MergeNeighbor($Initial, $Current) {
+    return ($Initial.present -and $Current.present -and $Initial.size -eq 64 -and $Current.size -eq 64 -and
+        $Initial.sha256 -cmatch '^[0-9a-f]{64}$' -and $Initial.sha256 -ceq $Current.sha256 -and
+        $Initial.modified -ceq $Current.modified -and $Initial.fileId -ceq $Current.fileId)
+}
 function Save-ExtraMerge([string]$Command, [string]$Name, [string]$Case) {
     $outputPath = Join-Path $folder $Name
     Invoke-ScanDialog $Command 'Сохранить объединённый PDF' 'Save' $outputPath
@@ -96,8 +101,19 @@ function Save-ExtraMerge([string]$Command, [string]$Name, [string]$Case) {
     $null = Wait-ScanNode $outputPath $textKind
     $pdf = Read-ExtraResult $Case
     Assert-ExtraInputs
-    $saved[$Case] = @{ file=$outputPath; proof=$pdf }
+    $preserved = Test-MergeNeighbor $neighbors.$Case $pdf.neighbor
+    $saved[$Case] = @{ file=$outputPath; proof=$pdf; preserved=$preserved }
     Write-ScanEvent "extra-merged-$Case" 'pass' $pdf
+    # d4c05f01 consumed this name. Keep the error visible but collect both
+    # outputs and run the restart checks before failing the whole job.
+    $legacy = $Revision -eq 'd4c05f01c5d0d8e469e1081cb13751638f031a73'
+    $detail = @{ before=$neighbors.$Case; after=$pdf.neighbor; knownLegacyRevision=$legacy }
+    if ($preserved) {
+        Write-ScanEvent "extra-merge-neighbor-$Case" 'pass' $detail
+    } else {
+        Write-ScanEvent "extra-merge-neighbor-$Case" 'error' $detail
+        $mergeFailures.Add("$mode merge $Case changed the unrelated file (legacy=$legacy)")
+    }
 }
 function Test-ExtraMerge {
     Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
@@ -116,6 +132,7 @@ function Test-ExtraMerge {
     Move-ExtraLeaf 'Переместить лист 1 в конец' 3 0 1
     Move-ExtraLeaf 'Переместить лист 2 в начало' 1 1 1
     Move-ExtraLeaf 'Переместить лист 3 выше' 2 0 1
+    $neighbors = Read-ExtraResult 'neighbors'
     Save-ExtraMerge 'Объединить 3 стр. из 2 файлов' 'Два документа.pdf' 'two'
 
     # Add a different input type without losing the previous order or overwriting its PDF.
@@ -137,6 +154,9 @@ function Test-ExtraRestart {
         Open-ExtraDocument $command $path $proof.pages
         $result = Read-ExtraResult $case
         if ($result.sha256 -ne $proof.sha256) { throw "Changed merged copy after restart: $case" }
+        if ($saved[$case].preserved -and !(Test-MergeNeighbor $proof.neighbor $result.neighbor)) {
+            throw "Merge neighbor changed after restart: $case"
+        }
         Assert-ExtraInputs
         Write-ScanEvent "extra-reopened-$case" 'pass' $result
         $command = 'Заменить файл'
@@ -162,6 +182,61 @@ function Assert-ExtraQueue {
             [Windows.Automation.AutomationElement]::NameProperty, $label)
         if ($window.FindAll($descendants,$filter).Count -ne 1) { throw "Queue lost or duplicated $label" }
     }
+}
+function Test-ExtraSavedQueue([string]$Destination, $Checked) {
+    # Both pickers already have a nonempty selection and completed results.
+    # Cancel only through the verified application-owned native dialog.
+    Invoke-Scan 'Конвертер файлов'
+    $files = foreach ($index in @(2,3)) {
+        [IO.Path]::GetFileNameWithoutExtension($inputs[$index]) + ' ' + [char]0x2014 + ' конвертация.pdf'
+    }
+    foreach ($choice in @('files','folder')) {
+        $null = Wait-ScanNode 'Открыть папку' $button -Enabled $true
+        if ($choice -eq 'files') {
+            Invoke-ScanDialog 'Добавить файлы' 'Выберите файлы для конвертации' 'Cancel'
+        } else {
+            Invoke-ScanDialog 'Выбрать папку' $folderTitle 'Cancel'
+        }
+        Assert-ExtraQueue
+        $null = Wait-ScanNode $Destination $textKind
+        $null = Wait-ScanNode 'Конвертировать' $button -Enabled $true
+        $null = Wait-ScanNode 'Открыть папку' $button -Enabled $true
+        Wait-ExtraText 'Сохранено файлов: 2'
+        for ($i=0; $i -lt 2; $i++) {
+            Wait-ExtraText $files[$i]
+            $path = Join-Path $Destination $files[$i]
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Checked[$i].sha256) {
+                throw "Changed converted PDF after cancelling $choice"
+            }
+        }
+        Assert-ExtraInputs
+        Write-ScanEvent "extra-cancel-converter-$choice" 'pass' @{ queued=3; files=2; folderRetained=$true }
+    }
+    # Remove the middle item, then the remaining converted image, then the
+    # already-PDF input. These commands must affect only this session's list.
+    foreach ($index in @(2,3,0)) {
+        $label = 'Убрать ' + [IO.Path]::GetFileName($inputs[$index])
+        $allowed = @($allowed) + @($label)
+        Invoke-Scan $label
+        Wait-ScanNode $label $button -Gone
+        $null = Wait-ScanNode 'Конвертировать' $button -Enabled ($index -eq 2)
+        if ($index -eq 2) {
+            Wait-ExtraText 'Сохранено файлов: 1'
+            Wait-ExtraText $files[1]
+            Wait-ScanNode $files[0] $textKind -Gone
+        } else {
+            Wait-ScanNode 'Открыть папку' $button -Gone
+            if ($index -eq 3) { Wait-ExtraText 'Уже в формате PDF' }
+        }
+    }
+    Wait-ScanNode 'Файлы для конвертации' -Gone
+    $null = Wait-ScanNode $Destination $textKind
+    $after = @(Read-ExtraResult 'convert')
+    if ($after.Count -ne 2 -or $after[0].sha256 -ne $Checked[0].sha256 -or $after[1].sha256 -ne $Checked[1].sha256) {
+        throw 'Removing a queue item changed converted PDF files'
+    }
+    Assert-ExtraInputs
+    Write-ScanEvent 'extra-clear-converter-queue' 'pass' @{ removed=3; files=2; unchanged=$true }
 }
 function Test-ExtraConvert {
     Invoke-Scan 'Конвертер файлов'
@@ -223,6 +298,7 @@ function Test-ExtraConvert {
     }
     Assert-ExtraInputs
     Write-ScanEvent 'extra-reopened-converted' 'pass' @{ files=2; unchanged=$true }
+    if ($Extended) { Test-ExtraSavedQueue $destination $checked }
     if ($failure) { throw $failure }
 }
 
@@ -358,6 +434,7 @@ $scenario = 'extra'
 Write-ScanEvent 'extra-created' 'pass' (Read-ExtraResult 'create')
 $before = @(Read-ScannerHashes -Sources $inputs)
 $errorsByMode = @()
+$mergeFailures = [Collections.Generic.List[string]]::new()
 try {
     foreach ($mode in @('editor','viewer')) {
         $saved = @{}
@@ -393,4 +470,5 @@ try {
     $scenario = 'extra'
     Write-ScanEvent 'extra-unchanged-sha256'
 }
+$errorsByMode += @($mergeFailures)
 if ($errorsByMode.Count) { throw ($errorsByMode -join ' | ') }

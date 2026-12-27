@@ -37,6 +37,24 @@ def checksum(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def merge_neighbor(folder, name, *, create=False):
+    """Keep a disposable unrelated file at the old, predictable merge path."""
+    require(folder.resolve(strict=True) == folder and folder.is_dir(), "Redirected merge folder")
+    neighbor = folder / f".{name}.scandocument-part"
+    if create:
+        with neighbor.open("xb") as stream:
+            stream.write(os.urandom(64))
+    require(not neighbor.is_symlink(), "Redirected merge neighbor")
+    try:
+        info = neighbor.stat()
+    except FileNotFoundError:
+        require(not create, "Missing newly created merge neighbor")
+        return {"present": False}
+    require(info.st_size == 64 or not create, "Invalid merge neighbor fixture")
+    return dict(present=True, size=info.st_size, sha256=checksum(neighbor),
+                modified=str(info.st_mtime_ns), fileId=str(info.st_ino))
+
+
 def create(root):
     root.mkdir(exist_ok=False)
     images = []
@@ -232,9 +250,15 @@ def check(root, action, mode):
         if action == "templates":
             return inspect_templates(root, folder)
         return inspect_mark(folder / ("Метка.pdf" if action == "marked" else "Черновик.pdf"))
+    if action == "neighbors":
+        return {key: merge_neighbor(root / f"{mode}-merge", name, create=True)
+                for key, (name, _) in MERGES.items()}
     if action in MERGES:
         name, order = MERGES[action]
-        return inspect_pdf(root / f"{mode}-merge" / name, order)
+        folder = root / f"{mode}-merge"
+        proof = inspect_pdf(folder / name, order)
+        require(not any(folder.glob(f".{name}.scandocument-*.part")), "Unfinished merge output")
+        return dict(**proof, neighbor=merge_neighbor(folder, name))
     if action in FORMATS:
         return inspect_images(root / f"{mode}-formats" / action, action)
     if action == "repeat":

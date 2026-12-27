@@ -1,6 +1,7 @@
 ﻿# Windows PowerShell 5.1, standalone after installed_update. The only restore target
 # is the fresh AccessCheck copy. Do not copy any access, browser or session files.
-param([Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Revision)
+param([Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Revision,
+      [switch]$Mirror)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_TEMP -notmatch '^[A-Za-z]:\\' -or
@@ -12,6 +13,16 @@ $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
 $program = Join-Path $base 'App\SBK-Tools-Fast.exe'
 $source = Join-Path $base 'ProductData'
 $case = Join-Path $base 'AccessCheck'
+if ($Mirror) {
+    # Never reuse the standard scenario's profile, archives or workspace.
+    $mirrorDir = Join-Path $case 'Mirror'
+    if (((Test-Path -LiteralPath $case) -and
+        ((Get-Item -LiteralPath $case -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) -or
+        (Test-Path -LiteralPath $mirrorDir)) { throw 'Expected an unused local mirror' }
+    $case = Join-Path $case 'Protected'
+    $autoSecret = [guid]::NewGuid().ToString('N')
+    $safetySecret = [guid]::NewGuid().ToString('N')
+}
 $workspace = Join-Path $case 'ProductData'
 $browser = Join-Path $case 'BrowserProfile'
 $directory = Join-Path $workspace 'backups'
@@ -36,16 +47,18 @@ function Get-AccessSourceHashes {
     $all = @($paths.FullName) + @((Join-Path $source 'staff\attachments\qa-proof.txt'))
     return ((Get-FileHash -LiteralPath $all -Algorithm SHA256).Hash -join ',')
 }
-function Test-AccessFiles([ValidateSet('prepare','created','verified','viewer','change','ready','restored','restart')][string]$Stage) {
+function Test-AccessFiles([ValidateSet('prepare','created','verified','viewer','change','ready','restored','restart','safety','finished')][string]$Stage) {
     if ($Stage -in @('prepare','change') -and (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) {
         throw 'Refusing to prepare or change a running fixture'
     }
-    & python -I -B $fixture $Stage $Revision | Out-Host
+    if ($Mirror) { & python -I -B $fixture $Stage $Revision mirror | Out-Host }
+    else { & python -I -B $fixture $Stage $Revision | Out-Host }
     if ($LASTEXITCODE -ne 0) { throw "Access fixture mismatch at $Stage" }
 }
 
 . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
+if (!('AccessTestInput' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -70,6 +83,7 @@ public static class AccessTestInput {
     }
 }
 '@
+}
 $scope = [Windows.Automation.TreeScope]::Descendants
 $button = [Windows.Automation.ControlType]::Button
 $editor = 'Режим редактора. Открыть настройки доступа'
@@ -88,7 +102,7 @@ function Assert-AccessWindow {
         throw 'Lost isolated access test window or profile'
     }
 }
-function Wait-AccessItem([string]$Label,$Kind=$button,$Enabled=$true,[switch]$Gone,[switch]$Focus) {
+function Wait-AccessItem([string]$Label,$Kind=$button,$Enabled=$true,[switch]$Gone,[switch]$Focus,[int]$TimeoutMs=15000) {
     $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Label)
     if ($Kind) {
         $condition = [Windows.Automation.AndCondition]::new($condition,
@@ -107,7 +121,7 @@ function Wait-AccessItem([string]$Label,$Kind=$button,$Enabled=$true,[switch]$Go
             if (!$Gone -and $found.Count -eq 1 -and $found[0].Current.IsEnabled -eq $Enabled) { return $found[0] }
         } catch [Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 100
-    } while ($timer.ElapsedMilliseconds -lt 15000)
+    } while ($timer.ElapsedMilliseconds -lt $TimeoutMs)
     throw "Access UIA expected one '$Label' enabled=$Enabled absent=$Gone"
 }
 function Assert-AccessText([string[]]$Present,[string[]]$Absent=@()) {
@@ -131,7 +145,8 @@ function Assert-AccessText([string[]]$Present,[string[]]$Absent=@()) {
 }
 function Invoke-AccessButton([string]$Label) {
     if ($Label -cnotin @('О программе','Настройки','Рабочая папка','Резервные копии','Закрепить',
-        'Перейти в режим просмотра','Войти в режим редактирования',$restore,$create,'Проверить','Отмена')) { throw 'Unexpected access command' }
+        'Перейти в режим просмотра','Войти в режим редактирования',$restore,$create,'Проверить','Отмена',
+        'Дополнительная папка автокопий','Сохранить общую политику','Проверить файл')) { throw 'Unexpected access command' }
     $item = Wait-AccessItem $Label
     $pattern = $null
     Assert-AccessWindow
@@ -286,22 +301,125 @@ function Test-AccessCreation {
     $null = Wait-AccessItem 'Перейти в режим просмотра'
     Write-Host 'PASS access explicit editor re-entry, no password in fixture'
 }
+function Set-AccessSecret([ValidateSet('Пароль этого сеанса','Повторите пароль','Пароль копии')][string]$Label,
+        [string]$Value) {
+    if (!$Mirror -or $Value -cnotmatch '^[a-f0-9]{32}$') { throw 'Expected a disposable test value' }
+    $edit = [Windows.Automation.ControlType]::Edit
+    $item = Wait-AccessItem $Label $edit -Focus
+    $item.SetFocus()
+    Wait-AccessFocus $Label $edit $item
+    Assert-AccessWindow
+    if (!$item.Current.IsPassword -or !$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled -or
+        [AccessTestInput]::GetForegroundWindow() -ne $handle) { throw 'BLOCKED unexpected secret input' }
+    # Synthetic hex only. Never use the clipboard or read back the field.
+    [Windows.Forms.SendKeys]::SendWait('^a' + $Value)
+    Start-Sleep -Milliseconds 200
+}
+function Set-AccessProtection([string]$Value) {
+    Set-AccessSecret 'Пароль этого сеанса' $Value
+    Set-AccessSecret 'Повторите пароль' $Value
+    Invoke-AccessButton 'Сохранить общую политику'
+    Assert-AccessText @('Общая политика резервирования сохранена.') $idle
+}
+function Test-AccessMirrorCreation {
+    Assert-AccessText @('Резервных копий пока нет в рабочей папке','Расписание и сроки хранения общие') $idle
+    $item = Wait-AccessItem 'Защитить расписание и страховочные копии паролем' ([Windows.Automation.ControlType]::CheckBox)
+    $toggle = $item.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    if ([int]$toggle.Current.ToggleState -ne 0) { throw 'Unexpected prior session protection' }
+    Assert-AccessWindow
+    $toggle.Toggle()
+    $title = 'Дополнительная папка защищённых автокопий вне рабочей папки'
+    Invoke-AccessButton 'Дополнительная папка автокопий'
+    Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $title -Action Folder -Path $mirrorDir
+    Assert-AccessText @($mirrorDir) $idle
+    $null = Wait-AccessItem 'Убрать'
+    Write-Host 'PASS access mirror selected through the owned native folder dialog'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Set-AccessProtection $autoSecret
+    do {
+        Assert-AccessWindow
+        if ($clock.Elapsed.TotalSeconds -gt 75) { throw 'No scheduled mirror after saving shared protection' }
+        Start-Sleep -Milliseconds 250
+    } while (!(Get-ChildItem -LiteralPath $mirrorDir -Filter '*.sbkbackup.enc' -File))
+    $elapsed = $clock.ElapsedMilliseconds
+    Test-AccessFiles created
+    Write-Host "PASS access mirror encrypted automatic copy, identical bytes, 8 modules and 1 attachment, elapsed including password input and UIA=$elapsed ms"
+}
+function Get-AccessEncryptedFile([ValidateSet('automatic','safety')][string]$Type) {
+    $record = Get-Content -LiteralPath (Join-Path $case "$Type.json") -Raw | ConvertFrom-Json
+    if ($record.name -cnotmatch '^sbk-tools-all-\d{8}-\d{6}-[a-f0-9]{32}\.sbkbackup\.enc$') {
+        throw 'Unexpected protected test filename'
+    }
+    $parent = if ($Type -eq 'automatic') { $mirrorDir } else { $directory }
+    $path = Join-Path $parent $record.name
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.hash) {
+        throw 'Protected backup changed'
+    }
+    return $path
+}
+function Test-AccessEncryptedFile([string]$Path,[string]$Value,[int]$ExpectedFiles,[switch]$Reject) {
+    Set-AccessSecret 'Пароль копии' $Value
+    Invoke-AccessButton 'Проверить файл'
+    Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $picker -Action Open -Path $Path
+    if ($Reject) {
+        Assert-AccessText @('Ошибка проверки:','Неверный пароль или файл резервной копии повреждён') ($idle + @('Проверена в этом сеансе:'))
+    } else {
+        $name = [IO.Path]::GetFileName($Path)
+        Assert-AccessText @("Проверена в этом сеансе: $name","Копия проверена: 8 разделов, $ExpectedFiles файлов",
+            'Повреждений не обнаружено.') ($idle + @('Ошибка проверки:','Ошибка комплектности'))
+    }
+}
+function Test-AccessMirrorRestart {
+    Test-AccessFiles restart
+    $copy = Get-AccessEncryptedFile automatic
+    $safety = Get-AccessEncryptedFile safety
+    Assert-AccessText @('2 копии',[IO.Path]::GetFileName($copy),[IO.Path]::GetFileName($safety),
+        'Целостность существующих копий в этом сеансе не проверялась.') ($idle + @($mirrorDir))
+    Test-AccessEncryptedFile $safety $autoSecret 10 -Reject
+    Test-AccessFiles restart
+    Test-AccessEncryptedFile $safety $safetySecret 10
+    Test-AccessFiles safety
+    Write-Host 'PASS access mirror restart, safety rejects automatic password and verifies under new session password, 8 modules and 2 attachments'
+}
 function Test-AccessRecovery {
-    $manual = Get-Content -LiteralPath (Join-Path $case 'manual.json') -Raw | ConvertFrom-Json
-    $name = $manual.name
-    if ($name -cnotmatch '^sbk-tools-all-\d{8}-\d{6}-[a-f0-9]{32}\.sbkbackup$') { throw 'Unexpected manual backup name' }
-    $path = Join-Path $directory $name
     $confirm = 'Восстановить данные'
-    Assert-AccessText @("★ $name",'Целостность существующих копий в этом сеансе не проверялась.') $idle
-    $null = Wait-AccessItem 'Открепить'
-    $null = Wait-AccessItem 'Удалить' $button $false
-    foreach ($cancel in @($true,$false)) {
+    if ($Mirror) {
+        Test-AccessFiles ready
+        $path = Get-AccessEncryptedFile automatic
+        $manual = Get-Content -LiteralPath (Join-Path $case 'automatic.json') -Raw | ConvertFrom-Json
+        $name = $manual.name
+        Assert-AccessText @($name,'Защита на время работы редактора') ($idle + @($mirrorDir))
+        $null = Wait-AccessItem 'Убрать' -Gone
+        Invoke-AccessButton $create
+        Assert-AccessText @('Задайте пароль защищённых копий для этого сеанса','Открытая копия не создавалась.') $idle
+        Test-AccessFiles ready
+        Write-Host 'PASS access mirror restart has no prior mirror path or session secret, no plaintext fallback'
+        Set-AccessProtection $safetySecret
+        Test-AccessEncryptedFile $path $safetySecret 9 -Reject
+        Test-AccessFiles ready
+        Test-AccessEncryptedFile $path $autoSecret 9
+        Test-AccessFiles ready
+        Write-Host 'PASS access mirror wrong password rejected, external copy verified, original receipt unchanged'
+        $protection = 'с паролем этого сеанса'
+        $attempts = @($false)
+    } else {
+        $manual = Get-Content -LiteralPath (Join-Path $case 'manual.json') -Raw | ConvertFrom-Json
+        $name = $manual.name
+        if ($name -cnotmatch '^sbk-tools-all-\d{8}-\d{6}-[a-f0-9]{32}\.sbkbackup$') { throw 'Unexpected manual backup name' }
+        $path = Join-Path $directory $name
+        Assert-AccessText @("★ $name",'Целостность существующих копий в этом сеансе не проверялась.') $idle
+        $null = Wait-AccessItem 'Открепить'
+        $null = Wait-AccessItem 'Удалить' $button $false
+        $protection = 'без шифрования'
+        $attempts = @($true,$false)
+    }
+    foreach ($cancel in $attempts) {
         Test-AccessFiles ready
         $null = Wait-AccessItem $editor
         Invoke-AccessButton $restore
         Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title $picker -Action Open -Path $path
         Assert-AccessText @('Заменить данные?', "После проверки файла «$name»",
-            'будет создана страховочная копия всех текущих данных без шифрования')
+            "будет создана страховочная копия всех текущих данных $protection")
         $null = Wait-AccessItem $confirm
         if ($cancel) {
             $inputMethod = Send-AccessKey 'Отмена' Esc
@@ -324,11 +442,11 @@ function Test-AccessRecovery {
         Assert-AccessWindow
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $pattern.Invoke()
-        Wait-AccessItem $confirm -Gone
+        Wait-AccessItem $confirm -Gone -TimeoutMs 45000
         $log = Join-Path $workspace 'logs\backup-restore.log'
         while (!(Test-Path -LiteralPath $log -PathType Leaf) -or
             !(Select-String -LiteralPath $log -SimpleMatch 'restore completed; safety backup:' -Quiet)) {
-            if ($app.HasExited -or $clock.ElapsedMilliseconds -gt 30000) { throw 'No completed restore after confirmation' }
+            if ($app.HasExited -or $clock.ElapsedMilliseconds -gt 45000) { throw 'No completed restore after confirmation' }
             Start-Sleep -Milliseconds 150
         }
         $elapsed = $clock.ElapsedMilliseconds
@@ -336,7 +454,11 @@ function Test-AccessRecovery {
         Start-Sleep -Milliseconds 1000
         $null = Wait-AccessItem $editor
         Test-AccessFiles restored
-        Write-Host "PASS access confirmed restore, all 8 original databases, safety archive holds all eight later drafts and both attachments, elapsed including UIA=$elapsed ms"
+        if ($Mirror) {
+            Write-Host "PASS access mirror confirmed encrypted restore, 8 original datasets, encrypted safety receipt for 8 modules and both attachments, elapsed including UIA=$elapsed ms"
+        } else {
+            Write-Host "PASS access confirmed restore, all 8 original databases, safety archive holds all eight later drafts and both attachments, elapsed including UIA=$elapsed ms"
+        }
     }
 }
 function Start-AccessSession([ValidateSet('create','restore','restart')][string]$Phase) {
@@ -368,9 +490,10 @@ function Start-AccessSession([ValidateSet('create','restore','restart')][string]
         Write-Host "PASS access $Phase isolated candidate $version $Revision"
         Open-AccessBackups
         switch ($Phase) {
-            'create' { Test-AccessCreation }
+            'create' { if ($Mirror) { Test-AccessMirrorCreation } else { Test-AccessCreation } }
             'restore' { Test-AccessRecovery }
             'restart' {
+                if ($Mirror) { Test-AccessMirrorRestart; return }
                 $name = (Get-Content -LiteralPath (Join-Path $case 'manual.json') -Raw | ConvertFrom-Json).name
                 $safety = (Get-Content -LiteralPath (Join-Path $case 'safety.json') -Raw | ConvertFrom-Json).name
                 Assert-AccessText @('2 копии',"★ $name",$safety,'Целостность существующих копий в этом сеансе не проверялась.') $idle
@@ -401,7 +524,7 @@ try {
     Test-AccessFiles change
     Start-AccessSession restore
     Start-AccessSession restart
-    Test-AccessFiles restart
+    if ($Mirror) { Test-AccessFiles finished } else { Test-AccessFiles restart }
     if ($inputFailures.Count) { throw ('Access keyboard/focus failed: ' + ($inputFailures -join ' | ')) }
 } finally {
     foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }

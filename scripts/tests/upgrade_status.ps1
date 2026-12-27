@@ -429,6 +429,46 @@ function Test-StatusHover([string]$Label,[string]$Mode,$Controls) {
         Write-Host "PASS status $Mode cursor matches button, returns to gap $Label nativeHand=$($Controls.NativeHand)"
     }
 }
+function Assert-ViewerSessionDisclosure([bool]$Expanded) {
+    # This fixture has no password and no competing editor. Its details
+    # contain an access message instead of an owner's start time. Testing
+    # adjacency of headings across the whole UIA tree can match unrelated
+    # or repeated names, even when the real disclosure is open.
+    $label = 'Сведения о сеансе'
+    $expected = if ($Expanded) { 'Expanded' } else { 'Collapsed' }
+    $message = 'Только просмотр и экспорт. Редактирование в этом экземпляре не включено.' -replace '\s+',''
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $stable = 0
+    $diagnostic = 'UIA nodes unavailable'
+    do {
+        try {
+            $item = Wait-StatusItem $label -Focusable
+            $pattern = $null
+            $state = 'Unavailable'
+            if ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) {
+                $state = $pattern.Current.ExpandCollapseState.ToString()
+            }
+            $text = Read-StatusText
+            $section = [regex]::Match($text,'Редактированиебазы(?<body>.*?)Копийненайдено')
+            $body = $section.Groups['body'].Value
+            $ready = $section.Success -and $body.Contains('Редакторсвободен') -and
+                $body.Contains('Включитьрежимредактораможновнастройках.') -and $body.Contains('Сведенияосеансе')
+            $visible = $body.Contains($message)
+            $focused = $item.Current.HasKeyboardFocus -and [SbkStatusWindow]::GetForegroundWindow() -eq $handle
+            $diagnostic = "state=$state ready=$ready message=$visible focused=$focused"
+            if ($ready -and $focused -and !$body.Contains('Сеансс') -and $visible -eq $Expanded -and
+                ($state -eq 'Unavailable' -or $state -eq $expected)) {
+                $stable++
+                if ($stable -eq 2) {
+                    Write-Host "PASS status viewer session $expected $diagnostic"
+                    return
+                }
+            } else { $stable = 0 }
+        } catch [Windows.Automation.ElementNotAvailableException] { $stable = 0 }
+        Start-Sleep -Milliseconds 120
+    } while ($timer.ElapsedMilliseconds -lt 9000)
+    throw "Viewer session mismatch, expected $expected with corresponding access message: $diagnostic"
+}
 function Test-StatusDetails([string]$Mode) {
     $details = [ordered]@{
         'Путь и проверка доступа'='Ответ папки:'
@@ -449,16 +489,19 @@ function Test-StatusDetails([string]$Mode) {
     foreach ($label in $details.Keys) {
         $statement = $details[$label]
         $noOwner = $Mode -eq 'viewer' -and $label -eq 'Сведения о сеансе'
-        $collapsed = 'СведенияосеансеРезервнаякопия'
-        if ($noOwner) { Assert-StatusText @($collapsed) }
-        else { Assert-StatusText @($label) @($statement) }
-        Send-StatusKey $label Enter -AlreadyFocused:$first
+        if ($noOwner) {
+            # Move from the just-collapsed first summary using real Tab.
+            # Do not synthesize focus on the target or replay a toggle.
+            Send-StatusKey 'Путь и проверка доступа' Tab -AlreadyFocused
+            Assert-ViewerSessionDisclosure $false
+        } else { Assert-StatusText @($label) @($statement) }
+        Send-StatusKey $label Enter -AlreadyFocused:($first -or $noOwner)
         $first = $false
-        if ($noOwner) { Assert-StatusText @($label) @($collapsed) }
+        if ($noOwner) { Assert-ViewerSessionDisclosure $true }
         else { Assert-StatusText @($statement) }
         if ($label -eq 'Путь и проверка доступа') { Assert-StatusText @($workspace,'Чтение проверяется без записи') }
         Send-StatusKey $label Space -AlreadyFocused
-        if ($noOwner) { Assert-StatusText @($collapsed) }
+        if ($noOwner) { Assert-ViewerSessionDisclosure $false }
         else { Assert-StatusText @($label) @($statement) }
         Write-Host "PASS status $Mode Enter, Space, stable focus, expanded and collapsed: $label"
         try {

@@ -45,6 +45,20 @@ function Assert-CalculatorChild {
         $app.MainWindowHandle -ne $handle -or $env:SBK_TOOLS_WORKSPACE -ne $workspace -or
         $env:WEBVIEW2_USER_DATA_FOLDER -ne $profilePath) { throw 'Unexpected calculator child or profile' }
 }
+function Write-CalculatorNavigationState {
+    Assert-CalculatorChild
+    # Only the synthetic child, and only known navigation labels. Do not copy
+    # any field values or unrelated window content into the CI log.
+    $diagnostic = [Collections.Generic.List[string]]::new()
+    foreach ($node in $window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition)) {
+        try {
+            $info = $node.Current
+            if ($info.Name -notmatch '^(?:[1-5]\. (?:Задача|Расходы|Условия|Конкуренты|Итог)|Действия с расчётом|Подсказка к шагу [1-5])$') { continue }
+            $diagnostic.Add("$($info.Name) kind=$($info.ControlType.ProgrammaticName) enabled=$($info.IsEnabled) focusable=$($info.IsKeyboardFocusable) focused=$($info.HasKeyboardFocus) offscreen=$($info.IsOffscreen)")
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    }
+    Write-Host "Calculator navigation: $($diagnostic -join ' | ')"
+}
 function Wait-CalculatorNode([string]$Label, $Kind = $null, $Enabled = $null, [switch]$Focusable) {
     $named = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Label)
     if ($Kind) {
@@ -73,6 +87,7 @@ function Wait-CalculatorNode([string]$Label, $Kind = $null, $Enabled = $null, [s
         } catch [Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 100
     } while ($timer.ElapsedMilliseconds -lt 6000)
+    Write-CalculatorNavigationState
     throw "Calculator UI timeout for $Label (enabled=$Enabled focusable=$Focusable)"
 }
 function Invoke-CalculatorNode([string]$Label) {
@@ -118,6 +133,7 @@ function Send-CalculatorKey([string]$Label, [string]$Key, $Kind = $button, [swit
     while (!$node.Current.HasKeyboardFocus -and $timer.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 60 }
     Assert-CalculatorChild
     if (!$node.Current.HasKeyboardFocus -or !$node.Current.IsEnabled -or [CalculatorTestFocus]::GetForegroundWindow() -ne $handle) {
+        Write-CalculatorNavigationState
         throw "Blocked $Key without focus on $Label in test child"
     }
     [Windows.Forms.SendKeys]::SendWait($keys[$Key])

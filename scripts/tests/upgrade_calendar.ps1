@@ -1,4 +1,5 @@
 ﻿# Windows PowerShell 5.1. Isolated installed-app check on a disposable GitHub Windows desktop.
+param([switch]$PrepareOriginal)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -8,10 +9,9 @@ $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
 $program = Join-Path $base 'App\SBK-Tools-Fast.exe'
 $source = Join-Path $base 'ProductData'
 $proof = Join-Path $source 'staff\attachments\qa-proof.txt'
-$testRoot = Join-Path $base 'CalendarCheck'
-$workspace = Join-Path $testRoot 'ProductData'
-$browserFolder = Join-Path $testRoot 'BrowserProfile'
-if ((Test-Path -LiteralPath $testRoot) -or !(Test-Path -LiteralPath $program -PathType Leaf) -or
+$baseline = 'def16fda08e106cb408a303143c24073f9540c98'
+$revision = if ($PrepareOriginal) { $baseline } else { $env:CANDIDATE_COMMIT }
+if ($env:CANDIDATE_COMMIT -eq $baseline -or !(Test-Path -LiteralPath $program -PathType Leaf) -or
     !(Test-Path -LiteralPath $proof -PathType Leaf) -or
     [IO.File]::ReadAllText($proof) -cne 'Свидетельство № 001. Учебный набор') {
     throw 'Fresh calendar workspace and verified synthetic upgrade fixture required'
@@ -27,11 +27,21 @@ function Read-CalendarFixtureHashes {
 }
 Assert-CalendarClosed
 $before = @(Read-CalendarFixtureHashes)
-$env:SBK_TOOLS_WORKSPACE = $workspace
-$env:WEBVIEW2_USER_DATA_FOLDER = $browserFolder
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
-New-Item -ItemType Directory -Path $workspace,$browserFolder -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $source 'staff') -Destination (Join-Path $workspace 'staff') -Recurse
+function Set-CalendarProfile([switch]$Create) {
+    Assert-CalendarClosed
+    if ($Create) {
+        if (Test-Path -LiteralPath $testRoot) { throw 'Refusing to overwrite an existing calendar profile' }
+        New-Item -ItemType Directory -Path $workspace,$browserFolder -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $source 'staff') -Destination (Join-Path $workspace 'staff') -Recurse
+    }
+    if (!(Test-Path -LiteralPath $browserFolder -PathType Container) -or
+        !(Test-Path -LiteralPath (Join-Path $workspace 'staff\data.sqlite3') -PathType Leaf)) {
+        throw 'Missing isolated calendar profile or staff fixture'
+    }
+    $env:SBK_TOOLS_WORKSPACE = $workspace
+    $env:WEBVIEW2_USER_DATA_FOLDER = $browserFolder
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
+}
 
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
 Add-Type -TypeDefinition @'
@@ -49,6 +59,35 @@ public static class SbkCalendarFocus {
     [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out Point p);
     [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
     [DllImport("user32.dll")] public static extern uint GetDoubleClickTime();
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
+    // Compare individual pixels only inside the foreground test window. No screenshots.
+    public static int Rgb(IntPtr handle, uint pid, int x, int y) {
+        if (!OwnsPoint(handle,pid,x,y)) return -1;
+        IntPtr dc = GetDC(IntPtr.Zero);
+        if (dc == IntPtr.Zero) throw new InvalidOperationException("Screen DC unavailable");
+        try {
+            uint bgr = GetPixel(dc,x,y);
+            if (bgr == 0xffffffff) throw new InvalidOperationException("Calendar pixel unavailable");
+            return (int)(((bgr & 255) << 16) | (bgr & 0xff00) | ((bgr >> 16) & 255));
+        } finally { ReleaseDC(IntPtr.Zero,dc); }
+    }
+    // Require a continuous section of the actual #4338ca outline, not the cell border.
+    static int RingSide(IntPtr h, uint pid, int x, int y, int dx, int dy) {
+        for (int d=1; d<=10; d++) {
+            int u=x+d*dx, v=y+d*dy;
+            if (Rgb(h,pid,u,v)==0x4338ca && Rgb(h,pid,u+dy*10,v+dx*10)==0x4338ca &&
+                Rgb(h,pid,u-dy*10,v-dx*10)==0x4338ca) return 1;
+        }
+        return 0;
+    }
+    public static int RingSides(IntPtr h, uint pid, int l, int t, int r, int b) {
+        int x=(l+r)/2, y=(t+b)/2;
+        return RingSide(h,pid,l,y,-1,0) + RingSide(h,pid,r,y,1,0) +
+            RingSide(h,pid,x,t,0,-1) + RingSide(h,pid,x,b,0,1);
+    }
     public static bool OwnsPoint(IntPtr handle, uint expected, int x, int y) {
         uint pid;
         return handle != IntPtr.Zero && GetForegroundWindow() == handle &&
@@ -211,8 +250,8 @@ function Test-CalendarFocus([string]$Label, $Kind, $Item) {
     return ($stable -eq 3 -and $Item.Current.IsEnabled -and $Item.Current.HasKeyboardFocus -and
         [SbkCalendarFocus]::GetForegroundWindow() -eq $handle)
 }
-function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End','Home','Tab')][string]$Key, [switch]$AlreadyFocused) {
-    $keys = @{ Enter='{ENTER}'; Esc='{ESC}'; End='{END}'; Home='{HOME}'; Tab='{TAB}' }
+function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End','Home','Tab','BackTab','Space')][string]$Key, [switch]$AlreadyFocused) {
+    $keys = @{ Enter='{ENTER}'; Esc='{ESC}'; End='{END}'; Home='{HOME}'; Tab='{TAB}'; BackTab='+{TAB}'; Space=' ' }
     $item = Wait-CalendarItem $Label $Kind -Enabled $true
     if (!$item.Current.IsKeyboardFocusable) { throw "Not keyboard focusable: $Label" }
     if (!$AlreadyFocused) {
@@ -266,6 +305,12 @@ function Open-Calendar([bool]$Editor) {
     $day = Get-CalendarDay $chosen $Editor
     $next = Get-CalendarDay ($chosen.AddMonths(1)) $Editor
     $null = Wait-CalendarItem $day
+    # In 3.2.1 the month arrows and the old keyboard hint have different names.
+    # Seed the chosen day in the current month. Check navigation on the candidate.
+    if ($PrepareOriginal) {
+        $null = Wait-CalendarItem $createPlan $button -Enabled $true
+        return
+    }
     Wait-CalendarItem 'Загружаем календарь и связанные данные…' -Gone
     Invoke-CalendarItem 'Следующий месяц'
     $null = Wait-CalendarItem $next
@@ -326,12 +371,20 @@ function Get-CalendarPoint($Item) {
         }
     }
 }
-function Test-CalendarTab([datetime]$From) {
+function Test-CalendarRing($Item, [string]$Step) {
+    Assert-CalendarWindow
+    $rect = $Item.Current.BoundingRectangle
+    if (!$Item.Current.HasKeyboardFocus -or !(Get-CalendarPoint $Item)) { throw "Invisible focused day at $Step" }
+    $sides = [SbkCalendarFocus]::RingSides($handle,$app.Id,$rect.Left,$rect.Top,$rect.Right,$rect.Bottom)
+    Write-Host "Calendar focus $Step outline=#4338ca visible sides=$sides bounds=$rect"
+    if ($sides -lt 2) { $calendarFailures.Add("Insufficient visible calendar focus at $Step sides=$sides") }
+}
+function Test-CalendarTab([datetime]$From, [bool]$Editor = $true, [switch]$RoundTrip) {
     $group = [Windows.Automation.ControlType]::Group
-    $sourceLabel = Get-CalendarDay $From $true
+    $sourceLabel = Get-CalendarDay $From $Editor
     $to = $From.AddDays(1)
-    $targetLabel = Get-CalendarDay $to $true
-    $route = "$($From.ToString('yyyy-MM-dd')) $($From.DayOfWeek) -> $($to.ToString('yyyy-MM-dd')) $($to.DayOfWeek)"
+    $targetLabel = Get-CalendarDay $to $Editor
+    $route = "editor=$Editor $($From.ToString('yyyy-MM-dd')) $($From.DayOfWeek) -> $($to.ToString('yyyy-MM-dd')) $($to.DayOfWeek)"
     try {
         $item = Wait-CalendarItem $sourceLabel $group -Enabled $true
         $targetDay = Wait-CalendarItem $targetLabel $group -Enabled $true
@@ -359,10 +412,26 @@ function Test-CalendarTab([datetime]$From) {
             $point = Get-CalendarPoint $item
         } else { Write-Host "Calendar $route Invoke unavailable for Group" }
         if (!$point -or (Find-CalendarItem $closePlan $button)) { throw 'No safe point before pointer move' }
+        if ($RoundTrip) {
+            # Park on the next empty day first so this cell starts unhovered.
+            $nextPoint = Get-CalendarPoint $targetDay
+            if (!$nextPoint) { throw 'No visible adjacent day for the hover control' }
+            [SbkCalendarFocus]::Move($handle,$app.Id,$nextPoint.X,$nextPoint.Y)
+            Start-Sleep -Milliseconds 200
+            if (!(Test-CalendarPoint $item $point)) { throw 'Changed calendar before hover' }
+            $plain = [SbkCalendarFocus]::Rgb($handle,$app.Id,$point.X,$point.Y)
+        }
         [SbkCalendarFocus]::Move($handle,$app.Id,$point.X,$point.Y)
-        Start-Sleep -Milliseconds 120
+        Start-Sleep -Milliseconds 200
         if ($item.Current.Name -cne $sourceLabel -or (Find-CalendarItem $closePlan $button) -or
             !(Test-CalendarPoint $item $point)) { throw 'Pointer does not hit the exact calendar day' }
+        if ($RoundTrip) {
+            $hover = [SbkCalendarFocus]::Rgb($handle,$app.Id,$point.X,$point.Y)
+            Write-Host ("Calendar hover editor=$Editor idle=#{0:x6} hover=#{1:x6}" -f $plain,$hover)
+            if ($plain -ne 0xffffff -or $hover -ne 0xfbfcff) {
+                $calendarFailures.Add("Calendar hover appearance mismatch editor=$Editor")
+            }
+        }
         [SbkCalendarFocus]::Click($handle,$app.Id,$point.X,$point.Y)
         Start-Sleep -Milliseconds 150
         Write-CalendarState "after single click $route"
@@ -370,6 +439,13 @@ function Test-CalendarTab([datetime]$From) {
         Send-CalendarKey $sourceLabel $group Tab -AlreadyFocused
         if (!(Test-CalendarFocus $targetLabel $group $targetDay)) { throw 'Tab did not reach the next day' }
         Write-Host "PASS calendar single click and one Tab $route"
+        if ($RoundTrip) {
+            Test-CalendarRing $targetDay "editor=$Editor Tab"
+            Send-CalendarKey $targetLabel $group BackTab -AlreadyFocused
+            if (!(Test-CalendarFocus $sourceLabel $group $item)) { throw 'Shift+Tab did not return to the same day' }
+            Test-CalendarRing $item "editor=$Editor Shift+Tab"
+            Write-Host "PASS calendar keyboard return Shift+Tab $route"
+        }
         return $true
     } catch {
         Write-CalendarState "failed Tab route $route"
@@ -394,8 +470,11 @@ function New-CalendarPlan {
     } else {
         $chosen.AddDays(-([int]$chosen.DayOfWeek))  # Sunday to Monday
     }
-    $null = Test-CalendarTab $controlDay
-    $viaTab = Test-CalendarTab ($chosen.AddDays(-1))
+    $viaTab = $false
+    if (!$PrepareOriginal) {
+        $null = Test-CalendarTab $controlDay
+        $viaTab = Test-CalendarTab ($chosen.AddDays(-1))
+    }
     # Both failures remain fatal at the end. Still check Enter and saving independently.
     Send-CalendarKey $day $null Enter -AlreadyFocused:$viaTab
     Write-CalendarState 'after Enter'
@@ -430,11 +509,16 @@ function Assert-CalendarSaved {
         throw 'Reopened calendar plan differs from saved values'
     }
 }
-function Test-CalendarPlan([bool]$Editor, [string]$Phase) {
+function Test-CalendarPlan([bool]$Editor, [string]$Phase, [switch]$Keyboard) {
     $day = Get-CalendarDay $chosen $Editor
     $null = Wait-CalendarItem $day
     $eventLabel = "Подача · $title $employee"
     $null = Wait-CalendarItem $eventLabel $button -Enabled $Editor
+    if ($Keyboard) {
+        # The previous Wednesday and Thursday are in the same month and contain no event buttons.
+        $wednesday = $chosen.AddDays(-([int]$chosen.DayOfWeek) - 4)
+        $null = Test-CalendarTab $wednesday $Editor -RoundTrip
+    }
     if ($Editor) {
         Invoke-CalendarItem $eventLabel
         Assert-CalendarSaved
@@ -448,7 +532,20 @@ function Test-CalendarPlan([bool]$Editor, [string]$Phase) {
         Wait-CalendarItem $savePlan $button -Gone
         Wait-CalendarItem $createPlan $button -Gone
     }
-    Invoke-CalendarItem 'Распределение'
+    if ($Keyboard) {
+        try {
+            $null = Wait-CalendarItem $day
+            Wait-CalendarItem $archivePlan $button -Gone
+            Send-CalendarKey 'Распределение' $button Space
+            $null = Wait-CalendarItem $archivePlan $button -Enabled $Editor
+            Wait-CalendarItem $day -Gone
+            Write-Host "PASS calendar Space opened distribution editor=$Editor"
+        } catch {
+            $calendarFailures.Add("Calendar Space failed editor=$Editor $($_.Exception.Message)")
+            Write-CalendarState "Space failed editor=$Editor"
+            if (Find-CalendarItem $day) { Invoke-CalendarItem 'Распределение' }
+        }
+    } else { Invoke-CalendarItem 'Распределение' }
     $null = Wait-CalendarItem $title $button -Enabled $Editor
     $null = Wait-CalendarItem $archivePlan $button -Enabled $Editor
     if ($Editor) {
@@ -478,7 +575,7 @@ function Test-CalendarPlan([bool]$Editor, [string]$Phase) {
     Write-Host "PASS calendar $Phase editor=$Editor access to event, distribution, archive and workload $expectedLoad"
 }
 
-function Test-CalendarSession([bool]$Restart) {
+function Test-CalendarSession([bool]$Restart, [switch]$Transfer) {
     Assert-CalendarClosed
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $ready = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
@@ -498,20 +595,33 @@ function Test-CalendarSession([bool]$Restart) {
         Invoke-CalendarItem 'О программе' $null
         if (!(Find-CalendarItem 'Информация о сборке' $edit)) { Invoke-CalendarItem 'Техническая справка о сборке' $null }
         $build = Get-CalendarValue 'Информация о сборке'
-        if (!$build.Current.IsReadOnly -or !$build.Current.Value.Contains($env:CANDIDATE_COMMIT) -or
+        if (!$build.Current.IsReadOnly -or !$build.Current.Value.Contains($revision) -or
             !(Get-ChildItem -LiteralPath $browserFolder -Force | Select-Object -First 1) -or
             !(Test-Path -LiteralPath (Join-Path $workspace 'tender-calendar\data.sqlite3') -PathType Leaf)) {
-            throw 'Unexpected candidate, profile or calendar workspace'
+            throw 'Unexpected revision, profile or calendar workspace'
         }
-        Write-Host "PASS calendar restart=$Restart candidate $env:CANDIDATE_COMMIT PID $($app.Id) $program"
+        Write-Host "PASS calendar original=$PrepareOriginal transfer=$Transfer restart=$Restart revision=$revision PID $($app.Id) $program"
         Open-Calendar $true
-        if (!$Restart) {
+        if ($PrepareOriginal) {
+            New-CalendarPlan
+            Invoke-CalendarItem "Подача · $title $employee"
+            Assert-CalendarSaved
+            Invoke-CalendarItem $closePlan
+            Wait-CalendarItem $closePlan $button -Gone
+            Write-Host "PASS calendar 3.2.1 created and reopened the source plan on $iso via UIA"
+            return
+        }
+        if (!$Restart -and !$Transfer) {
             Test-EmptyCalendar
             New-CalendarPlan
         }
-        Test-CalendarPlan $true "restart=$Restart"
+        $keyboard = !$Transfer -and !$Restart
+        if ($keyboard) {
+            Write-Host "Calendar window=$($window.Current.BoundingRectangle) DPI=$([SbkCalendarFocus]::GetDpiForWindow($handle))"
+        }
+        Test-CalendarPlan $true "transfer=$Transfer restart=$Restart" -Keyboard:$keyboard
         Open-Calendar $false
-        Test-CalendarPlan $false "restart=$Restart"
+        Test-CalendarPlan $false "transfer=$Transfer restart=$Restart" -Keyboard:$keyboard
     } finally {
         if (!$app.HasExited -and (!$app.CloseMainWindow() -or !$app.WaitForExit(20000))) { throw 'Calendar application did not close normally' }
         $app.Dispose()
@@ -522,7 +632,8 @@ function Test-CalendarSession([bool]$Restart) {
 $verify = @'
 import hashlib, json, os, pathlib, sqlite3, sys
 root = pathlib.Path(os.environ['SBK_TOOLS_WORKSPACE']).resolve()
-assert root == pathlib.Path(os.environ['RUNNER_TEMP']).resolve() / 'qa-upgrade' / 'CalendarCheck' / 'ProductData'
+base = pathlib.Path(os.environ['RUNNER_TEMP']).resolve() / 'qa-upgrade'
+assert root in {base / profile / 'ProductData' for profile in ('CalendarCheck', 'CalendarUpgrade')}
 title, employee, iso, role, comment, notes = sys.argv[1:]
 def reader(module):
     db = root / module / 'data.sqlite3'
@@ -552,7 +663,54 @@ function Read-CalendarSnapshot {
     if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^[a-f0-9]{64}$') { throw 'Stored calendar verification failed' }
     return $digest
 }
+function Test-CalendarTransfer {
+    # Never seed this workspace with the candidate. A missing original must stay a failure.
+    $testRoot = Join-Path $base 'CalendarUpgrade'
+    $workspace = Join-Path $testRoot 'ProductData'
+    $browserFolder = Join-Path $testRoot 'BrowserProfile'
+    $marker = Join-Path $testRoot 'original.txt'
+    $title = 'Учебный план 3210'
+    $archivePlan = "Архивировать $title"
+    $binary = (Get-FileHash -LiteralPath $program).Hash
+    Set-CalendarProfile -Create:$PrepareOriginal
+    if ($PrepareOriginal) {
+        Test-CalendarSession $false -Transfer
+        $digest = Read-CalendarSnapshot
+        $identity = [string[]]@($baseline,$env:CANDIDATE_COMMIT,$binary,$iso,$digest)
+        [IO.File]::WriteAllLines($marker,$identity)
+        if (([IO.File]::ReadAllLines($marker) -join '|') -cne ($identity -join '|')) { throw 'Calendar baseline marker mismatch' }
+        Write-Host "PASS calendar original $baseline plan, three deadlines $iso, one employee, 6 hours and history verified, snapshot=$digest"
+        return
+    }
+    if (!(Test-Path -LiteralPath $marker -PathType Leaf) -or
+        !(Get-ChildItem -LiteralPath $browserFolder -Force | Select-Object -First 1)) {
+        throw 'Missing verified original calendar data or WebView2 profile'
+    }
+    $identity = [IO.File]::ReadAllLines($marker)
+    if ($identity.Count -ne 5 -or $identity[0] -ne $baseline -or $identity[1] -ne $revision -or
+        $identity[2] -notmatch '^[a-f0-9]{64}$' -or $identity[2] -eq $binary -or $identity[3] -ne $iso -or
+        $identity[4] -notmatch '^[a-f0-9]{64}$' -or (Read-CalendarSnapshot) -cne $identity[4]) {
+        throw 'Calendar original identity, executable replacement or pre-launch data mismatch'
+    }
+    Write-Host "PASS calendar update replaced the executable, original data intact before candidate launch $iso"
+    Test-CalendarSession $false -Transfer
+    if ((Read-CalendarSnapshot) -cne $identity[4]) { throw 'Calendar upgrade changed plan or history' }
+    Write-Host "PASS calendar transfer 3.2.1 $baseline -> $revision editor and viewer, same ID, payload, times and full history snapshot=$($identity[4])"
+}
 try {
+    if ($PrepareOriginal) {
+        Test-CalendarTransfer
+        return
+    }
+    try { Test-CalendarTransfer }
+    catch {
+        $calendarFailures.Add("Calendar transfer failed: $($_.Exception.Message)")
+        Write-Warning "FAIL calendar transfer: $($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber). Continuing independent clean checks."
+    }
+    $testRoot = Join-Path $base 'CalendarCheck'
+    $workspace = Join-Path $testRoot 'ProductData'
+    $browserFolder = Join-Path $testRoot 'BrowserProfile'
+    Set-CalendarProfile -Create
     Test-CalendarSession $false
     $first = Read-CalendarSnapshot
     Write-Host "PASS calendar SQLite one plan, three deadlines $iso, one employee, 6 hours, draft discarded and archive cancelled"

@@ -20,10 +20,11 @@ function Invoke-UpgradeFileDialog {
         $Handle -eq [IntPtr]::Zero -or $process.MainWindowHandle -ne $Handle) {
         throw 'BLOCKED dialog: unexpected owner process or window'
     }
-    function Assert-EmptyScannerOutput {
+    function Assert-EmptyTestOutput {
         $prefix = (Join-Path $base 'ScannerNative\Extra') + '\'
-        if (!$Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
-            throw 'BLOCKED dialog: folder outside the scanner test'
+        if (!$Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and
+            $Path -cne (Join-Path $base 'AccessCheck\Mirror')) {
+            throw 'BLOCKED dialog: folder outside the scanner or backup test'
         }
         $outDir = [IO.DirectoryInfo]::new($Path)
         if (!$outDir.Exists -or ($outDir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -56,7 +57,7 @@ function Invoke-UpgradeFileDialog {
                 throw 'BLOCKED dialog: expected a regular test input file'
             }
         } elseif ($Action -eq 'Folder') {
-            Assert-EmptyScannerOutput
+            Assert-EmptyTestOutput
         } elseif (Test-Path -LiteralPath $Path) {
             throw 'BLOCKED dialog: refusing to overwrite an existing output'
         }
@@ -305,7 +306,7 @@ public static class UpgradeDialogOwner {
                 throw 'BLOCKED dialog: native file-name readback mismatch'
             }
             Write-Host "Owned dialog $Action file-name readback matched (pid=$Child, native=$(!$fileName))"
-            if ($Action -eq 'Folder') { Assert-EmptyScannerOutput }
+            if ($Action -eq 'Folder') { Assert-EmptyTestOutput }
             if ($Action -eq 'Save' -and (Test-Path -LiteralPath $Path)) { throw 'BLOCKED dialog: output now exists' }
         }
         $verifyDelayedZip = $false

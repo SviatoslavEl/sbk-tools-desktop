@@ -31,9 +31,19 @@ function Test-CalculatorHints([string]$Role) {
     $tips = @('Укажите себестоимость, включён ли в неё НДС','Добавьте логистику, комиссию площадки',
         'Если есть агент, соисполнители, валютные закупки','При наличии предложений конкурентов',
         'Проверьте цену, прибыль и предупреждения')
+    # Escape has just returned focus to the closed menu. Use its actual Tab
+    # successor instead of asking UIA to refocus the already selected step.
+    Send-CalculatorKey 'Действия с расчётом' Tab $null
     for ($i = 0; $i -lt $steps.Count; $i++) {
         $summary = "Подсказка к шагу $($i+1)"
-        Send-CalculatorKey $steps[$i] Enter -Focus
+        if ($i -eq 0) {
+            # Send-CalculatorKey checks focus, enablement, foreground HWND and
+            # the process before Enter. No fallback to a different step.
+            Send-CalculatorKey $steps[$i] Enter
+            Write-Host "PASS calculator $Role Tab from the dismissed actions menu reached the task step"
+        } else {
+            Send-CalculatorKey $steps[$i] Enter -Focus
+        }
         $null = Wait-CalculatorNode $summary $null $true
         Assert-CalculatorText @($tips[$i]) -Gone
         Send-CalculatorKey $summary Enter $null -Focus
