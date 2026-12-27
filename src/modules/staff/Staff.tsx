@@ -2830,6 +2830,8 @@ function OrganizationalAssignmentsEditor({
   );
 }
 
+const documentExtensions = ["pdf", "png", "jpg", "jpeg", "doc", "docx"];
+
 function DocumentsEditor({
   runAttachment,
   onFileError,
@@ -2863,15 +2865,15 @@ function DocumentsEditor({
       documents.map((item) => (item.id === id ? editDocument(item,patch) : item)),
     );
   const addFile = async (doc: StaffDocument) => {
-    const path = await chooseOpenPath("Выберите подтверждающий документ", [
-      "pdf",
-      "png",
-      "jpg",
-      "jpeg",
-      "doc",
-      "docx",
-    ]);
+    const path = await chooseOpenPath("Выберите подтверждающий документ", documentExtensions);
     if (!path) return;
+    // The Windows picker also accepts a manually entered filename outside its filter.
+    const name = path.split(/[\\/]/).pop() || "";
+    const dot = name.lastIndexOf(".");
+    if (dot <= 0 || !documentExtensions.includes(name.slice(dot + 1).toLowerCase())) {
+      onFileError("Не удалось прикрепить файл. Неподдерживаемый формат. Выберите PDF, PNG, JPG, JPEG, DOC или DOCX.");
+      return;
+    }
     const attachment = await copyAttachment(path, "staff", recordId);
     update(doc.id, {
       verifiedOn: "", verificationSource:"",

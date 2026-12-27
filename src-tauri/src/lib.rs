@@ -1052,7 +1052,7 @@ fn reconnect_workspace_read_only(workspace: &Workspace) -> Result<(), String> {
     // Never call acquire_editor/open_workspace here, even when the ordinary
     // workspace password is absent. Reconnection always starts in view mode.
     workspace.release_editor_on_exit()?;
-    if workspace.refresh_after_restore()? {
+    if workspace.recheck_before_open()? {
         return Ok(());
     }
     validate_workspace_layout(&workspace.root)?;
@@ -2037,7 +2037,7 @@ fn write_contract_report_pdf(path: String, data: ContractReportData) -> Result<(
 }
 
 fn initialize_module(root: &Path, module: &str) -> Result<(), String> {
-    backup_restore::check_write_allowed(root)?;
+    backup_restore::check_open_allowed(root)?;
     validated_module(module)?;
     if module == "commercial-proposals" {
         fs::create_dir_all(root.join(module))
@@ -5167,7 +5167,7 @@ fn restore_with_capacity(
     if let Err(error) = stage.install(replacements, &safety_backup.path) {
         // A failed rollback leaves its recovery claim in place. Drop edit
         // access immediately, even before the next status refresh or write.
-        let _ = workspace.require_editor();
+        workspace.recheck_after_failed_restore();
         return Err(error);
     }
     let message = format!(

@@ -1,7 +1,7 @@
 use super::*;
 use crate::workspace::ensure_workspace;
 
-fn fixture(label: &str) -> (PathBuf, Workspace) {
+pub(super) fn fixture(label: &str) -> (PathBuf, Workspace) {
     let root = std::env::temp_dir().join(format!("sbk-backup-{label}-{}", Uuid::new_v4()));
     ensure_workspace(&root).unwrap();
     let workspace = Workspace::for_test(root.clone(), true);
@@ -18,6 +18,8 @@ fn older_workspace_new_module_read_is_empty_without_creating_or_migrating_anythi
     {
         drop(open_database(&root, module).unwrap());
     }
+    // A previous, fully retired operation may leave an empty directory.
+    fs::create_dir(root.join(".sbk-restore-pending")).unwrap();
     let before = snapshot(&root);
     assert!(validate_workspace_layout(&root).is_ok());
     assert!(
@@ -820,7 +822,7 @@ fn checkpoint_full_backup_reports_verified_scope_and_rejects_replaced_archive() 
     fs::remove_dir_all(root).unwrap();
 }
 
-fn linked_example(root: &Path) -> (PathBuf, String) {
+pub(super) fn linked_example(root: &Path) -> (PathBuf, String) {
     let relative = "attachments/staff/qa/scan.txt";
     let path = root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1533,4 +1535,33 @@ fn legacy_viewer_remembers_proposals_added_by_a_second_client() {
         drop(editor);
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn empty_legacy_claim_cannot_recreate_missing_staff_before_first_observation() {
+    let (root, editor) = fixture("removed-before-launch");
+    linked_example(&root);
+    editor.release_editor_on_exit().unwrap();
+    let pending = root.join(".sbk-restore-pending");
+    fs::create_dir(&pending).unwrap();
+    let claim = pending.join("test.json");
+    fs::write(&claim, b"{}").unwrap();
+    let database = root.join("staff/data.sqlite3");
+    let saved = root.join("saved.sqlite3");
+    fs::rename(&database, &saved).unwrap();
+    fs::remove_file(claim).unwrap();
+    let before = snapshot(&root);
+    let viewer = workspace::open_workspace_at(root.clone(), false, true).unwrap();
+    assert!(viewer.recovery_view && !viewer.is_editor());
+    assert!(switch_workspace_mode_inner(&viewer, true, "").is_err());
+    assert!(initialize_module(&root, "staff").is_err());
+    assert!(ensure_workspace(&root).is_err());
+    assert!(prepare_workspace_location(&root).is_err());
+    assert_eq!(snapshot(&root), before);
+    fs::rename(saved, &database).unwrap();
+    reconnect_workspace_read_only(&viewer).unwrap();
+    assert!(!viewer.is_editor());
+    switch_workspace_mode_inner(&viewer, true, "").unwrap();
+    viewer.release_editor_on_exit().unwrap();
+    fs::remove_dir_all(root).unwrap();
 }

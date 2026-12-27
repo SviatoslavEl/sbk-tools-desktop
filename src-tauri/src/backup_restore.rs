@@ -11,6 +11,40 @@ const PENDING: &str = ".sbk-restore-pending";
 /// A single metadata lookup on a normal share. Never treat a network or
 /// permission error as evidence of a damaged database or a completed restore.
 pub(crate) fn check_write_allowed(root: &Path) -> Result<(), String> {
+    probe_claim(root).map(|_| ())
+}
+
+/// The independent copy is checked at session and initialization boundaries.
+/// The active editor owns both locks, so ordinary writes and status polling
+/// do not need a second network round trip.
+pub(crate) fn check_open_allowed(root: &Path) -> Result<(), String> {
+    let primary = probe_claim(root)?;
+    let reserve = probe_claim(&root.join("backups"))?;
+    if matches!(primary, ClaimState::Empty) || matches!(reserve, ClaimState::Empty) {
+        // Older versions only left a primary directory. Its last file may have
+        // been removed by hand. Do not initialize a missing mandatory database
+        // in that case, but keep a complete seven-module legacy set usable.
+        for module in crate::MODULES {
+            if module == "commercial-proposals" {
+                continue;
+            }
+            let database = crate::database::database_path(root, module)?;
+            if !fs::metadata(database).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                return Err(format!(
+                    "Не удалось подтвердить наличие базы раздела {module} после восстановления. Запись отключена. Проверьте подключение и страховочную копию в backups или выберите другую рабочую папку."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+enum ClaimState {
+    Absent,
+    Empty,
+}
+
+fn probe_claim(root: &Path) -> Result<ClaimState, String> {
     let path = root.join(PENDING);
     let unknown = |error: std::io::Error| {
         format!(
@@ -23,7 +57,7 @@ pub(crate) fn check_write_allowed(root: &Path) -> Result<(), String> {
             if !matches!(e.raw_os_error(), Some(2 | 3)) {
                 return Err(unknown(e));
             }
-            Ok(())
+            Ok(ClaimState::Absent)
         }
         Err(e) => Err(unknown(e)),
         Ok(meta) if meta.is_dir() => {
@@ -34,10 +68,10 @@ pub(crate) fn check_write_allowed(root: &Path) -> Result<(), String> {
                 .map_err(unknown)?
                 .is_none()
             {
-                return Ok(());
+                return Ok(ClaimState::Empty);
             }
             Err(format!(
-                "Восстановление ещё не завершено. Запись отключена. Если операция прервалась, проверьте страховочную копию в backups. Если в {} есть файл операции, в нём указаны пути к копии и журналу восстановления. Для работы можно выбрать другую папку.",
+                "Восстановление ещё не завершено. Запись отключена. Если операция прервалась, попросите владельца проверить данные и страховочную копию в backups. Пути есть в файле операции, если он сохранился в {}. После проверки и снятия защиты переподключитесь и войдите в режим редактора. Можно выбрать другую рабочую папку.",
                 path.display()
             ))
         }
@@ -58,12 +92,16 @@ struct RestoreClaim {
 
 impl RestoreClaim {
     fn begin(root: &Path, stage: &Path, journal: &Path, backup: &str) -> Result<Self, String> {
-        let directory = root.join(PENDING);
-        let prepared = stage.join("claim");
         let name = format!("{}.json", uuid::Uuid::new_v4());
         let info = serde_json::json!({"journal":journal, "safetyBackup":backup});
         let expected = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
-        crate::atomic_write(&prepared.join(&name), &expected)?;
+        Self::publish(root, stage, Path::new(&name), expected)
+    }
+
+    fn publish(root: &Path, stage: &Path, name: &Path, expected: Vec<u8>) -> Result<Self, String> {
+        let directory = root.join(PENDING);
+        let prepared = stage.join("claim");
+        crate::atomic_write(&prepared.join(name), &expected)?;
         check_write_allowed(root)?;
         // remove_dir can remove an empty shell only, never a live claim.
         if directory.is_dir() {
@@ -118,6 +156,54 @@ impl RestoreClaim {
         // Keep the stage and report the remaining block if the folder contains
         // another entry. In particular, never remove an unrelated journal.
         check_write_allowed(self.directory.parent().ok_or("Недоступна рабочая папка")?)
+    }
+}
+
+/// Keep two independent operation records until the entire swap or rollback
+/// has been confirmed. A missing root marker is not a completion signal.
+struct RestoreGuards {
+    primary: RestoreClaim,
+    reserve: RestoreClaim,
+}
+
+impl RestoreGuards {
+    fn begin(root: &Path, stage: &Path, journal: &Path, backup: &str) -> Result<Self, String> {
+        let backups = root.join("backups");
+        check_write_allowed(&backups)?;
+        let primary = RestoreClaim::begin(root, stage, journal, backup)?;
+        let name = primary.file.file_name().expect("generated UUID filename");
+        let reserve = match RestoreClaim::publish(
+            &backups,
+            stage,
+            Path::new(name),
+            primary.expected.clone(),
+        ) {
+            Ok(claim) => claim,
+            Err(error) => {
+                // No replacement started. Release only this operation's root
+                // record, even if a different reserve appeared concurrently.
+                let details = primary.finish().err().unwrap_or_default();
+                return Err(format!(
+                    "Не удалось создать вторую запись защиты в backups. Замена данных не начиналась. {error} {details}"
+                ));
+            }
+        };
+        primary.check_identity()?;
+        Ok(Self { primary, reserve })
+    }
+
+    fn finish(self) -> Result<(), String> {
+        // Retire the root marker last, so earlier clients remain protected.
+        self.primary.check_identity()?;
+        let backups = self
+            .reserve
+            .directory
+            .parent()
+            .ok_or("Недоступна папка копий")?
+            .to_owned();
+        self.reserve.finish()?;
+        self.primary.finish()?;
+        check_write_allowed(&backups)
     }
 }
 
@@ -240,7 +326,7 @@ impl RestoreStage {
         // Preserve the journal even when publication succeeded on the server
         // but the client never received its acknowledgement.
         self.cleanup = false;
-        let claim = RestoreClaim::begin(&self.root, &self.path, &journal, safety_backup)
+        let claim = RestoreGuards::begin(&self.root, &self.path, &journal, safety_backup)
             .map_err(|e| format!("{e} Журнал восстановления: {}", journal.display()))?;
         for index in 0..swaps.len() {
             let applied = (|| {
@@ -344,6 +430,7 @@ mod tests {
     fn fixture() -> (PathBuf, RestoreStage, Vec<(PathBuf, PathBuf, PathBuf)>) {
         let root = std::env::temp_dir().join(format!("sbk-restore-test-{}", uuid::Uuid::new_v4()));
         let stage = root.join("stage");
+        fs::create_dir_all(root.join("workspace/backups")).unwrap();
         let mut replacements = Vec::new();
         for name in ["staff", "contracts"] {
             let target = root.join("workspace").join(name);
@@ -379,7 +466,7 @@ mod tests {
                 })
                 .unwrap_err();
             assert!(error.contains("Исходные данные возвращены"));
-            check_write_allowed(&root.join("workspace")).unwrap();
+            check_open_allowed(&root.join("workspace")).unwrap();
             drop(stage);
             for name in ["staff", "contracts"] {
                 assert_eq!(
@@ -596,12 +683,132 @@ mod tests {
     }
 
     #[test]
+    fn lost_primary_before_restart_does_not_authorize_an_incomplete_restore() {
+        for module in ["staff", "commercial-proposals"] {
+            let (root, editor) = crate::backup_regression_tests::fixture("reserve-guard");
+            crate::backup_regression_tests::linked_example(&root);
+            let safety = crate::create_backup_impl(&editor, None).unwrap();
+            let target = root.join(module);
+            let stage_path = root.with_extension("restore");
+            let mut stage = RestoreStage::new(stage_path.clone(), &root);
+            let original = stage_path.join("rollback").join(module);
+            let staged = stage_path.join(module);
+            fs::create_dir_all(&staged).unwrap();
+            fs::create_dir_all(original.parent().unwrap()).unwrap();
+            let old = fs::read(target.join("data.sqlite3")).unwrap();
+            let mut calls = 0;
+            let error = stage
+                .install_with(
+                    vec![(staged, target.clone(), original.clone())],
+                    &safety.path,
+                    &mut |from, to| {
+                        calls += 1;
+                        if calls == 1 {
+                            return crate::publication::publish_no_replace(from, to);
+                        }
+                        Err(std::io::Error::other("move and rollback blocked"))
+                    },
+                )
+                .unwrap_err();
+            assert!(error.contains("Откат не завершён"));
+            assert_eq!(calls, 4);
+            drop(stage);
+            let primary = root.join(PENDING);
+            let file = fs::read_dir(&primary)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .file_name();
+            let reserve = root.join("backups").join(PENDING).join(&file);
+            let bytes = fs::read(&reserve).unwrap();
+            assert_eq!(bytes, fs::read(primary.join(file)).unwrap());
+            let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(data["safetyBackup"], safety.path);
+            assert!(Path::new(data["journal"].as_str().unwrap()).is_file());
+            // Simulate external removal of the entire primary directory. No
+            // other process has seen either record yet.
+            fs::remove_dir_all(primary).unwrap();
+            editor.recheck_after_failed_restore();
+            assert!(!editor.is_editor());
+            drop(editor);
+            let viewer = crate::workspace::open_workspace_at(root.clone(), false, true).unwrap();
+            assert!(viewer.recovery_view && !viewer.can_write());
+            assert!(viewer.access_message().contains("backups"));
+            assert!(crate::switch_workspace_mode_inner(&viewer, true, "").is_err());
+            assert!(crate::reconnect_workspace_read_only(&viewer).is_err());
+            assert!(crate::initialize_module(&root, module).is_err());
+            assert!(crate::workspace::prepare_workspace_location(&root).is_err());
+            assert!(crate::workspace::ensure_workspace(&root).is_err());
+            assert!(!target.exists());
+            assert_eq!(fs::read(original.join("data.sqlite3")).unwrap(), old);
+            assert_eq!(
+                crate::verify_archive(viewer.runtime_root(), Path::new(&safety.path))
+                    .unwrap()
+                    .missing_links,
+                0
+            );
+            fs::rename(original, &target).unwrap();
+            // Merely returning one directory cannot prove a consistent set.
+            assert!(crate::switch_workspace_mode_inner(&viewer, true, "").is_err());
+            assert_eq!(fs::read(reserve).unwrap(), bytes);
+            drop(viewer);
+            fs::remove_dir_all(stage_path).unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn missing_backup_parent_aborts_before_swap_and_retires_own_primary() {
+        let (root, mut stage, replacements) = fixture();
+        let workspace = root.join("workspace");
+        fs::remove_dir(workspace.join("backups")).unwrap();
+        let reason = stage
+            .install_with(replacements, "backup", &mut |_, _| {
+                panic!("unexpected move")
+            })
+            .unwrap_err();
+        assert!(reason.contains("Замена данных не начиналась"));
+        assert!(!workspace.join(PENDING).exists());
+        check_open_allowed(&workspace).unwrap();
+        drop(stage);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reserve_replacement_never_reports_success_or_retires_another_operation() {
+        let (root, mut stage, replacements) = fixture();
+        let workspace = root.join("workspace");
+        let reserve = workspace.join("backups").join(PENDING);
+        let reason = stage
+            .install_with(replacements, "backup", &mut |from, to| {
+                let other = fs::read_dir(&reserve)?.next().unwrap()?.path();
+                fs::write(other, b"other journal")?;
+                crate::publication::publish_no_replace(from, to)
+            })
+            .unwrap_err();
+        assert!(reason.contains("Данные заменены"));
+        drop(stage);
+        assert!(workspace.join(PENDING).is_dir());
+        assert!(root.join("stage/restore-recovery.json").is_file());
+        let other = fs::read_dir(reserve)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(other).unwrap(), b"other journal");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn success_cleans_only_finished_stage() {
         let (root, mut stage, replacements) = fixture();
         stage.install(replacements, "safety.sbkbackup").unwrap();
         drop(stage);
         assert!(!root.join("stage").exists());
         assert!(!root.join("workspace").join(PENDING).exists());
+        assert!(!root.join("workspace/backups").join(PENDING).exists());
         for name in ["staff", "contracts"] {
             assert_eq!(
                 fs::read_to_string(root.join("workspace").join(name).join("data")).unwrap(),

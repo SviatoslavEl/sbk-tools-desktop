@@ -268,4 +268,69 @@ describe("Карточка, сертификат, вложение и контр
     expect(hooks.copy).not.toHaveBeenCalled();
     expect(form.onSave.mock.calls[0][0]).toEqual({...initial,role:"Инженер QA"});
   });
+  it.each(["C:\\Данные.pdf\\документ.txt", "/данные/file.pdf.TXT", "/папка.png/без расширения", "pdf", "C:\\Тест\\имя.", "/тест/.pdf"])(
+    "отклоняет неподходящий путь до копирования и принимает повторный выбор PDF (%s)", async path => {
+      const form = editor(staff([doc()]));
+      form.tab("Сертификаты");
+      hooks.pick.mockResolvedValueOnce(path);
+      await button(form.list("documents"),"Добавить файл").onClick!();
+      expect(hooks.copy).not.toHaveBeenCalled();
+      expect(text(form.render())).toContain("Неподдерживаемый формат");
+      expect(text(form.render())).not.toContain(path);
+      await button(form.list("documents"),"Добавить файл").onClick!();
+      expect(text(form.render())).not.toContain("Не удалось прикрепить файл");
+      expect(text(form.render())).not.toContain("Неподдерживаемый формат");
+      expect(hooks.copy).toHaveBeenCalledOnce();
+      await form.save();
+      expect(form.onSave.mock.calls[0][0].documents[0]).toMatchObject(attachment);
+    },
+  );
+  it.each(["PDF", "png", "JPG", "Jpeg", "doc", "DocX"])("принимает файл с расширением %s и точками в имени", async extension => {
+    const form = editor(staff([doc()]));
+    form.tab("Сертификаты");
+    const fileName = "Сертификат № 1.2." + extension;
+    const path = "C:\\Папка № 2\\" + fileName;
+    hooks.pick.mockResolvedValueOnce(path);
+    hooks.copy.mockResolvedValueOnce({...attachment, fileName});
+    await button(form.list("documents"),"Добавить файл").onClick!();
+    expect(hooks.pick.mock.calls[0][1]).toContain(extension.toLowerCase());
+    expect(hooks.copy).toHaveBeenCalledExactlyOnceWith(path, "staff", expect.any(String));
+    expect(text(form.list("documents"))).toContain(fileName);
+    expect(text(form.render())).not.toContain("Не удалось прикрепить файл");
+  });
+  it("при отмене и отказе сохраняет старое вложение TXT с подтверждением, после пустого PNG разрешает заменить его корректным", async () => {
+    const previous = {...doc(),...attachment,fileName:"Архив.txt",relativePath:"staff/attachments/legacy.txt",mimeType:"text/plain",
+      verifiedOn:"2026-02-01",verificationSource:"Учебный реестр",disclosureBlocked:false};
+    const initial = staff([previous]);
+    const form = editor(initial);
+    form.tab("Сертификаты");
+    const replace = () => button(form.list("documents"),"Заменить файл").onClick!();
+    hooks.pick.mockResolvedValueOnce(null).mockResolvedValueOnce("C:\\Тест\\Замена.txt");
+    await replace();
+    expect(hooks.copy).not.toHaveBeenCalled();
+    expect(text(form.render())).not.toContain("Не удалось прикрепить файл");
+    await replace();
+    expect(hooks.copy).not.toHaveBeenCalled();
+    expect(text(form.render())).toContain("Неподдерживаемый формат");
+    hooks.pick.mockResolvedValueOnce("C:\\Тест\\Пустой.png");
+    hooks.copy.mockRejectedValueOnce("Размер вложения должен быть больше нуля и не превышать 100 МБ");
+    await replace();
+    expect(text(form.render())).toContain("Размер вложения должен быть больше нуля");
+    expect(text(form.render())).not.toContain("Неподдерживаемый формат");
+    expect(text(form.list("documents"))).toContain(previous.fileName);
+    await form.save();
+    expect(form.onSave.mock.calls[0][0].documents).toEqual([previous]);
+    const next = {...attachment,fileName:"Новый.PnG",relativePath:"staff/attachments/next.PnG",mimeType:"image/png",sha256:"c".repeat(64)};
+    hooks.pick.mockResolvedValueOnce("C:\\Тест\\Новый.PnG");
+    hooks.copy.mockResolvedValueOnce(next);
+    await replace();
+    expect(text(form.render())).not.toContain("Не удалось прикрепить файл");
+    expect(text(form.render())).not.toContain("Размер вложения");
+    expect(hooks.copy).toHaveBeenCalledTimes(2);
+    await form.save();
+    expect(form.onSave.mock.calls[1][0].documents).toEqual([{
+      ...previous,...next,verifiedOn:"",verificationSource:"",disclosureBlocked:true,
+    }]);
+    expect(initial.documents).toEqual([previous]);
+  });
 });

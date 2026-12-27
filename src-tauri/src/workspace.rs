@@ -1,4 +1,4 @@
-use crate::backup_restore::check_write_allowed;
+use crate::backup_restore::{check_open_allowed, check_write_allowed};
 use argon2::Argon2;
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use chrono::Utc;
@@ -863,7 +863,7 @@ pub(crate) fn ensure_workspace(root: &Path) -> Result<(), String> {
             root.display()
         )
     })?;
-    check_write_allowed(root)?;
+    check_open_allowed(root)?;
     for directory in WORKSPACE_DIRS {
         fs::create_dir_all(root.join(directory))
             .map_err(|error| format!("Не удалось подготовить раздел {directory}: {error}"))?;
@@ -996,7 +996,7 @@ fn acquire_editor_lease_with_io(
         lease.guard = Some(lock(&root.join(".workspace.edit.guard")).map_err(|error| {
             format!("Не удалось получить страхующую блокировку общей папки ({error})")
         })?);
-        check_write_allowed(root)?;
+        check_open_allowed(root)?;
         let owner = current_editor_owner();
         let (presence_path, publication_error) = publish(root, &lease.token, &owner)?;
         lease.presence_path = Some(presence_path);
@@ -1139,7 +1139,7 @@ pub(crate) struct ProvisionalEditorLease {
 pub(crate) fn prepare_workspace_location(
     root: &Path,
 ) -> Result<Option<ProvisionalEditorLease>, String> {
-    check_write_allowed(root)?;
+    check_open_allowed(root)?;
     if validate_workspace_layout(root).is_ok() {
         return Ok(None);
     }
@@ -1173,7 +1173,7 @@ pub(crate) fn open_workspace_at(
     let mut root = preferred.clone();
     // Never let startup fill a missing module with an empty database during
     // recovery. Keep access to diagnostics, folder selection and the archives.
-    let mut warning = check_write_allowed(&root).err();
+    let mut warning = check_open_allowed(&root).err();
     let recovery_view = warning.is_some();
     // An already prepared read-only share must open without even attempting to
     // create directories. Initialization is only for a new/incomplete workspace.
@@ -1283,6 +1283,14 @@ impl Workspace {
     }
 
     pub(crate) fn refresh_after_restore(&self) -> Result<bool, String> {
+        self.refresh_recovery(false)
+    }
+
+    pub(crate) fn recheck_before_open(&self) -> Result<bool, String> {
+        self.refresh_recovery(true)
+    }
+
+    fn refresh_recovery(&self, opening: bool) -> Result<bool, String> {
         let mut notice = self
             .recovery_notice
             .lock()
@@ -1296,7 +1304,12 @@ impl Workspace {
         }
         // An existing viewer can observe a restore that started in a different
         // process. Remember the failed probe until the whole set is validated.
-        if let Err(message) = check_write_allowed(&self.root) {
+        let check = if opening || notice.is_some() {
+            check_open_allowed
+        } else {
+            check_write_allowed
+        };
+        if let Err(message) = check(&self.root) {
             *notice = Some(message.clone());
             return Err(message);
         }
@@ -1309,7 +1322,7 @@ impl Workspace {
             validate_workspace_layout(&self.root)?;
             crate::validate_existing_databases(&self.root, Some(self))?;
             self.refresh_access_control_read_only()?;
-            check_write_allowed(&self.root)
+            check_open_allowed(&self.root)
         })();
         *notice = result.as_ref().err().cloned();
         result.map(|()| true)
@@ -1382,7 +1395,7 @@ impl Workspace {
     }
 
     pub(crate) fn acquire_editor_with_password(&self, password: &str) -> Result<(), String> {
-        self.refresh_after_restore()?;
+        self.recheck_before_open()?;
         if !self.can_write() {
             return Err("Файловая система не разрешает запись".to_string());
         }
@@ -1583,11 +1596,15 @@ impl Workspace {
 
     pub(crate) fn require_editor(&self) -> Result<(), String> {
         crate::diagnostics::measure(crate::diagnostics::Operation::WorkspaceAccess, || {
-            self.require_editor_inner()
+            self.require_editor_inner(check_write_allowed)
         })
     }
 
-    fn require_editor_inner(&self) -> Result<(), String> {
+    pub(crate) fn recheck_after_failed_restore(&self) {
+        let _ = self.require_editor_inner(check_open_allowed);
+    }
+
+    fn require_editor_inner(&self, check: fn(&Path) -> Result<(), String>) -> Result<(), String> {
         let mut lease = self
             .editor_lease
             .lock()
@@ -1595,7 +1612,7 @@ impl Workspace {
         if !lease.active {
             return Err(lease.cleanup_error.clone().unwrap_or_else(|| "Общая база открыта только для просмотра. Для изменения нужны права записи на папку и свободная блокировка редактора.".to_string()));
         }
-        if let Err(message) = check_write_allowed(&self.root) {
+        if let Err(message) = check(&self.root) {
             if let Ok(mut notice) = self.recovery_notice.lock() {
                 *notice = Some(message.clone());
             }
