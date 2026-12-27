@@ -11,8 +11,8 @@ permissions:
   actions: read
   contents: read
 env:
-  CANDIDATE_RUN: "51966115677"
-  CANDIDATE_COMMIT: "d4c05f01c5d0d8e469e1081cb13751638f031a73"
+  CANDIDATE_RUN: "52100399078"
+  CANDIDATE_COMMIT: "77e4182b110cf25eb80df978ce7d9e18d9bfa367"
 jobs:
   verify:
     env:
@@ -151,7 +151,7 @@ jobs:
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         env:
-          SBK_QA_PROPOSAL_CACHE_COMMIT: ${{ env.CANDIDATE_COMMIT == 'd4c05f01c5d0d8e469e1081cb13751638f031a73' && env.CANDIDATE_COMMIT || '' }}
+          SBK_QA_PROPOSAL_CACHE_COMMIT: ${{ env.CANDIDATE_COMMIT == '77e4182b110cf25eb80df978ce7d9e18d9bfa367' && env.CANDIDATE_COMMIT || '' }}
         run: ./scripts/tests/upgrade_proposal_ui.ps1
       - name: Verify company records in both modes and their SQLite history after restart
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
