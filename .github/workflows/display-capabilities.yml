@@ -10,13 +10,16 @@ permissions:
 jobs:
   available:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: [125, 150]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Inspect active resolutions and the Windows scale selector without applying changes
+      - name: Test and restore the scale selector on this disposable runner
         shell: powershell
         run: |
-          ./scripts/tests/upgrade_displays.ps1 -Inspect
-          ./scripts/tests/probe_windows_scaling.ps1
+          ./scripts/tests/probe_windows_scaling.ps1 -Percent ${{ matrix.scale }}
