@@ -257,7 +257,54 @@ async function checkCompanies(page,width) {
   }
 }
 
+async function checkMoneyHeader(page,screen,width) {
+  const table = page.locator(tables[screen]);
+  const header = table.locator("th.registry-money-header");
+  const label = screen==="contracts" ? "Сумма" : "НМЦ";
+  const grip = header.getByRole("separator",{name:"Ширина столбца «"+label+"»",exact:true});
+  const measure = async () => {
+    const state = await header.evaluate(th => {
+      const cell = th.closest("table").tBodies[0].rows[0].cells[th.cellIndex];
+      const money = cell.querySelector(".registry-money").getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(th.querySelector(".sortable-header span") || th.firstChild);
+      const text = range.getBoundingClientRect();
+      const arrow = th.querySelector(".sortable-header [aria-hidden]")?.getBoundingClientRect();
+      const grip = th.querySelector(".registry-column-grip").getBoundingClientRect();
+      // The header reserves additional space for the resize handle.
+      const inset = parseFloat(getComputedStyle(th).paddingRight) - parseFloat(getComputedStyle(cell).paddingRight);
+      return {label:range.toString(),gap:money.right-text.right,inset,
+        fits:text.width>0 && text.right<=grip.left && (!arrow || arrow.right<=text.left)};
+    });
+    console.log("QA_MONEY_HEADER",screen,width,JSON.stringify(state));
+    assert.equal(state.label,label);
+    assert.ok(state.fits && Math.abs(state.gap-state.inset)<1,"Money heading is misaligned or overlaps its controls");
+  };
+  await measure();
+  const button = header.locator("button");
+  if (screen==="contracts") {
+    const amounts = () => table.locator("tbody td > .registry-money").evaluateAll(nodes =>
+      nodes.map(el=>Number(el.textContent.replace(/[^0-9]/g,""))));
+    const ascending = (await amounts()).sort((a,b)=>a-b);
+    await button.click();
+    assert.equal(await header.getAttribute("aria-sort"),"ascending");
+    assert.deepEqual(await amounts(),ascending);
+    await measure();
+    await button.press("Enter");
+    assert.equal(await header.getAttribute("aria-sort"),"descending");
+    assert.deepEqual(await amounts(),ascending.reverse());
+    await measure();
+  } else assert.equal(await button.count(),0);
+  const initial = Number(await grip.getAttribute("aria-valuenow"));
+  await grip.press("ArrowLeft");
+  assert.equal(Number(await grip.getAttribute("aria-valuenow")),initial-8);
+  await measure();
+  await grip.press("Enter");
+  assert.equal(Number(await grip.getAttribute("aria-valuenow")),initial);
+}
+
 async function checkDetails(page,screen,width,metrics) {
+  if (screen==="contracts" || screen==="procurement") await checkMoneyHeader(page,screen,width);
   if (screen==="backup") {
     assert.ok(metrics.activityVisible && metrics.timerVisible,"Backup progress is obscured");
     assert.equal(metrics.rows,2);

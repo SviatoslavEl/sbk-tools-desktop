@@ -8,6 +8,7 @@ export function SortableHeader<Key extends string>({
   direction,
   onSort,
   resizeHandle,
+  className,
 }: {
   label: string;
   column: Key;
@@ -15,11 +16,12 @@ export function SortableHeader<Key extends string>({
   direction: SortDirection;
   onSort: (column: Key) => void;
   resizeHandle?: ReactNode;
+  className?: string;
 }) {
   const currentOrder = active
     ? direction === "asc" ? "по возрастанию" : "по убыванию"
     : "сортировка не выбрана";
-  return <th scope="col" aria-sort={active ? (direction === "asc" ? "ascending" : "descending") : "none"}>
+  return <th scope="col" className={className} aria-sort={active ? (direction === "asc" ? "ascending" : "descending") : "none"}>
     <button
       className="sortable-header"
       type="button"

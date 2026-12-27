@@ -40,6 +40,8 @@ describe("compact registry overview without losing access to details", () => {
     expect(html).toContain("Столбцы (4)");
     expect(html).toContain('aria-describedby="contracts-scroll-hint" tabindex="0"');
     expect(html).toContain('class="registry-money">1 500 000 ₽');
+    expect(html.match(/class="registry-money-header"/g)).toHaveLength(1);
+    expect(html).toMatch(/class="registry-money-header" aria-sort="none"><button [^>]+>\s*<span>Сумма<\/span>/);
     expect(html).toContain('class="registry-row-actions"');
     expect(html).not.toContain('Сортировать по столбцу «Юрлицо-исполнитель»');
     expect(html).not.toContain('Сортировать по столбцу «Оплата»');
@@ -85,6 +87,9 @@ describe("compact registry overview without losing access to details", () => {
     expect(compact.match(/<col style=/g)).toHaveLength(6);
     state.detailed = true;
     const detailed = renderToStaticMarkup(<ProcurementRegistry />);
+    for (const html of [compact, detailed]) {
+      expect(html).toContain('<th scope="col" class="registry-money-header">НМЦ<span class="registry-column-grip"');
+    }
     for (const heading of ["Предмет", "Площадка", "Матрица"]) {
       expect(detailed).toContain(`<th scope="col">${heading}<span`);
       expect(detailed).toContain(`aria-label="Ширина столбца «${heading}»"`);

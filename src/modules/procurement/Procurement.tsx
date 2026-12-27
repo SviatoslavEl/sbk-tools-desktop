@@ -251,7 +251,9 @@ export function ProcurementRegistry({ openRecordId, openField, onRecordOpened, o
             <thead>
               <tr>
                 {procurementColumns.filter(c => columns.visible(c.key)).map(({key, label}) =>
-                  <th scope="col" key={key}>{label}{sizing.grip(key, label)}</th>)}
+                  <th scope="col" key={key} className={key === "nmc" ? "registry-money-header" : undefined}>
+                    {label}{sizing.grip(key, label)}
+                  </th>)}
                 <th className="registry-row-actions" scope="col">Действия</th>
               </tr>
             </thead>

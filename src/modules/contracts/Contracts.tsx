@@ -1007,6 +1007,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                 <th className="selection-cell"><input type="checkbox" aria-label="Выбрать все найденные договоры" checked={filtered.length > 0 && filtered.every((record) => selectedRegistryContracts.has(record.id))} onChange={(event) => setSelectedRegistryContracts((current) => { const next = new Set(current); filtered.forEach((record) => event.target.checked ? next.add(record.id) : next.delete(record.id)); return next; })} /></th>
                 {registryColumns.filter(({ key }) => tableColumns.visible(key)).map(({ key: column, label, heading }) => (
                   <SortableHeader key={column} label={heading || label} column={column}
+                    className={column === "amount" ? "registry-money-header" : undefined}
                     active={sort?.key === column} direction={sort?.direction || "asc"}
                     onSort={(key) => setSort((current) => toggleSort(current, key))}
                     resizeHandle={sizing.grip(column, heading || label)} />

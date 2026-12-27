@@ -18,6 +18,12 @@
 .registry-overview-table .registry-row-actions .icon-button { width: 25px; height: 25px; }
 .registry-overview-table > tbody > tr:hover > :is(.selection-cell, .registry-row-actions) { background: var(--surface-muted, #f3f6f8); }
 .registry-overview-table .registry-money { white-space: nowrap; overflow-wrap: normal; }
+.registry-overview-table .registry-money-header { text-align: right; }
+.registry-overview-table .registry-money-header .sortable-header {
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+  text-align: right;
+}
 .registry-overview-table .registry-identifier-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .registry-procurement-view { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; }
 .registry-procurement-view > strong { font-size: 12px; }
