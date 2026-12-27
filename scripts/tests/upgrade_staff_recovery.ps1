@@ -279,6 +279,47 @@ function Test-StaffUploadRestart {
     Write-Host 'PASS staff Upload restart shows the committed replacement and unchanged grade'
 }
 
+function Assert-StaffCertificateRow([bool]$Cleared) {
+    # WebView2 can expose the whole <td> instead of separate names for its
+    # issue date, expiry and status. This isolated registry has one certificate.
+    if ($env:SBK_TOOLS_WORKSPACE -ne (Join-Path $copy 'Upload\ProductData') -or
+        $env:WEBVIEW2_USER_DATA_FOLDER -ne (Join-Path $copy 'Upload\BrowserProfile')) {
+        throw 'Expected the isolated certificate profile'
+    }
+    $null = Wait-StaffState 'Контрольный документ'
+    Get-StaffTestNode $close $button -Gone
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $detail = ''
+    do {
+        if ($app.HasExited -or $window.Current.ProcessId -ne $app.Id -or $app.Path -ne $program) {
+            throw 'Lost certificate test application'
+        }
+        try {
+            $nodes = $window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition)
+            $count = 0
+            $names = foreach ($node in $nodes) {
+                $info = $node.Current
+                if ($info.ControlType -eq $button -and $info.Name -ceq 'Контрольный документ') { $count++ }
+                if ($info.Name) { $info.Name }
+            }
+            $text = ($names -join ' ') -replace '\s+', ' '
+            $issued = $text.Contains('01.01.2026')
+            $file = $text.Contains('Проверка 2.1.PnG')
+            $oldDate = $text.Contains('01.01.2029')
+            $unknown = $text.Contains('Срок неизвестен')
+            $owner = $text.Contains('Учебная карточка обновления')
+            if ($count -eq 1 -and $issued -and $file -and $owner -and
+                ($oldDate -ne $Cleared) -and ($unknown -eq $Cleared)) {
+                Write-Host "PASS staff Upload certificate row count=1 issued=01.01.2026 PNG present, expiry2029=$oldDate unknown=$unknown"
+                return
+            }
+            $detail = "buttons=$count owner=$owner file=$file issued=$issued expiry2029=$oldDate unknown=$unknown"
+            $samples = @($names | Where-Object { $_ -match '2026|2029|неизвестен|\.PnG' } | Select-Object -Unique -First 8)
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 120
+    } while ($clock.ElapsedMilliseconds -lt 9000)
+    throw "Certificate row mismatch cleared=$Cleared $detail. Synthetic labels: $($samples -join ' | ')"
+}
 function Assert-StaffDateFilters([string]$Mode) {
     $file = 'Проверка 2.1.PnG'
     $label = 'Контрольный документ'
@@ -286,9 +327,7 @@ function Assert-StaffDateFilters([string]$Mode) {
     $null = Get-StaffTestNode 'Есть файл · 1'
     $null = Get-StaffTestNode 'Нет согласия · 1'
     $null = Get-StaffTestNode 'Готовы к заявке · 0'
-    $null = Get-StaffTestNode 'Срок неизвестен'
-    $null = Get-StaffTestNode $file
-    Get-StaffTestNode 'до 01.01.2029' -Gone
+    Assert-StaffCertificateRow $true
     (Get-StaffTestValue 'Поиск').SetValue('нетсовпадений96512')
     $null = Get-StaffTestNode 'Есть файл · 0'
     Get-StaffTestNode $label $button -Gone
@@ -301,9 +340,7 @@ function Assert-StaffDateFilters([string]$Mode) {
     Get-StaffTestNode $label $button -Gone
     Invoke-StaffTestNode 'Есть файл · 1'
     $null = Wait-StaffState $label
-    $null = Get-StaffTestNode $file
-    $null = Get-StaffTestNode 'Срок неизвестен'
-    Get-StaffTestNode 'до 01.01.2029' -Gone
+    Assert-StaffCertificateRow $true
     Get-StaffTestNode 'Показать все виды' -Gone
     Invoke-StaffTestNode $label $button
     $null = Wait-StaffState 'Указать дату: Срок действия'
@@ -322,8 +359,7 @@ function Test-StaffClearExpiry {
     }
     Invoke-StaffTestNode 'Сертификаты'
     $null = Get-StaffTestNode 'Действуют · 1'
-    $null = Get-StaffTestNode 'до 01.01.2029'
-    $null = Get-StaffTestNode 'Проверка 2.1.PnG'
+    Assert-StaffCertificateRow $false
     Invoke-StaffTestNode 'Контрольный документ' $button
     Assert-StaffField 'Серия / номер' '001'
     Invoke-StaffTestNode 'Очистить дату: Срок действия' $button

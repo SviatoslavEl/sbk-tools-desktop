@@ -3,27 +3,77 @@ if ($MyInvocation.InvocationName -ne '.' -or !$Extra -or $env:RUNNER_ENVIRONMENT
     throw 'Use the guarded company launcher'
 }
 Add-Type -TypeDefinition @'
+using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class CompanyTxtAssociation {
+    [ComImport, Guid("4e530b0a-e611-4c77-a3ac-9031d022281b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IApplicationAssociationRegistration {
+        [PreserveSig] int QueryCurrentDefault([MarshalAs(UnmanagedType.LPWStr)] string ext, int type,
+            int level, [MarshalAs(UnmanagedType.LPWStr)] out string progId);
+    }
+    public static int Effective(out string progId) {
+        var clsid = new Guid("591209c7-767b-42b2-9fba-44ee4615f2c7");
+        var api = (IApplicationAssociationRegistration)Activator.CreateInstance(Type.GetTypeFromCLSID(clsid));
+        try { return api.QueryCurrentDefault(".txt", 0, 1, out progId); } // AT_FILEEXTENSION, AL_EFFECTIVE
+        finally { Marshal.ReleaseComObject(api); }
+    }
     [DllImport("shlwapi.dll", CharSet=CharSet.Unicode)]
     static extern int AssocQueryString(uint flags, uint query, string ext, string verb, StringBuilder value, ref uint n);
-    public static string Executable() {
-        uint n=1024;
+    public static int Read(string key, uint query, out string value) {
+        uint n=32768;
         var buffer=new StringBuilder((int)n);
-        return AssocQueryString(0,2,".txt","open",buffer,ref n)==0 ? buffer.ToString() : "";
+        int hr = AssocQueryString(0, query, key, "open", buffer, ref n);
+        value = hr == 0 ? buffer.ToString() : "";
+        return hr;
     }
 }
 '@
 
 function Get-CompanyNotepad {
-    $path = [Environment]::ExpandEnvironmentVariables([CompanyTxtAssociation]::Executable())
+    $progId = ''
+    $hr = [CompanyTxtAssociation]::Effective([ref]$progId)
+    if ($hr -ne 0 -or !$progId) { throw ('QueryCurrentDefault(.txt) failed or empty, HRESULT=0x{0:X8}' -f $hr) }
     $allowed = @((Join-Path $env:SystemRoot 'System32\notepad.exe'), (Join-Path $env:SystemRoot 'notepad.exe'))
-    if (!$path -or $path -notin $allowed -or !(Test-Path -LiteralPath $path -PathType Leaf)) { return }
-    $file = Get-Item -LiteralPath $path
-    if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $file.VersionInfo.OriginalFilename -ine 'notepad.exe' -or
-        $file.VersionInfo.CompanyName -ine 'Microsoft Corporation') { return }
+    $path = $null
+    $haveCommand = $haveExecutable = $false
+    foreach ($key in @('.txt', $progId)) {
+        # Inspect the Shell command only. Never execute it or select another handler.
+        $command = $exe = ''
+        $cmdHr = [CompanyTxtAssociation]::Read($key, 1, [ref]$command)
+        $exeHr = [CompanyTxtAssociation]::Read($key, 2, [ref]$exe)
+        Write-Host ('Company TXT ProgID={0}, key={1}, ASSOCSTR_COMMAND=0x{2:X8}, ASSOCSTR_EXECUTABLE=0x{3:X8}' -f $progId,$key,$cmdHr,$exeHr)
+        if ($command) {
+            if ($command -notmatch '^\s*(?:"([^"]+)"|([^\s"]+))\s+(?:"%[1L]"|%[1L])\s*$') {
+                throw "Unexpected open command for $key, expected a single file argument"
+            }
+            $command = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+            $haveCommand = $true
+        }
+        if ($exe) { $haveExecutable = $true }
+        foreach ($candidate in @($exe, $command)) {
+            if (!$candidate) { continue }
+            $expanded = [Environment]::ExpandEnvironmentVariables($candidate)
+            if ($expanded -notin $allowed) { throw "Non-system Notepad target for $key ($([IO.Path]::GetFileName($expanded)))" }
+            if ($path -and $expanded -ine $path) { throw "Conflicting Notepad paths for $key" }
+            $path = $expanded
+        }
+    }
+    if (!$haveCommand -or !$haveExecutable) { throw "Incomplete association: command=$haveCommand executable=$haveExecutable" }
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "System Notepad is missing at $path" }
+    $file = Get-Item -LiteralPath $path -ErrorAction Stop
+    if ($file.FullName -ine $path -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Notepad path is redirected'
+    }
+    $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName -ErrorAction Stop
+    if ($signature.Status -ne 'Valid') { throw "Notepad signature status: $($signature.Status)" }
+    if ($signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Microsoft Corporation(?:,|$)') {
+        throw 'Notepad signature is not from Microsoft'
+    }
+    if ($file.VersionInfo.OriginalFilename -notin @('notepad.exe','notepad.exe.mui')) {
+        throw "Unexpected original filename: $($file.VersionInfo.OriginalFilename)"
+    }
+    Write-Host "Company TXT verified Microsoft-signed $($file.FullName)"
     return $file.FullName
 }
 
@@ -32,9 +82,9 @@ function Test-CompanyNotepad([string]$Label, [string]$File, [string]$Expected) {
     if ($File -notin @('qa-198.txt','qa-191.txt') -or [IO.File]::ReadAllText($path) -cne $Expected) {
         throw 'Unexpected company document'
     }
-    $notepad = Get-CompanyNotepad
-    if (!$notepad) {
-        Write-Host "BLOCKED company open $File, .txt is not associated with the Windows system Notepad"
+    try { $notepad = Get-CompanyNotepad }
+    catch {
+        Write-Host "BLOCKED company open $File, $($_.Exception.Message)"
         return
     }
     if (Get-Process -Name notepad -ErrorAction SilentlyContinue) { throw 'Unexpected existing Notepad' }

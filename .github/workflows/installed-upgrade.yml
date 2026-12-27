@@ -222,7 +222,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_archive_ui.ps1
       - name: Compare installed contracts, keyboard navigation and archive
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_contracts_extra.ps1 -Phase Update
       - name: Exercise dashboard controls with pointer and keyboard in both roles
@@ -230,7 +230,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_dashboard_input.ps1
       - name: Verify currency labels and navigation during background update
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_payments_extra.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Exercise local analysis dialogs with synthetic DOC and XLSX
@@ -238,7 +238,7 @@ jobs:
         shell: pwsh
         run: python -I scripts/tests/upgrade_ai_analysis.py
       - name: Check company documents on a separate fixture
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Extra
       - name: Verify status details, concurrent changes and restart

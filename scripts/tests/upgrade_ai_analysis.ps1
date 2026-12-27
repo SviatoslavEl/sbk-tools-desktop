@@ -11,12 +11,12 @@ function Test-AiAnalysisKey([string]$Label, [string]$Key, $Kind) {
     return ($Kind -eq $button -and $Label -eq 'Разбор документов' -and $Key -eq 'Space') -or
         ($Kind -eq $button -and $Label -eq $addDocument -and $Key -eq 'Tab') -or
         ($null -eq $Kind -and $Label -eq $note -and $Key -in @('BackTab','Enter')) -or
-        ($null -eq $Kind -and $Label -eq $preview -and $Key -eq 'Enter') -or
+        ($null -eq $Kind -and $Label -eq $preview -and $Key -in @('Enter','Tab')) -or
         ($Kind -eq $edit -and $Label -eq $sourceName -and $Key -in @('Tab','End','Left','Right','Backspace')) -or
         ($Kind -eq $edit -and $Label -eq 'Текст' -and $Key -eq 'BackTab') -or
-        ($Kind -eq $button -and $Label -eq $removeDoc -and $Key -in @('Space','Enter')) -or
+        ($Kind -eq $button -and $Label -eq $removeDoc -and $Key -in @('Space','Enter','Tab')) -or
         ($Kind -eq $button -and $Label -eq $closeRemove -and $Key -in @('Esc','Space')) -or
-        ($Kind -eq [Windows.Automation.ControlType]::CheckBox -and $Label -eq $hiddenSheet -and $Key -eq 'Space')
+        ($Kind -eq [Windows.Automation.ControlType]::CheckBox -and $Label -eq $hiddenSheet -and $Key -in @('Space','Tab'))
 }
 
 function Assert-AiStubClosed {
@@ -41,14 +41,55 @@ function Assert-AiSource([string]$Name, [string]$Expected) {
     throw "Wrong file content: $Name actual length=$($actual.Length), expected length=$($Expected.Length)"
 }
 
+function Get-AiPreviewState {
+    $summary = Wait-AiNode $preview $null -Enabled $true
+    $pattern = $null
+    if ($summary.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        return $pattern.Current.ExpandCollapseState.ToString()
+    }
+    return 'Unavailable'
+}
+
 function Open-AiSource([ValidateSet('fixture.doc','fixture.xlsx')][string]$Name, [string]$Expected) {
     Assert-AiStubClosed
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Invoke-AiNode $addDocument
     Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title 'Источник для ИИ — PDF, DOC, DOCX или XLSX' -Action Open -Path (Join-Path $fixtures $Name)
     $null = Wait-AiNode "Удалить источник $Name" $button -Enabled $true -TimeoutMs 32000
-    Send-AiKey $preview Enter $null -Focus
-    Assert-AiSource $Name $Expected
+    # The source row can be published before the progress panel disappears.
+    # Wait for the picker to be usable again. Reach the summary by moving from
+    # its actual neighbour, so WebView2 scrolls the focused row into view.
+    $null = Wait-AiNode $addDocument $button -Enabled $true
+    $null = Wait-AiNode $preview $null -Enabled $true
+    if ($Name -ceq 'fixture.doc') {
+        Send-AiKey $removeDoc Tab -Focus
+    } else {
+        Send-AiKey $hiddenSheet Tab ([Windows.Automation.ControlType]::CheckBox) -Focus
+    }
+    $before = Get-AiPreviewState
+    if ($before -eq 'Expanded') { throw "Preview was already open: $Name" }
+    Send-AiKey $preview Enter $null
+    # Only one activation. Tab must expose the full field, even when it would
+    # otherwise be below the 1024x768 viewport. Do not repair focus via UIA.
+    Send-AiKey $preview Tab $null
+    try {
+        $field = Wait-AiNode "Текст источника $Name" $edit -Enabled $true
+        $ready = [Diagnostics.Stopwatch]::StartNew()
+        while (!$field.Current.HasKeyboardFocus -and $ready.ElapsedMilliseconds -lt 1800) { Start-Sleep -Milliseconds 60 }
+        Assert-AiChild
+        if (!$field.Current.HasKeyboardFocus -or [AiTestFocus]::GetForegroundWindow() -ne $handle) {
+            throw 'Preview did not transfer focus to its source field'
+        }
+        Assert-AiSource $Name $Expected
+    } catch {
+        $reason = $_.Exception.Message
+        $after = Get-AiPreviewState
+        $focused = $window.FindFirst($scope, [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty, $true))
+        $kind = if ($focused) { $focused.Current.ControlType.ProgrammaticName } else { 'unknown' }
+        throw "AI $env:SBK_AI_CHECK_ROLE $Name preview $before -> $after, focused type=$kind. $reason"
+    }
+    Write-Host "PASS AI $env:SBK_AI_CHECK_ROLE $Name Tab to preview, Enter, Tab to exact source field"
     Write-Host "PASS AI $env:SBK_AI_CHECK_ROLE installed picker and complete normalized $Name text in $($timer.ElapsedMilliseconds) ms"
 }
 

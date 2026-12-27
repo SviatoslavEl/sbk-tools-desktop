@@ -286,8 +286,6 @@ function Test-AccessCreation {
     Invoke-AccessButton 'Перейти в режим просмотра'
     $null = Wait-AccessItem $viewer
     $null = Wait-AccessItem 'Войти в режим редактирования'
-    Test-DeviceInputs viewer
-    Invoke-AccessButton 'Рабочая папка'
     Open-AccessBackups
     foreach ($label in @($create,$restore,'Очистить старые копии','Сохранить общую политику','Открепить','Удалить')) {
         $null = Wait-AccessItem $label $button $false
@@ -495,10 +493,6 @@ function Start-AccessSession([ValidateSet('create','restore','restart')][string]
         Invoke-AccessButton 'Настройки'
         Assert-AccessText @('Общая рабочая папка',$workspace)
         Write-Host "PASS access $Phase isolated candidate $version $Revision"
-        if ($Phase -eq 'create' -and !$Mirror) {
-            Test-DeviceInputs editor
-            Invoke-AccessButton 'Рабочая папка'
-        }
         Open-AccessBackups
         switch ($Phase) {
             'create' { if ($Mirror) { Test-AccessMirrorCreation } else { Test-AccessCreation } }
@@ -510,6 +504,18 @@ function Start-AccessSession([ValidateSet('create','restore','restart')][string]
                 Assert-AccessText @('2 копии',"★ $name",$safety,'Целостность существующих копий в этом сеансе не проверялась.') $idle
                 Test-AccessFiles restart
                 Write-Host 'PASS access restart shows two backups, pin retained, no stale result from prior session'
+                # An executable picker moves focus out of the webview and triggers
+                # client inspection on re-entry. Keep this independent of backup UI.
+                Test-DeviceInputs editor
+                Invoke-AccessButton 'Рабочая папка'
+                Invoke-AccessButton 'Перейти в режим просмотра'
+                $null = Wait-AccessItem $viewer
+                $null = Wait-AccessItem 'Войти в режим редактирования'
+                Test-DeviceInputs viewer
+                Invoke-AccessButton 'Рабочая папка'
+                Invoke-AccessButton 'Войти в режим редактирования'
+                $null = Wait-AccessItem $editor
+                $null = Wait-AccessItem 'Перейти в режим просмотра'
             }
         }
     } finally {
