@@ -12,6 +12,29 @@ function Set-DeviceFixture([ValidateSet('Ваше имя','Адрес серве
     Assert-AccessWindow
     if ($pattern.Current.Value -cne $Value) { throw "Field did not retain the disposable value: $Label" }
 }
+function Click-ClientControl([ValidateSet('Обновить статус','Выбрать RustDesk.exe')][string]$Label) {
+    $item = Wait-AccessItem $Label
+    $scroll = $null
+    if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+        $scroll.ScrollIntoView()
+        Start-Sleep -Milliseconds 200
+    }
+    $item = Wait-AccessItem $Label
+    $box = $item.Current.BoundingRectangle
+    if ($box.IsEmpty -or $item.Current.IsOffscreen) { throw 'Client control not visible' }
+    $x = [int]($box.Left + $box.Width / 2)
+    $y = [int]($box.Top + $box.Height / 2)
+    $hit = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
+    for ($i=0; $i -lt 4 -and $hit -and ![Windows.Automation.Automation]::Compare($hit,$item); $i++) {
+        $hit = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+    }
+    Assert-AccessWindow
+    if (!$hit -or ![Windows.Automation.Automation]::Compare($hit,$item) -or !$item.Current.BoundingRectangle.Equals($box)) {
+        throw 'BLOCKED pointer outside the client control'
+    }
+    [AccessTestInput]::Click($handle,$x,$y)
+    Write-Host "Device click on $Label verified for isolated child $($app.Id)"
+}
 function Test-DeviceInputs([ValidateSet('editor','viewer')][string]$Role) {
     $edit = [Windows.Automation.ControlType]::Edit
     $check = [Windows.Automation.ControlType]::CheckBox
@@ -23,9 +46,10 @@ function Test-DeviceInputs([ValidateSet('editor','viewer')][string]$Role) {
     if ($toggle.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne
         [Windows.Automation.ToggleState]::Off) { throw 'RustDesk autostart should be off on the disposable machine' }
     $null = Wait-AccessItem 'Запустить RustDesk' -Gone
-    Invoke-AccessButton 'Обновить статус'
+    Click-ClientControl 'Обновить статус'
+    Start-Sleep -Milliseconds 350
     Assert-AccessText @('Клиент не запущен') @('Проверяем клиент…')
-    Invoke-AccessButton 'Выбрать RustDesk.exe'
+    Click-ClientControl 'Выбрать RustDesk.exe'
     Invoke-UpgradeFileDialog -Child $app.Id -Handle $handle -Title 'Выберите ваш клиент RustDesk для Windows' -Action Cancel
     $null = Wait-AccessItem 'Выбрать RustDesk.exe'
     $null = Wait-AccessItem 'Запускать RustDesk вместе с СБК' $check $false

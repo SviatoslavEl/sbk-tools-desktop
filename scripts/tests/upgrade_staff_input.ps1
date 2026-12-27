@@ -1,5 +1,6 @@
 ﻿# Windows PowerShell 5.1. Invoke as a separate step, after upgrade_probe.ps1 has closed the app.
 # All writable state belongs to this job's disposable StaffInput workspace and profile.
+param([switch]$ExtendedOnly)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -518,12 +519,18 @@ function Start-StaffInputTest([string]$Scenario) {
             'Attachment' { Test-StaffAttachment }
             'Empty' { Test-StaffRejectedAttachment -Empty }
             'Type' { Test-StaffRejectedAttachment }
-            'List' {
-                Test-StaffRosterKeys 'editor'
+            'List' { Test-StaffRosterKeys 'editor' }
+            'ViewerList' {
                 Use-StaffInputMode 'viewer'
-                Test-StaffRosterKeys 'viewer'
-                Use-StaffInputMode 'editor'
+                try { Test-StaffRosterKeys 'viewer' }
+                finally { Use-StaffInputMode 'editor' }
             }
+            'ContrastEditor' { Test-StaffContrast 'editor' }
+            'ContrastViewer' { Test-StaffContrast 'viewer' }
+            'Recovery' { Test-StaffRecovery }
+            'RecoveryRestart' { Test-StaffRecoveryRestart }
+            'Upload' { Test-StaffUpload }
+            'UploadRestart' { Test-StaffUploadRestart }
             'Picker' {
                 Test-StaffPickerInput 'editor'
                 Use-StaffInputMode 'viewer'
@@ -536,8 +543,12 @@ function Start-StaffInputTest([string]$Scenario) {
         $issue = "$Scenario at $($_.ScriptStackTrace): $($_.Exception.Message)"
         Write-Warning $issue
         $failures.Add($issue)
-        if ($Scenario -in @('Card','Attachment','Empty','Type') -and !$app.HasExited -and $window -and
+        if ($Scenario -in @('Card','Attachment','Empty','Type','ContrastEditor','Recovery','RecoveryRestart','Upload','UploadRestart') -and
+            !$app.HasExited -and $window -and
             $window.Current.IsEnabled -and $window.Current.ProcessId -eq $app.Id) {
+            if ($Scenario -eq 'Recovery' -and (Find-StaffNamedButton 'Закрыть окно «Связь и диагностика»')) {
+                Hide-StaffDiagnostics
+            }
             Clear-StaffDraft
         }
     } finally {
@@ -559,12 +570,19 @@ try {
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
     Test-StaffInputData 'prepare'
     $failures = [Collections.Generic.List[string]]::new()
-    foreach ($scenario in @('Mouse','Restart','Card','List','Picker','Attachment','Empty','Type')) {
+    . (Join-Path $PSScriptRoot 'upgrade_staff_recovery.ps1')
+    $scenarios = @('ContrastEditor','ContrastViewer')
+    if (!$ExtendedOnly) {
+        $scenarios = @('Mouse','Restart','Card','List','ViewerList','Picker','Attachment','Empty','Type') + $scenarios
+    }
+    foreach ($scenario in $scenarios) {
         Start-StaffInputTest $scenario
         Test-StaffInputData $scenario
     }
+    Start-StaffRecoveryPair 'Upload'
+    Start-StaffRecoveryPair 'Recovery'
     if ($failures.Count) { throw ($failures -join ' | ') }
-    Write-Host "PASS staff input all scenarios and data checks revision=$env:CANDIDATE_COMMIT"
+    Write-Host "PASS staff input requested scenarios and data checks extendedOnly=$ExtendedOnly revision=$env:CANDIDATE_COMMIT"
 } finally {
     foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key],'Process') }
 }

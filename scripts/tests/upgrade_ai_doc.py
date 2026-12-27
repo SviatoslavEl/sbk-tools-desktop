@@ -25,7 +25,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def main():
+def main(*, analysis=False):
     if (os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_OS") != "Windows" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or not os.environ.get("RUNNER_TEMP") or not re.fullmatch("[a-f0-9]{40}", os.getenv("CANDIDATE_COMMIT", ""))):
@@ -49,7 +49,7 @@ def main():
                     "Installed binary differs from its manifest")
 
     verify()
-    folder = base / "AiDocCheck"
+    folder = base / ("AiAnalysis" if analysis else "AiDocCheck")
     folder.mkdir()
     profile = folder / "office"
     profile.mkdir()
@@ -109,6 +109,8 @@ def main():
     require(digest(original) == first_hash and digest(source) == source_hash, "A source file changed")
     verify()
     print("PASS AI DOC non-Word container rejected, originals and installed binaries unchanged")
+    if analysis:
+        return folder, extract
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 ﻿# Windows PowerShell 5.1. Original/Updated straddle installed_update, Current is independent.
-# Disposable GitHub-hosted VM only. No model, probe, clipboard or chat submission.
-param([ValidateSet('Original','Updated','Current')][string]$Phase = 'Current')
+# Disposable GitHub-hosted VM only. No model, clipboard or chat submission. Analysis uses two fixed loopback checks.
+param([ValidateSet('Original','Updated','Current','Analysis')][string]$Phase = 'Current')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -12,6 +12,16 @@ $original = Join-Path $source 'data.sqlite3'
 $baseline = 'def16fda08e106cb408a303143c24073f9540c98'
 $revision = if ($Phase -eq 'Original') { $baseline } else { $env:CANDIDATE_COMMIT }
 $root = if ($Phase -eq 'Current') { Join-Path $base 'AiHistoryCheck' } else { Join-Path $base 'AiUpgradeCheck' }
+if ($Phase -eq 'Analysis') {
+    if ($env:SBK_AI_CHECK_ROLE -cnotin @('editor','viewer') -or
+        $env:SBK_AI_CHECK_ENDPOINT -cnotmatch '^http://127\.0\.0\.1:[0-9]{4,5}/[a-f0-9]{32}$') {
+        throw 'Analysis requires the isolated loopback fixture'
+    }
+    $root = Join-Path $base ('AiAnalysis-' + $env:SBK_AI_CHECK_ROLE)
+    $fixtures = Join-Path $base 'AiAnalysis'
+    . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
+    . (Join-Path $PSScriptRoot 'upgrade_ai_analysis.ps1')
+}
 $proof = Join-Path $root 'seed.txt'
 $workspace = Join-Path $root 'ProductData'
 $profilePath = Join-Path $root 'BrowserProfile'
@@ -68,7 +78,7 @@ function Assert-AiChild {
         $app.MainWindowHandle -ne $handle -or $env:SBK_TOOLS_WORKSPACE -ne $workspace -or
         $env:WEBVIEW2_USER_DATA_FOLDER -ne $profilePath) { throw 'Unexpected application child or workspace' }
 }
-function Wait-AiNode([string]$Label, $Kind = $null, [switch]$Gone, $Enabled = $null) {
+function Wait-AiNode([string]$Label, $Kind = $null, [switch]$Gone, $Enabled = $null, [int]$TimeoutMs = 6500) {
     $query = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Label)
     # The installed 7b8c091e uses U+FF0B, newer builds render a decorative SVG.
     # Restrict both exact alternatives to buttons to exclude the heading and dialog.
@@ -104,7 +114,7 @@ function Wait-AiNode([string]$Label, $Kind = $null, [switch]$Gone, $Enabled = $n
             if (!$Gone -and $item -and ($null -eq $Enabled -or $item.Current.IsEnabled -eq $Enabled)) { return $item }
         } catch [Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 70
-    } while ($timer.ElapsedMilliseconds -lt 6500)
+    } while ($timer.ElapsedMilliseconds -lt $TimeoutMs)
     throw "AI UIA timeout: $Label (absent=$Gone enabled=$Enabled)"
 }
 function Invoke-AiNode([string]$Label, $Kind = $button) {
@@ -113,6 +123,16 @@ function Invoke-AiNode([string]$Label, $Kind = $button) {
         'Переименовать','Архивировать чат','Вернуть из архива','Удалить чат…','Отмена','Удалить чат')
     if ($Phase -ne 'Current') { $allowed += @('Настроить подключение','Свернуть подключение') }
     if ($Phase -eq 'Original') { $allowed += @('Новый проект','Создать проект','Сохранить подключение') }
+    if ($Phase -eq 'Analysis') {
+        $allowed += @('Проверить подключение',$addDocument,'Удалить')
+        if ($Label -eq 'Проверить подключение') {
+            Assert-AiValue 'Модель' ''
+            Assert-AiValue 'Адрес сервиса' $env:SBK_AI_CHECK_ENDPOINT
+        } elseif ($Label -eq 'Удалить') {
+            $null = Wait-AiNode $closeRemove $button -Enabled $true
+            $null = Wait-AiNode 'Текст «fixture.doc» будет убран из текущей задачи. Подготовленные ранее карточки сохранят свои ссылки на исходный снимок.'
+        }
+    }
     if ($Label -notin $allowed -and !$Label.StartsWith('Действия: QA ')) { throw 'Unexpected AI action' }
     $item = Wait-AiNode $Label $Kind -Enabled $true
     $pattern = $null
@@ -171,7 +191,9 @@ function Assert-AiValue([string]$Label, [string]$Value) {
 }
 function Set-AiValue([string]$Label, [string]$Value) {
     if ($Label -notin @($composer,$projectName,$chatName,$search) -and
-        !($Phase -eq 'Original' -and $Label -eq 'Название')) { throw 'Unexpected field' }
+        !($Phase -eq 'Original' -and $Label -eq 'Название') -and
+        !($Phase -eq 'Analysis' -and (($Label -eq 'Адрес сервиса' -and $Value -ceq $env:SBK_AI_CHECK_ENDPOINT) -or
+            ($Label -eq $sourceName -and $Value -cin @('QA 1x2',''))))) { throw 'Unexpected field' }
     if ($Label -eq $composer) {
         $node = Wait-AiNode $composer $edit -Enabled $true
         if (!$node.Current.HasKeyboardFocus) { $node.SetFocus() }
@@ -195,6 +217,7 @@ function Send-AiKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focu
         ($Kind -eq $button -and $Label -in @('Настроить подключение','Свернуть подключение','Новый чат',
             'Новый проект','Чаты','Создать проект','Действия с открытым чатом',$closeChat) -and
             $Key -in @('Enter','Space','Tab','BackTab'))
+    if ($Phase -eq 'Analysis') { $valid = $valid -or (Test-AiAnalysisKey $Label $Key $Kind) }
     if (!$valid) { throw 'Unexpected key or target' }
     $item = Wait-AiNode $Label $Kind -Enabled $true
     if ($Focus) {
@@ -253,7 +276,7 @@ function Open-AiHistory([bool]$Editor) {
     $null = Wait-AiNode $noModel
     $chatButton = Wait-AiNode 'Новый чат' $button -Enabled $true
     Write-Host "AI history command exposed as '$($chatButton.Current.Name)'"
-    if ($Editor -and $Phase -ne 'Updated') {
+    if (($Editor -and $Phase -ne 'Updated') -or $Phase -eq 'Analysis') {
         $null = Wait-AiNode 'Пока нет чатов'
         Assert-AiRows @()
         Assert-AiValue $composer ''
@@ -553,6 +576,7 @@ function Test-AiSession([bool]$Restart) {
         if (!$details.Current.IsReadOnly -or !$details.Current.Value.Contains($revision)) { throw 'Wrong AI build' }
         if (!(Get-ChildItem -LiteralPath $profilePath -Force | Select-Object -First 1)) { throw 'No isolated WebView2 profile' }
         Write-Host "PASS AI installed $revision phase=$Phase restart=$Restart ready=$ready ms"
+        if ($Phase -eq 'Analysis') { Test-AiAnalysis; return }
         if ($Phase -ne 'Current') { Test-AiUpgrade; return }
         $editor = !$Restart
         Open-AiHistory $editor

@@ -187,9 +187,18 @@ function Get-GeometryPort {
     }
     $folder = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
     $dir = [IO.Path]::GetFullPath($folder).TrimEnd('\')
-    if (!($dir+'\').StartsWith(($profilePath+'\'),[StringComparison]::OrdinalIgnoreCase) -or
-        $browsers[0].CommandLine -notmatch '(?:^|\s)--remote-debugging-port=0(?:\s|$)') { throw 'BLOCKED geometry: unexpected profile or flags' }
+    if ($dir.StartsWith('\\?\') -and $dir.Substring(4) -match '^[A-Za-z]:\\') { $dir = $dir.Substring(4) }
+    if (!($dir+'\').StartsWith(($profilePath+'\'),[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'BLOCKED geometry: unexpected child profile'
+    }
     $portFile = Join-Path $dir 'DevToolsActivePort'
+    $portFlag = $browsers[0].CommandLine -match '(?:^|[\s="])--remote-debugging-port=0(?:[\s"]|$)'
+    if (!(Test-Path -LiteralPath $portFile -PathType Leaf)) {
+        throw "BLOCKED geometry: no port file in the exact isolated profile, port switch found=$portFlag"
+    }
+    if (!$portFlag -or ((Get-Item -LiteralPath $portFile -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'BLOCKED geometry: port flag unavailable or port file redirected'
+    }
     $port = [int](Get-Content -LiteralPath $portFile -TotalCount 1)
     if ($port -lt 1024 -or $port -gt 65535) { throw 'BLOCKED geometry: bad port' }
     $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port)

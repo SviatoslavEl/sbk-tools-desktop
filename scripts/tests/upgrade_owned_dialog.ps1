@@ -42,6 +42,10 @@ function Invoke-UpgradeFileDialog {
             $prefix = (Join-Path $base $folder) + '\'
             if ($Path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { $approved = $true }
         }
+        if ($Action -eq 'Open' -and
+            $Path.StartsWith(((Join-Path $base 'AiAnalysis') + '\'),[StringComparison]::OrdinalIgnoreCase)) {
+            $approved = $true
+        }
         if (!$approved) { throw 'BLOCKED dialog: path outside the disposable input or output directory' }
         $parent = [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($Path))
         while ($parent -and $parent.FullName -ne $env:RUNNER_TEMP.TrimEnd('\')) {

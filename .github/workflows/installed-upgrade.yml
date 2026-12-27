@@ -123,6 +123,10 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: python -I scripts/tests/upgrade_proposals.py
+      - name: Exercise staff inputs without the full import run
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS == 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_staff_input.ps1 -ExtendedOnly
       - name: Check keyboard, mouse, clipboard and document selection in staff cards
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
@@ -174,7 +178,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_ai.ps1
       - name: Validate calculator inputs, totals and persistence on a separate copy
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calculator.ps1
       - name: Verify isolated contract payments, balances, history and restart
@@ -229,8 +233,16 @@ jobs:
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_payments_extra.ps1 -Revision $env:CANDIDATE_COMMIT
-      - name: Verify status details, concurrent changes and restart
+      - name: Exercise local analysis dialogs with synthetic DOC and XLSX
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: pwsh
+        run: python -I scripts/tests/upgrade_ai_analysis.py
+      - name: Check company documents on a separate fixture
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_companies.ps1 -Extra
+      - name: Verify status details, concurrent changes and restart
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_status.ps1
       - name: Check backup, restore, abort and read-only verification in a disposable copy

@@ -1,6 +1,7 @@
 ﻿# Windows PowerShell 5.1. Run as a separate step after the installed upgrade.
-param([switch]$Attachments)
+param([switch]$Attachments, [switch]$Extra)
 $ErrorActionPreference = 'Stop'
+if ($Attachments -and $Extra) { throw 'Choose one company scenario' }
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
     $env:CANDIDATE_COMMIT -notmatch '^[0-9a-f]{40}$') { throw 'Windows candidate runner required' }
@@ -8,6 +9,10 @@ $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
 $binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
 $original = Join-Path $base 'ProductData\contract-experience\data.sqlite3'
 $root = Join-Path $base 'CompaniesCheck'
+if ($Extra) {
+    $root = Join-Path $root 'Extra'
+    . (Join-Path $PSScriptRoot 'upgrade_companies_extra.ps1')
+}
 if ($Attachments) {
     $root = Join-Path $root 'Files'
     . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
@@ -38,7 +43,8 @@ $search = 'Быстрый поиск'
 
 function Test-CompanyData([string]$Phase) {
     if ($Attachments) { $Phase = "files-$Phase" }
-    python -I (Join-Path $PSScriptRoot 'upgrade_companies.py') $Phase
+    $check = if ($Extra) { 'upgrade_companies_extra.py' } else { 'upgrade_companies.py' }
+    python -I (Join-Path $PSScriptRoot $check) $Phase
     if ($LASTEXITCODE -ne 0) { throw "Company data failed at $Phase" }
 }
 function Assert-CompanyChild {
@@ -91,7 +97,7 @@ function Set-CompanyValue([string]$Label, [string]$Value) {
 }
 function Send-CompanyKey([string]$Label, [string]$Key, $Kind = $button, [switch]$Focus) {
     $keys = @{ Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Enter='{ENTER}'; Esc='{ESC}'
-        End='{END}'; Left='{LEFT}'; Right='{RIGHT}'; Backspace='{BACKSPACE}' }
+        Home='{HOME}'; End='{END}'; Left='{LEFT}'; Right='{RIGHT}'; Backspace='{BACKSPACE}' }
     if (!$keys.ContainsKey($Key)) { throw 'Unexpected key' }
     $item = Wait-CompanyNode $Label $Kind -Enabled $true
     if ($Focus) { $item.SetFocus() }
@@ -216,7 +222,9 @@ function Test-CompanySession([bool]$Restart) {
         Invoke-CompanyNode 'Техническая справка о сборке' $null
         if (!(Get-CompanyValue 'Информация о сборке').Current.Value.Contains($env:CANDIDATE_COMMIT)) { throw 'Wrong company build' }
         Write-Host "PASS companies installed $env:CANDIDATE_COMMIT restart=$Restart ready=$ready ms"
-        if ($Attachments) {
+        if ($Extra) {
+            Test-CompanyExtra $Restart
+        } elseif ($Attachments) {
             Test-CompanyFiles $Restart
         } elseif (!$Restart) {
             Open-CompanyRegistry $true

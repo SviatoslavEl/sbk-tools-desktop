@@ -110,8 +110,21 @@ function Get-ContractValue([string]$Label) {
 function Set-ContractValue([string]$Label, [string]$Value) {
     $field = Get-ContractValue $Label
     if ($field.Current.IsReadOnly) { throw "Read-only input: $Label" }
-    $field.SetValue($Value)
-    if ((Get-ContractValue $Label).Current.Value -cne $Value) { throw "Input did not update: $Label" }
+    if ($Label -ceq 'Поиск' -and !$Value) {
+        Assert-ContractFocus $Label $edit -Set
+        [Windows.Forms.SendKeys]::SendWait('^a')
+        Assert-ContractFocus $Label $edit
+        [Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
+    } else {
+        $field.SetValue($Value)
+    }
+    # ValuePattern.SetValue returns before Chromium updates the accessibility tree.
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ((Get-ContractValue $Label).Current.Value -ceq $Value) { return }
+        Start-Sleep -Milliseconds 75
+    } while ($wait.ElapsedMilliseconds -lt 4000)
+    throw "Input did not update: $Label"
 }
 function Assert-ContractFocus([string]$Label, $Kind, [switch]$Set) {
     $node = Wait-ContractNode $Label $Kind
