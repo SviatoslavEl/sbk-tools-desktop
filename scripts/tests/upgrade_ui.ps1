@@ -115,18 +115,106 @@ if ($Phase -ne 'initialize') {
   Write-Host "PASS $Phase staff record visible"
 }
 
-function Open-StaffItem {
-  Use-Control 'Редактировать сотрудника Учебная карточка обновления'
-  $null = Find-Control 'Сохранить карточку'
-  $condition = [Windows.Automation.AndCondition]::new(
-    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Грейд'),
-    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit))
-  $field = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-  if (!$field) { throw 'No grade input' }
-  return $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+# The registry stays mounted behind the staff drawer while an asynchronous
+# save is in flight. Its Edit button alone is not proof that the save finished.
+function Find-StaffProbeNode([string]$Label, $Kind = $null) {
+  $filter = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Label)
+  if ($Kind) {
+    $filter = [Windows.Automation.AndCondition]::new($filter,
+      [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $Kind))
+  }
+  return $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $filter)
+}
+function Write-StaffProbeState([string]$Stage) {
+  foreach ($label in @('Открыть справку: Кадры','Загружаем кадровый реестр…',
+    'Обновляем данные; показан предыдущий снимок.','Показан последний снимок; данные могут быть неактуальны.',
+    'Редактировать сотрудника Учебная карточка обновления','Открыть сотрудника Учебная карточка обновления',
+    'Закрыть карточку сотрудника','Закрыть просмотр','Сохранить карточку','Грейд','Сохраняем…')) {
+    $node = Find-StaffProbeNode $label
+    if ($node) {
+      Write-Host "Staff $Phase $Stage '$label': $($node.Current.ControlType.ProgrammaticName) enabled=$($node.Current.IsEnabled) offscreen=$($node.Current.IsOffscreen) rect=$($node.Current.BoundingRectangle)"
+    } else { Write-Host "Staff $Phase $Stage '$label': absent" }
+  }
+}
+function Invoke-StaffRowOnce([string]$Stage) {
+  Add-Type -AssemblyName WindowsBase
+  $label = if ($Stage -eq 'viewer') { 'Открыть сотрудника Учебная карточка обновления' } else { 'Редактировать сотрудника Учебная карточка обновления' }
+  $button = [Windows.Automation.ControlType]::Button
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $previous = ''
+  $stable = 0
+  $scrolled = $false
+  $reported = $false
+  while ($timer.ElapsedMilliseconds -lt 20000) {
+    if ($process.HasExited -or $window.Current.ProcessId -ne $Child) { throw "Lost staff window before $Stage" }
+    $key = ''
+    $action = $null
+    try {
+      $row = Find-StaffProbeNode $label $button
+      $drawer = Find-StaffProbeNode 'Закрыть карточку сотрудника' $button
+      if (!$reported -and $row -and $drawer) {
+        Write-Host "Staff $Phase $Stage row already present behind drawer, waiting for closure"
+        $reported = $true
+      }
+      if ($row -and $row.Current.IsEnabled -and !$drawer -and
+          !(Find-StaffProbeNode 'Сохранить карточку' $button) -and
+          !(Find-StaffProbeNode 'Грейд' ([Windows.Automation.ControlType]::Edit)) -and
+          !(Find-StaffProbeNode 'Закрыть просмотр' $button) -and
+          !(Find-StaffProbeNode 'Загружаем кадровый реестр…') -and
+          !(Find-StaffProbeNode 'Обновляем данные; показан предыдущий снимок.') -and
+          !(Find-StaffProbeNode 'Показан последний снимок; данные могут быть неактуальны.') -and
+          (Find-StaffProbeNode 'Открыть справку: Кадры') -and
+          $row.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$action)) {
+        $rect = $row.Current.BoundingRectangle
+        if ($row.Current.IsOffscreen -and !$scrolled) {
+          $scroll = $null
+          if ($row.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+            $scrolled = $true
+            $scroll.ScrollIntoView()
+            Write-Host "Staff $Phase $Stage scrolled the exact row action into view"
+          }
+        } elseif (!$row.Current.IsOffscreen -and !$rect.IsEmpty -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
+          $key = ($row.GetRuntimeId() -join '.') + '/' + $rect.ToString()
+        }
+      }
+    } catch [Windows.Automation.ElementNotAvailableException] { $key = '' }
+    if ($key -and $key -ceq $previous) { $stable++ } else { $stable = 0 }
+    $previous = $key
+    if ($stable -ge 2) {
+      Write-Host "Staff $Phase $Stage ready in $($timer.ElapsedMilliseconds) ms, stable row $key. Invoking once."
+      # No retry after dispatch. A missed action must fail the current stage.
+      $action.Invoke()
+      return
+    }
+    Start-Sleep -Milliseconds 90
+  }
+  Write-StaffProbeState $Stage
+  throw "Staff $Phase $Stage not ready: list row or previous drawer did not settle"
+}
+function Open-StaffItem([string]$Stage) {
+  Invoke-StaffRowOnce $Stage
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  while ($timer.ElapsedMilliseconds -lt 20000) {
+    if ($process.HasExited -or $window.Current.ProcessId -ne $Child) { throw "Lost staff window after $Stage" }
+    try {
+      $save = Find-StaffProbeNode 'Сохранить карточку' ([Windows.Automation.ControlType]::Button)
+      $field = Find-StaffProbeNode 'Грейд' ([Windows.Automation.ControlType]::Edit)
+      if ($save -and $save.Current.IsEnabled -and $field -and $field.Current.IsEnabled -and
+          (Find-StaffProbeNode 'Закрыть карточку сотрудника' ([Windows.Automation.ControlType]::Button))) {
+        $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        if (!$value.Current.IsReadOnly) {
+          Write-Host "Staff $Phase $Stage editor, Save and writable grade ready in $($timer.ElapsedMilliseconds) ms"
+          return $value
+        }
+      }
+    } catch [Windows.Automation.ElementNotAvailableException] { }
+    Start-Sleep -Milliseconds 120
+  }
+  Write-StaffProbeState $Stage
+  throw "Staff $Phase $Stage editor did not open after single invocation"
 }
 if ($Phase -ne 'initialize') {
-  $value = Open-StaffItem
+  $value = Open-StaffItem 'first-open'
   $before = switch ($Phase) { 'original' { '' } 'update' { 'Контроль 1' } 'restart' { 'Контроль 2' } }
   if ($value.Current.Value -ne $before) { throw "Unexpected grade in $Phase" }
   if ($Phase -ne 'restart') {
@@ -134,9 +222,9 @@ if ($Phase -ne 'initialize') {
     $value.SetValue($expected)
     Start-Sleep -Milliseconds 400
     if ($value.Current.Value -ne $expected) { throw 'Value did not survive re-render' }
+    Write-Host "Staff $Phase verified edited grade. Invoking Save once."
     Use-Control 'Сохранить карточку'
-    $null = Find-Control 'Редактировать сотрудника Учебная карточка обновления'
-    $again = Open-StaffItem
+    $again = Open-StaffItem 'reopen-after-save'
     if ($again.Current.Value -ne $expected) { throw 'Value did not survive save' }
   }
   Use-Control 'Закрыть карточку сотрудника'
@@ -160,7 +248,7 @@ if ($Phase -in @('original','update')) {
     $null = Find-Control "Открыть справку: $screen"
     Write-Host "PASS $Phase viewer route to $screen in $($clock.ElapsedMilliseconds) ms"
   }
-  Use-Control 'Открыть сотрудника Учебная карточка обновления'
+  Invoke-StaffRowOnce 'viewer'
   $null = Find-Control 'Закрыть просмотр'
   $save = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Сохранить карточку')
   $command = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $save)
