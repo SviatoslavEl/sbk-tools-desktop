@@ -51,6 +51,12 @@ jobs:
       - name: Verify the original installation, application UI and baseline data
         shell: pwsh
         run: ./scripts/tests/upgrade_probe.ps1 -Baseline
+      - name: Prepare offline chat history in 3.2.1 for the upgrade
+        if: env.CANDIDATE_RUN != ''
+        id: ai_original
+        continue-on-error: true
+        shell: powershell
+        run: ./scripts/tests/upgrade_ai.ps1 -Phase Original
       - name: Test consent in the unchanged baseline as a negative control
         continue-on-error: true
         shell: powershell
@@ -125,6 +131,14 @@ jobs:
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Attachments
+      - name: Reopen the original private offline history after the update
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_ai.ps1 -Phase Updated
+      - name: Check a legacy Word document through the local engine
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: pwsh
+        run: python -I scripts/tests/upgrade_ai_doc.py
       - name: Verify offline chat drafts, search, archive and keyboard navigation without a model
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
@@ -141,10 +155,6 @@ jobs:
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_help_keys.ps1
-      - name: Confirm removal only after explicit consent in the installed update
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
-        shell: powershell
-        run: ./scripts/tests/upgrade_staff_confirm.ps1 -Phase update
       - name: Check PDF processing through the installed scanner and its own file dialogs
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
@@ -165,6 +175,14 @@ jobs:
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_staff_exchange.ps1
+      - name: Check keyboard, mouse, clipboard and document selection in staff cards
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_staff_input.ps1
+      - name: Confirm removal only after explicit consent in the installed update
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_staff_confirm.ps1 -Phase update
       - name: Save synthetic proposal checks
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -185,6 +203,7 @@ jobs:
         if: always() && env.CANDIDATE_RUN != ''
         shell: pwsh
         run: |
+          if ('${{ steps.ai_original.outcome }}' -ne 'success') { throw 'Baseline chat migration assertions failed' }
           $log = Join-Path $env:RUNNER_TEMP 'qa-supplement-errors.txt'
           if (Test-Path -LiteralPath $log) {
             Get-Content -LiteralPath $log

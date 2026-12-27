@@ -1,5 +1,6 @@
-﻿# Windows PowerShell 5.1. Run only after installed_update on the disposable hosted VM.
-# No model, probe, files, Enter in a text field, clipboard access or chat submission.
+﻿# Windows PowerShell 5.1. Original/Updated straddle installed_update, Current is independent.
+# Disposable GitHub-hosted VM only. No model, probe, clipboard or chat submission.
+param([ValidateSet('Original','Updated','Current')][string]$Phase = 'Current')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP -or
@@ -8,17 +9,33 @@ $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
 $binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
 $source = Join-Path $base 'ProductData\staff'
 $original = Join-Path $source 'data.sqlite3'
-$root = Join-Path $base 'AiHistoryCheck'
+$baseline = 'def16fda08e106cb408a303143c24073f9540c98'
+$revision = if ($Phase -eq 'Original') { $baseline } else { $env:CANDIDATE_COMMIT }
+$root = if ($Phase -eq 'Current') { Join-Path $base 'AiHistoryCheck' } else { Join-Path $base 'AiUpgradeCheck' }
+$proof = Join-Path $root 'seed.txt'
 $workspace = Join-Path $root 'ProductData'
 $profilePath = Join-Path $root 'BrowserProfile'
-if ((Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $binary -PathType Leaf) -or
+if (!(Test-Path -LiteralPath $binary -PathType Leaf) -or
     (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) -or
     [IO.File]::ReadAllText((Join-Path $source 'attachments\qa-proof.txt')) -cne 'Свидетельство № 001. Учебный набор') {
     throw 'Fresh directory, installed candidate and closed synthetic fixture required'
 }
 $sourceHash = (Get-FileHash -LiteralPath $original).Hash
-New-Item -ItemType Directory -Path $workspace,$profilePath -Force | Out-Null
-Copy-Item -LiteralPath $source -Destination (Join-Path $workspace 'staff') -Recurse
+if ($Phase -eq 'Updated') {
+    if (!(Test-Path -LiteralPath $proof -PathType Leaf) -or !(Test-Path -LiteralPath $profilePath -PathType Container) -or
+        !(Test-Path -LiteralPath (Join-Path $workspace 'staff\data.sqlite3') -PathType Leaf)) {
+        throw 'Missing original UI seed. A fresh profile would not test an upgrade.'
+    }
+    $previousBuild = [IO.File]::ReadAllLines($proof)
+    if ($previousBuild.Count -ne 3 -or $previousBuild[0] -ne $baseline -or $previousBuild[1] -ne $env:CANDIDATE_COMMIT -or
+        $previousBuild[2] -notmatch '^[0-9a-f]{64}$' -or $previousBuild[2] -eq (Get-FileHash -LiteralPath $binary).Hash) {
+        throw 'Invalid original UI marker or unchanged installed executable'
+    }
+} else {
+    if (Test-Path -LiteralPath $root) { throw 'Refusing to overwrite an existing profile' }
+    New-Item -ItemType Directory -Path $workspace,$profilePath -Force | Out-Null
+    Copy-Item -LiteralPath $source -Destination (Join-Path $workspace 'staff') -Recurse
+}
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
@@ -42,6 +59,7 @@ $move = 'Переместить в проект'
 $closeChat = 'Закрыть окно «Действия с чатом»'
 $closeProject = 'Закрыть окно «Новый проект»'
 $longDrafts = @(1..31 | ForEach-Object { ('QA {0:D2} ' -f $_) + ('данные' * 1500) + (' Поиск {0:D2}' -f $_) })
+if ($Phase -ne 'Current') { $longDrafts = @($longDrafts[0]) }
 $longTitles = @($longDrafts | ForEach-Object { $_.Substring(0,100) })
 [array]::Reverse($longTitles)
 
@@ -93,6 +111,8 @@ function Invoke-AiNode([string]$Label, $Kind = $button) {
     $allowed = @('О программе','Техническая справка о сборке','Настройки','Войти в режим редактирования',
         'Перейти в режим просмотра','ИИ-помощник','Новый чат','Чаты','История','Архив чатов',$project,$closeProject,
         'Переименовать','Архивировать чат','Вернуть из архива','Удалить чат…','Отмена','Удалить чат')
+    if ($Phase -ne 'Current') { $allowed += @('Настроить подключение','Свернуть подключение') }
+    if ($Phase -eq 'Original') { $allowed += @('Новый проект','Создать проект','Сохранить подключение') }
     if ($Label -notin $allowed -and !$Label.StartsWith('Действия: QA ')) { throw 'Unexpected AI action' }
     $item = Wait-AiNode $Label $Kind -Enabled $true
     $pattern = $null
@@ -136,7 +156,8 @@ function Assert-AiValue([string]$Label, [string]$Value) {
     throw "Incorrect text in $Label. Expected chars=$($Value.Length), ValuePattern=$($actual.Length), TextPattern=$documentLength, common prefix=$prefixCount"
 }
 function Set-AiValue([string]$Label, [string]$Value) {
-    if ($Label -notin @($composer,$projectName,$chatName,$search)) { throw 'Unexpected field' }
+    if ($Label -notin @($composer,$projectName,$chatName,$search) -and
+        !($Phase -eq 'Original' -and $Label -eq 'Название')) { throw 'Unexpected field' }
     if ($Label -eq $composer) {
         $node = Wait-AiNode $composer $edit -Enabled $true
         if (!$node.Current.HasKeyboardFocus) { $node.SetFocus() }
@@ -218,7 +239,7 @@ function Open-AiHistory([bool]$Editor) {
     $null = Wait-AiNode $noModel
     $chatButton = Wait-AiNode 'Новый чат' $button -Enabled $true
     Write-Host "AI history command exposed as '$($chatButton.Current.Name)'"
-    if ($Editor) {
+    if ($Editor -and $Phase -ne 'Updated') {
         $null = Wait-AiNode 'Пока нет чатов'
         Assert-AiRows @()
         Assert-AiValue $composer ''
@@ -415,6 +436,83 @@ function Test-AiArchive([bool]$Restart) {
         Write-Host 'PASS AI archived draft survived process restart, restored to the same project in viewer mode'
     }
 }
+# Measure identical operations on the same 31 rows, before and after exercising
+# the three temporary rows. Include UIA readback, not the dialog setup delay.
+function Measure-AiHistory([bool]$Editor, [string]$Stage) {
+    Invoke-AiNode 'Чаты'
+    $null = Wait-AiNode 'Пока нет чатов'
+    Assert-AiRows @()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-AiNode $project
+    Assert-AiRows $longTitles
+    Assert-AiValue $composer $longDrafts[-1]
+    $openMs = $clock.ElapsedMilliseconds
+    $clock.Restart()
+    Set-AiValue $search 'ПОИСК 31'
+    Assert-AiRows @($longTitles[0])
+    $searchMs = $clock.ElapsedMilliseconds
+    $changed = $longTitles.Clone()
+    $changed[0] = 'QA Замер 31'
+    Open-AiActions $longTitles[0]
+    Set-AiValue $chatName $changed[0]
+    $clock.Restart()
+    Invoke-AiNode 'Переименовать'
+    Wait-AiActionsClosed "timed rename $Stage"
+    Assert-AiRows $changed
+    Assert-AiValue $composer $longDrafts[-1]
+    $saveMs = $clock.ElapsedMilliseconds
+    Open-AiActions $changed[0]
+    Set-AiValue $chatName $longTitles[0]
+    Invoke-AiNode 'Переименовать'
+    Wait-AiActionsClosed "restore measured title $Stage"
+    Assert-AiRows $longTitles
+    Assert-AiValue $composer $longDrafts[-1]
+    Write-Host "PASS AI timing UIA editor=$Editor stage=$Stage count=31 openMs=$openMs searchMs=$searchMs saveMs=$saveMs"
+}
+
+# Save a name only, without selecting a model or testing a connection.
+function Test-AiUpgrade {
+    $profileName = 'QA Настройка до обновления'
+    if ($Phase -eq 'Original') {
+        Open-AiHistory $true
+        Invoke-AiNode 'Новый проект'
+        Set-AiValue $projectName $project
+        Invoke-AiNode 'Создать проект'
+        Wait-AiNode $closeProject $button -Gone
+        $null = Wait-AiNode $project $button
+        Add-AiDraft $longDrafts[0] -FirstInNewProject
+        Test-AiArchive $false
+        Invoke-AiNode $project
+        Assert-AiValue $composer $longDrafts[0]
+        Invoke-AiNode 'Настроить подключение'
+        Assert-AiValue 'Модель' ''
+        Set-AiValue 'Название' $profileName
+        Invoke-AiNode 'Сохранить подключение'
+        $null = Wait-AiNode 'Подключение сохранено на этом компьютере. Ключ доступа не сохранён.'
+        Invoke-AiNode 'Свернуть подключение'
+        $null = Wait-AiNode $noModel
+        Assert-AiRows $longTitles
+        Write-Host 'PASS AI baseline active draft, archive, project and saved model-free settings'
+        return
+    }
+    foreach ($roleEditor in @($false,$true)) {
+        Open-AiHistory $roleEditor
+        Invoke-AiNode 'Настроить подключение'
+        Assert-AiValue 'Название' $profileName
+        Assert-AiValue 'Модель' ''
+        Invoke-AiNode 'Свернуть подключение'
+        $null = Wait-AiNode $noModel
+        Invoke-AiNode 'Архив чатов'
+        Assert-AiRows @($archived)
+        $null = Wait-AiNode 'Чат в архиве'
+        Wait-AiNode $composer $edit -Gone
+        Invoke-AiNode $project
+        Assert-AiRows $longTitles
+        Assert-AiValue $composer $longDrafts[0]
+        Write-Host "PASS AI migrated editor=$roleEditor active draft (9015 chars), archive, project and model-free profile name"
+    }
+}
+
 function Test-AiSession([bool]$Restart) {
     if (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue) { throw 'Previous session still running' }
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
@@ -435,9 +533,10 @@ function Test-AiSession([bool]$Restart) {
         Invoke-AiNode 'О программе' $null
         Invoke-AiNode 'Техническая справка о сборке' $null
         $details = Get-AiValue 'Информация о сборке'
-        if (!$details.Current.IsReadOnly -or !$details.Current.Value.Contains($env:CANDIDATE_COMMIT)) { throw 'Wrong AI build' }
+        if (!$details.Current.IsReadOnly -or !$details.Current.Value.Contains($revision)) { throw 'Wrong AI build' }
         if (!(Get-ChildItem -LiteralPath $profilePath -Force | Select-Object -First 1)) { throw 'No isolated WebView2 profile' }
-        Write-Host "PASS AI installed $env:CANDIDATE_COMMIT restart=$Restart ready=$ready ms"
+        Write-Host "PASS AI installed $revision phase=$Phase restart=$Restart ready=$ready ms"
+        if ($Phase -ne 'Current') { Test-AiUpgrade; return }
         $editor = !$Restart
         Open-AiHistory $editor
         if ($Restart) {
@@ -461,7 +560,9 @@ function Test-AiSession([bool]$Restart) {
             Write-Host "PASS AI created 31 unsent drafts of $($longDrafts[0].Length) characters each through UIA in $($batch.ElapsedMilliseconds) ms"
         }
         Test-AiSearch $editor
+        Measure-AiHistory $editor before
         Test-AiSeries $editor
+        Measure-AiHistory $editor after
         $null = Wait-AiNode $noModel
         Assert-AiValue $composer $longDrafts[-1]
         Test-AiArchive $Restart
@@ -483,10 +584,14 @@ try {
     $env:WEBVIEW2_USER_DATA_FOLDER = $profilePath
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
     Test-AiSession $false
-    Test-AiSession $true
+    if ($Phase -eq 'Current') { Test-AiSession $true }
 } finally {
     foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') }
     if ((Get-FileHash -LiteralPath $original).Hash -ne $sourceHash) { throw 'Source fixture changed' }
     Write-Host 'PASS AI source staff database SHA256 unchanged'
 }
-Write-Host "PASS AI installed UI finished in $($elapsed.ElapsedMilliseconds) ms"
+if ($Phase -eq 'Original') {
+    $identity = [string[]]@($baseline,$env:CANDIDATE_COMMIT,(Get-FileHash -LiteralPath $binary).Hash)
+    [IO.File]::WriteAllLines($proof,$identity)
+}
+Write-Host "PASS AI installed UI phase=$Phase finished in $($elapsed.ElapsedMilliseconds) ms"

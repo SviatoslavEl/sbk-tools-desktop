@@ -74,6 +74,41 @@ public static class StaffConfirmOwner {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,StringBuilder name,int size);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr w,StringBuilder name,int size);
+    [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent,IntPtr control);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr control);
+    delegate bool ChildProc(IntPtr window,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent,ChildProc visit,IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr control,uint message,IntPtr count,StringBuilder text,uint flags,uint timeout,out IntPtr result);
+
+    // Directly inspect only visible text/buttons in the already identified modal.
+    // UIA can expose the title bar and omit standard controls below it on hosted Windows.
+    public sealed class Control {
+        public IntPtr Handle;
+        public string Role,Name;
+        public int Id;
+    }
+    public static Control[] Inspect(IntPtr owner,int child,string title,IntPtr popup) {
+        if(popup==IntPtr.Zero || Find(owner,child,title)!=popup)
+            throw new InvalidOperationException("Lost confirmation window before inspection");
+        var controls = new System.Collections.Generic.List<Control>();
+        EnumChildWindows(popup,delegate(IntPtr hwnd,IntPtr unused) {
+            if(!Matches(hwnd,child) || !IsChild(popup,hwnd)) return true;
+            var text = new StringBuilder(512);
+            if(GetClassName(hwnd,text,text.Capacity)==0) return true;
+            string role=text.ToString();
+            text.Clear();
+            if(role=="Static" || role=="Button") {
+                IntPtr count;
+                if(SendMessageTimeout(hwnd,13,new IntPtr(text.Capacity),text,2,300,out count)==IntPtr.Zero)
+                    text.Clear();
+            }
+            controls.Add(new Control { Handle=hwnd, Role=role, Id=GetDlgCtrlID(hwnd), Name=text.ToString() });
+            return controls.Count<48;
+        },IntPtr.Zero);
+        if(Find(owner,child,title)!=popup) throw new InvalidOperationException("Lost confirmation window during inspection");
+        return controls.ToArray();
+    }
     static bool Matches(IntPtr window,int child) {
         int pid;
         return window!=IntPtr.Zero && GetWindowThreadProcessId(window,out pid)!=0 && pid==child && IsWindowVisible(window);
@@ -195,6 +230,39 @@ function Find-StaffConfirmClose($NativeDialog) {
     })
     if ($controls.Count -eq 1) { return $controls[0] }
 }
+function Write-StaffConfirmControls($Nodes,$Controls) {
+    if ($app.HasExited -or [StaffConfirmOwner]::Find($handle,$app.Id,$caption) -ne $popup) {
+        throw 'BLOCKED: lost confirmation before diagnostics'
+    }
+    foreach ($item in ($Nodes | Select-Object -First 48)) {
+        $info = $item.Current
+        if ($info.ProcessId -ne $app.Id) { continue }
+        $label = ($info.Name -replace '\s+',' ').Trim()
+        Write-Host "Staff confirm UIA role=$($info.ControlType.ProgrammaticName) id=[$($info.AutomationId)] class=[$($info.ClassName)] enabled=$($info.IsEnabled) offscreen=$($info.IsOffscreen) name=[$label]"
+    }
+    foreach ($control in $Controls) {
+        $label = ($control.Name -replace '\s+',' ').Trim()
+        Write-Host "Staff confirm HWND role=$($control.Role) id=[$($control.Id)] name=[$label]"
+    }
+}
+function Find-StaffConfirmCommand($Nodes,$Controls,[int]$Id,[string[]]$Names) {
+    # Never match by ID alone. The caption Close control may also have an ID of 2.
+    $result = @($Nodes | Where-Object {
+        $_.Current.ProcessId -eq $app.Id -and $_.Current.ControlType -eq $button -and
+        $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
+        (([string]$_.Current.Name).Replace('&','').Trim() -in $Names)
+    })
+    if ($result.Count -gt 0) { return $result }
+    $nativeControls = @($Controls | Where-Object {
+        $_.Role -eq 'Button' -and $_.Id -eq $Id -and ($_.Name.Replace('&','').Trim() -in $Names)
+    })
+    if ($nativeControls.Count -eq 1) {
+        $entry = [Windows.Automation.AutomationElement]::FromHandle($nativeControls[0].Handle)
+        if ($entry.Current.ProcessId -eq $app.Id -and $entry.Current.ControlType -eq $button -and
+            $entry.Current.IsEnabled -and !$entry.Current.IsOffscreen -and
+            (([string]$entry.Current.Name).Replace('&','').Trim() -in $Names)) { return $entry }
+    }
+}
 function Invoke-StaffConfirmDialog([ValidateSet('Cancel','Close','OK')][string]$Decision) {
     Assert-StaffConfirmDocument
     if ([StaffConfirmOwner]::Find($handle,$app.Id,$caption) -ne [IntPtr]::Zero) {
@@ -217,26 +285,35 @@ function Invoke-StaffConfirmDialog([ValidateSet('Cancel','Close','OK')][string]$
         Assert-StaffConfirmDocument
         throw 'NO_DIALOG: certificate remained present'
     }
-    $native = [Windows.Automation.AutomationElement]::FromHandle($popup)
+    $expected = "Удалить запись «$document» из карточки? Файл будет удалён при очистке непривязанных вложений после сохранения."
     $timer.Restart()
     do {
+        $native = [Windows.Automation.AutomationElement]::FromHandle($popup)
         if ($app.HasExited -or [StaffConfirmOwner]::Find($handle,$app.Id,$caption) -ne $popup -or
             $native.Current.ProcessId -ne $app.Id) { throw 'BLOCKED: lost native confirmation owner' }
         $nodes = $native.FindAll($scope,[Windows.Automation.Condition]::TrueCondition)
-        $message = (($nodes | ForEach-Object { $_.Current.Name }) -join ' ') -replace '\s+',' '
-        $buttons = @($nodes | Where-Object { $_.Current.ControlType -eq $button })
-        $accept = @($buttons | Where-Object { $_.Current.AutomationId -eq '1' -or $_.Current.Name -in @('OK','ОК') })
-        $cancel = @($buttons | Where-Object { $_.Current.AutomationId -eq '2' -or $_.Current.Name -in @('Cancel','Отмена') })
-        if ($message.Contains("Удалить запись «$document» из карточки?") -and
-            $accept.Count -eq 1 -and $cancel.Count -eq 1 -and
+        $controls = [StaffConfirmOwner]::Inspect($handle,$app.Id,$caption,$popup)
+        $lines = @($nodes | Where-Object {
+            $_.Current.ProcessId -eq $app.Id -and !$_.Current.IsOffscreen -and $_.Current.ControlType -ne $button
+        } | ForEach-Object { ($_.Current.Name -replace '\s+',' ').Trim() })
+        $lines += @($controls | Where-Object { $_.Role -eq 'Static' } | ForEach-Object { ($_.Name -replace '\s+',' ').Trim() })
+        $accept = @(Find-StaffConfirmCommand $nodes $controls 1 @('OK','ОК'))
+        $cancel = @(Find-StaffConfirmCommand $nodes $controls 2 @('Cancel','Отмена'))
+        if ($lines -ccontains $expected -and $accept.Count -eq 1 -and $cancel.Count -eq 1 -and
             ![Windows.Automation.Automation]::Compare($accept[0],$cancel[0])) { break }
-        if ($timer.ElapsedMilliseconds -gt 5500) { throw 'BLOCKED: exact removal message and OK/Cancel controls required' }
+        if ($timer.ElapsedMilliseconds -gt 5500) {
+            Write-Host "Staff confirm $Phase $Decision exactMessage=$($lines -ccontains $expected) OK=$($accept.Count) Cancel=$($cancel.Count) expected=[$expected]"
+            Write-StaffConfirmControls $nodes $controls
+            throw 'BLOCKED: exact removal message and OK/Cancel controls required'
+        }
         Start-Sleep -Milliseconds 100
     } while ($true)
+    Write-Host "Staff confirm $Phase $Decision exact full message, OK id=[$($accept[0].Current.AutomationId)] name=[$($accept[0].Current.Name)], Cancel id=[$($cancel[0].Current.AutomationId)] name=[$($cancel[0].Current.Name)]"
     $command = if ($Decision -eq 'Close') {
         $closeButton = Find-StaffConfirmClose $native
         if (!$closeButton -or [Windows.Automation.Automation]::Compare($closeButton,$cancel[0]) -or
             [Windows.Automation.Automation]::Compare($closeButton,$accept[0])) {
+            Write-StaffConfirmControls $nodes $controls
             # Clean up only the already verified prompt, then fail this case.
             if (!$app.HasExited -and [StaffConfirmOwner]::Find($handle,$app.Id,$caption) -eq $popup -and
                 $cancel[0].Current.ProcessId -eq $app.Id -and $cancel[0].Current.IsEnabled -and !$cancel[0].Current.IsOffscreen) {
