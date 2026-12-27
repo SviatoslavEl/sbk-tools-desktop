@@ -43,10 +43,6 @@ def recognize_words(
         raise OcrUnavailableError("В сборку не включён локальный OCR-модуль.") from FileNotFoundError(
             f"OCR runtime was not found below resource root: {bundle_root()}"
         )
-    # PPM is deliberately used here: the release OCR binary is statically linked
-    # with a minimal Leptonica build and therefore needs no bundled image codecs.
-    image_path = workdir / "ocr-input.ppm"
-    image.convert("RGB").save(image_path, "PPM")
     env = os.environ.copy()
     tessdata = find_tessdata()
     # The Windows builds of Leptonica and Tesseract use narrow paths for
@@ -54,13 +50,22 @@ def recognize_words(
     # private directory or the installation contains Cyrillic characters.
     # A file handle avoids copying the uncompressed raster into another buffer.
     use_handle = _WINDOWS and tessdata is not None
+    # Leptonica decodes BMP directly from stdin. Decoding PPM from memory
+    # on Windows creates a second file through the ANSI temporary-path API.
+    image_format = "BMP" if use_handle else "PPM"
+    image_path = workdir / f"ocr-input.{image_format.lower()}"
     if tessdata:
         env["TESSDATA_PREFIX"] = "." if use_handle else str(tessdata)
     command = [
         str(executable.resolve()), "stdin" if use_handle else image_path.name, "stdout", "-l", languages, "--psm", "11" if sparse_text else "3",
         "-c", "tessedit_create_tsv=1",
     ]
+    # Only remove a file we created, including when Pillow fails partway through.
+    raster = image_path.open("xb")
     try:
+        with raster:
+            # Zero DPI preserves automatic resolution detection, as with PPM.
+            image.convert("RGB").save(raster, image_format, dpi=(0, 0))
         with (image_path.open("rb") if use_handle else nullcontext(subprocess.DEVNULL)) as source:
             result = subprocess.run(
                 command, env=env, cwd=tessdata if use_handle else workdir,

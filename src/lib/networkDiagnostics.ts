@@ -7,6 +7,7 @@ export interface NetworkAccessStatus {
   phase: NetworkPhase;
   activeOperations: number;
   changedAt: string;
+  generation?: number;
   error: string | null;
   restartRequired: false;
 }
@@ -48,8 +49,14 @@ export function subscribeNetworkDiagnosticsShortcut(
 }
 
 export function applyNetworkAccessStatus(next: NetworkAccessStatus) {
-  // A delayed poll must not overwrite a newer transition delivered by an event.
-  if (current.changedAt && next.changedAt && Date.parse(next.changedAt) < Date.parse(current.changedAt)) return;
+  // The host and its webviews share one process lifetime. Its sequence stays
+  // ordered through clock corrections and simultaneous events. Older hosts
+  // only provide timestamps. A phase cannot change within a generation.
+  if (current.generation !== undefined) {
+    if (next.generation === undefined || next.generation < current.generation ||
+        (next.generation === current.generation && next.phase !== current.phase)) return;
+  } else if (next.generation === undefined && current.changedAt && next.changedAt &&
+      Date.parse(next.changedAt) < Date.parse(current.changedAt)) return;
   const changed = next.phase !== current.phase;
   current = next;
   subscribers.forEach((notify) => notify());
@@ -72,7 +79,7 @@ export function useNetworkAccess() {
 export async function refreshNetworkAccessStatus() {
   const status = await nativeInvoke<NetworkAccessStatus>("network_access_status");
   applyNetworkAccessStatus(status);
-  return status;
+  return getNetworkAccessSnapshot();
 }
 
 /** One app-level monitor. These commands only inspect process-local state. */
@@ -101,7 +108,7 @@ export async function disconnectWorkspaceNetwork(password: string) {
   try {
     const status = await nativeInvoke<NetworkAccessStatus>("disconnect_workspace_network", { password });
     applyNetworkAccessStatus(status);
-    return status;
+    return getNetworkAccessSnapshot();
   } catch (error) {
     // Cleanup can fail after the backend gate has already closed.
     await refreshNetworkAccessStatus().catch(() => undefined);
@@ -112,7 +119,7 @@ export async function reconnectWorkspaceNetwork() {
   try {
     const status = await nativeInvoke<NetworkAccessStatus>("reconnect_workspace_network");
     applyNetworkAccessStatus(status);
-    return status;
+    return getNetworkAccessSnapshot();
   } catch (error) {
     await refreshNetworkAccessStatus().catch(() => undefined);
     throw error;

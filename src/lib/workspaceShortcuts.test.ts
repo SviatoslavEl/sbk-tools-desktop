@@ -15,3 +15,19 @@ it.each(["input", "textarea", "select", '[role="textbox"]', '[contenteditable]:n
         ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, defaultPrevented: false }, code)).toBe(false);
     }
   });
+
+it.each(["checkbox","radio","button"])("opens search from a %s without invoking global Undo", type => {
+  class Choice extends EventTarget {
+    type = type;
+    tagName = "INPUT";
+    closest(selectors: string) { return selectors.split(", ").includes("input") ? this : null; }
+  }
+  vi.stubGlobal("Element", Choice);
+  const target = new Choice();
+  const keys = { target, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false,
+    repeat: false, defaultPrevented: false };
+  expect(matchesWorkspaceShortcut({ ...keys, code: "KeyK", key: "л" }, "KeyK")).toBe(true);
+  expect(matchesWorkspaceShortcut({ ...keys, code: "KeyZ", key: "z" }, "KeyZ")).toBe(false);
+  vi.stubGlobal("document", { querySelector: () => ({}) });
+  expect(matchesWorkspaceShortcut({ ...keys, code: "KeyK", key: "k" }, "KeyK")).toBe(false);
+});

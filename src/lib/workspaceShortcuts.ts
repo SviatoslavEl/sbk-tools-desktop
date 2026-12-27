@@ -16,8 +16,14 @@ export function matchesWorkspaceShortcut(event: ShortcutEvent, code: "KeyK" | "K
   if (event.code !== code && key !== (code === "KeyK" ? "k" : "z") &&
     !(fallback && key === (code === "KeyK" ? "л" : "я"))) return false;
 
-  if (typeof Element !== "undefined" && event.target instanceof Element &&
-    event.target.closest('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])')) return false;
+  if (typeof Element !== "undefined" && event.target instanceof Element) {
+    // Choice controls do not edit text. Search must work after selecting a
+    // table row. Keep Undo local and respect all dialog and field boundaries.
+    const choice = code === "KeyK" && event.target.tagName === "INPUT" &&
+      ["checkbox", "radio", "button"].includes((event.target as HTMLInputElement).type);
+    if (!choice && event.target.closest("input")) return false;
+    if (event.target.closest('textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])')) return false;
+  }
   return typeof document === "undefined" ||
     !document.querySelector(':is([role="dialog"], [role="alertdialog"], dialog[open]):not([hidden], [hidden] *)');
 }

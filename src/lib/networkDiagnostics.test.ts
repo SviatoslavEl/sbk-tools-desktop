@@ -111,6 +111,35 @@ describe("network diagnostics native contract and UI gate", () => {
     expect(getNetworkAccessSnapshot().phase).toBe("disconnectFailed");
     expect(networkAccessIsPaused()).toBe(true);
   });
+  it("honours a successful reconnect even if the device clock went backwards", async () => {
+    vi.resetModules();
+    const { applyNetworkAccessStatus, reconnectWorkspaceNetwork, networkAccessIsPaused, getNetworkAccessSnapshot } = await import("./networkDiagnostics");
+    const refresh = vi.fn();
+    window.addEventListener("sbk-workspace-refresh", refresh);
+    applyNetworkAccessStatus({ ...status("reconnecting", "2026-10-01T10:02:00.980Z"), generation: 3 });
+    const connected = { ...status("connected", "2026-10-01T10:02:00.350Z"), generation: 4 };
+    vi.mocked(nativeInvoke).mockResolvedValueOnce(connected);
+    expect(await reconnectWorkspaceNetwork()).toEqual(connected);
+    applyNetworkAccessStatus({ ...status("reconnecting", "2026-10-01T10:02:00.980Z"), generation: 3 });
+    expect(networkAccessIsPaused()).toBe(false);
+    expect(refresh).toHaveBeenCalledOnce();
+    applyNetworkAccessStatus({ ...connected, activeOperations: 2 });
+    expect(getNetworkAccessSnapshot().activeOperations).toBe(2);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+  it("rejects a stale command response even inside the same millisecond", async () => {
+    vi.resetModules();
+    const { applyNetworkAccessStatus, reconnectWorkspaceNetwork, networkAccessIsPaused, getNetworkAccessSnapshot } = await import("./networkDiagnostics");
+    const offline = { ...status("disconnected", "2026-10-01T10:02:00.220880Z"), generation: 6 };
+    applyNetworkAccessStatus(offline);
+    vi.mocked(nativeInvoke).mockResolvedValueOnce({ ...status("connected", "2026-10-01T10:02:00.220120Z"), generation: 4 });
+    expect(await reconnectWorkspaceNetwork()).toEqual(offline);
+    applyNetworkAccessStatus(status("connected", "2026-10-02T10:00:00Z"));
+    expect(getNetworkAccessSnapshot()).toEqual(offline);
+    expect(networkAccessIsPaused()).toBe(true);
+    applyNetworkAccessStatus({ ...offline, phase: "connected" });
+    expect(networkAccessIsPaused()).toBe(true);
+  });
   it("ignores an older connected status after a confirmed disconnect", () => {
     applyNetworkAccessStatus(status("disconnected", "2026-10-01T10:02:00Z"));
     applyNetworkAccessStatus(status("connected", "2026-10-01T10:01:00Z"));

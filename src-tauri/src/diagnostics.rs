@@ -20,7 +20,7 @@ const LOG_FILES: [&str; 3] = [
 ];
 const SETTINGS_FILE: &str = "settings.json";
 const LOCK_FILE: &str = ".diagnostics.lock";
-const EXPORT_README: &str = "SBK Tools diagnostic report\n\nThis report is created locally by the user. Nothing is uploaded automatically.\nIt contains operation names, UTC timestamps, elapsed milliseconds, build identity,\nerror categories and unfinished operations. It contains no database records,\ndocument contents, passwords, usernames, computer names or workspace paths.\nLogging is limited to three 1 MiB files. Missing completion events can indicate\na pending operation, process termination, disabled logging or rotated history.\nA locally stored report does not prove the cause of an operating-system freeze.\n";
+const EXPORT_README: &str = "SBK Tools diagnostic report\n\nThis report is created locally by the user. Nothing is uploaded automatically.\nIt contains operation names, UTC timestamps, elapsed milliseconds, build identity,\nerror categories and unfinished operations. It contains no database records,\ndocument contents, passwords, usernames, computer names or workspace paths.\nLogging is limited to three 1 MiB files. The oldest file omits fast successful polling\noperations when space is needed. It retains failures, slow operations, session\nchanges and unfinished operations within that limit. Missing completion events can indicate\na pending operation, process termination, disabled logging or rotated history.\nA locally stored report does not prove the cause of an operating-system freeze.\n";
 
 /// Fixed names make accidental logging of a path or user-entered text impossible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,7 +182,7 @@ fn safe_build_label(value: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum EventKind {
     SessionStart,
@@ -509,7 +509,7 @@ impl Logger {
             Err(error) => return Err(error),
         };
         if current_size.saturating_add(bytes.len() as u64) > self.max_log_bytes {
-            rotate(root)?;
+            rotate(root, self.max_log_bytes)?;
         }
         let mut file = safe_open(&current, false, true)?;
         file.write_all(&bytes)
@@ -523,10 +523,10 @@ impl Logger {
         let network = crate::network_diagnostics::gate().diagnostic_snapshot();
         // Snapshot local files while holding only the local diagnostic lock.
         // Network commands can continue and never hold this lock themselves.
-        let (events, snapshot) = {
+        let (chunks, snapshot) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let _lock = acquire_log_lock(root).map_err(|_| unavailable_error())?;
-            let events = read_export_events(root, self.max_log_bytes)
+            let chunks = read_chunks(root, self.max_log_bytes, &LOG_FILES)
                 .map_err(|_| "Не удалось прочитать локальный журнал диагностики.".to_owned())?;
             let pending: Vec<_> = state
                 .pending
@@ -546,8 +546,10 @@ impl Logger {
                 "pending": pending,
                 "network": network,
             });
-            (events, snapshot)
+            (chunks, snapshot)
         };
+        // Parsing and schema validation can run outside the locks on our private copy.
+        let events = export_events(&chunks).map_err(|_| unavailable_error())?;
         let file = safe_open(destination, true, false).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 "Файл уже существует. Выберите новое имя отчёта.".to_owned()
@@ -915,7 +917,99 @@ fn write_settings(root: &Path, enabled: bool) -> std::io::Result<()> {
     result
 }
 
-fn rotate(root: &Path) -> std::io::Result<()> {
+fn read_chunks(root: &Path, max_bytes: u64, files: &[&str]) -> std::io::Result<Vec<Vec<u8>>> {
+    let mut chunks = Vec::new();
+    for name in files.iter().rev() {
+        match safe_read(&root.join(name), max_bytes) {
+            Ok(bytes) => chunks.push(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(chunks)
+}
+
+// Re-serialize only the strict schema, never carry foreign JSON or torn writes
+// into either the archive or an exported bundle.
+fn validated_events(chunks: &[Vec<u8>]) -> impl Iterator<Item = Event> + '_ {
+    // If publication of the archive succeeds but the final rename fails,
+    // a retry or export may see the same events in two generations.
+    let mut seen = std::collections::HashSet::new();
+    chunks
+        .iter()
+        .flat_map(|bytes| bytes.split(|byte| *byte == b'\n'))
+        .filter_map(|line| serde_json::from_slice::<Event>(line).ok())
+        .filter(Event::valid)
+        .filter(move |event| {
+            seen.insert((
+                event.session_id.clone(),
+                event.operation_id,
+                event.event,
+                event.timestamp.clone(),
+            ))
+        })
+}
+
+fn export_events(chunks: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+    let mut result = Vec::new();
+    for event in validated_events(chunks) {
+        serde_json::to_writer(&mut result, &event)?;
+        result.push(b'\n');
+    }
+    Ok(result)
+}
+
+fn compact_history(chunks: &[Vec<u8>], max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use std::collections::{HashSet, VecDeque};
+    let events: Vec<_> = validated_events(chunks).collect();
+    let mut finished = HashSet::new();
+    let mut lines = VecDeque::new();
+    let mut size = 0;
+    for event in events.iter().rev() {
+        // A begin without an end may be the only trace of a stalled call.
+        // Match across file boundaries, but never across sessions.
+        let key = (&event.session_id, event.operation_id);
+        if matches!(event.event, EventKind::OperationEnd)
+            && matches!(event.outcome, Some(Outcome::Success))
+            && event.elapsed_ms.is_some_and(|time| time < 1000)
+            && event.operation_id.is_some()
+            && matches!(
+                event.operation,
+                Some(
+                    Operation::CommandQueueWait
+                        | Operation::ContractsQueueWait
+                        | Operation::WorkspaceStatusQueueWait
+                        | Operation::ContractsSnapshot
+                        | Operation::ContractsDatabaseOpen
+                        | Operation::ContractsRecordsRead
+                        | Operation::CompanyDirectoryRead
+                        | Operation::WorkspaceStatus
+                        | Operation::WorkspaceAccess
+                        | Operation::DatabaseRead
+                        | Operation::AdminDatabaseOpen
+                        | Operation::AdminDatabaseRead
+                        | Operation::FreeSpaceProbe
+                )
+            )
+        {
+            finished.insert(key);
+            continue;
+        }
+        if matches!(event.event, EventKind::OperationBegin) && finished.remove(&key) {
+            continue;
+        }
+        let mut line = serde_json::to_vec(event)?;
+        line.push(b'\n');
+        size += line.len();
+        if size as u64 > max_bytes {
+            break;
+        }
+        lines.push_front(line);
+    }
+    Ok(lines.into_iter().flatten().collect())
+}
+
+fn rotate(root: &Path, max_bytes: u64) -> std::io::Result<()> {
     // Validate every source/target before touching any of them.
     for name in LOG_FILES {
         match regular_file_metadata(&root.join(name)) {
@@ -925,38 +1019,27 @@ fn rotate(root: &Path) -> std::io::Result<()> {
         }
     }
     let oldest = root.join(LOG_FILES[2]);
-    if oldest.exists() {
-        fs::remove_file(oldest)?;
-    }
-    for index in (0..2).rev() {
-        let source = root.join(LOG_FILES[index]);
-        if source.exists() {
-            fs::rename(source, root.join(LOG_FILES[index + 1]))?;
+    let previous = root.join(LOG_FILES[1]);
+    if oldest.exists() && previous.exists() {
+        // Both recent files keep full detail. Only compact when the next
+        // normal rotation would discard the entire oldest generation.
+        let chunks = read_chunks(root, max_bytes, &LOG_FILES[1..])?;
+        let bytes = compact_history(&chunks, max_bytes)?;
+        let temporary = root.join(format!("history-{}.tmp", Uuid::new_v4()));
+        let mut file = safe_open(&temporary, true, false)?;
+        let result = (|| {
+            file.write_all(&bytes)?;
+            drop(file);
+            fs::rename(&temporary, &oldest)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
         }
+        result?;
+    } else if previous.exists() {
+        fs::rename(&previous, &oldest)?;
     }
-    Ok(())
-}
-
-fn read_export_events(root: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
-    let mut result = Vec::new();
-    for name in LOG_FILES.iter().rev() {
-        let bytes = match safe_read(&root.join(name), max_bytes) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        for line in bytes.split(|byte| *byte == b'\n') {
-            // Re-serialize only our strict schema, never copy untrusted raw logs.
-            // A torn final write or foreign/corrupt line is omitted.
-            if let Ok(event) = serde_json::from_slice::<Event>(line)
-                && event.valid()
-            {
-                result.extend(serde_json::to_vec(&event)?);
-                result.push(b'\n');
-            }
-        }
-    }
-    Ok(result)
+    fs::rename(root.join(LOG_FILES[0]), previous)
 }
 
 fn validate_export_destination(destination: &Path) -> Result<(), String> {
@@ -1007,7 +1090,15 @@ mod tests {
 
     fn contents(logger: &Logger) -> String {
         String::from_utf8(
-            read_export_events(logger.root.as_deref().unwrap(), logger.max_log_bytes).unwrap(),
+            export_events(
+                &read_chunks(
+                    logger.root.as_deref().unwrap(),
+                    logger.max_log_bytes,
+                    &LOG_FILES,
+                )
+                .unwrap(),
+            )
+            .unwrap(),
         )
         .unwrap()
     }
@@ -1088,6 +1179,82 @@ mod tests {
         let before = contents(&logger);
         span.success();
         assert_eq!(before, contents(&logger));
+    }
+
+    #[test]
+    fn background_polling_preserves_the_failure_and_the_unfinished_call() {
+        let root = TestRoot::new();
+        let logger = root.logger(3800);
+        logger.set_enabled(true).unwrap();
+        let pending = logger.begin(Operation::ContractsSnapshot);
+        logger
+            .begin(Operation::DatabaseRead)
+            .failure(ErrorCategory::Network);
+        logger.begin(Operation::ModeSwitch).success();
+        for _ in 0..105 {
+            logger.begin(Operation::WorkspaceStatus).success();
+        }
+        let text = contents(&logger);
+        assert!(text.contains("network") && text.contains("mode_switch"));
+        assert_eq!(text.matches("contracts_snapshot").count(), 1);
+        assert!(text.matches("workspace_status").count() < 30);
+        assert_eq!(logger.status().write_failures, 0);
+        pending.success();
+        for _ in 0..35 {
+            logger.begin(Operation::WorkspaceStatus).success();
+        }
+        assert!(!contents(&logger).contains("contracts_snapshot"));
+    }
+    #[test]
+    fn interrupted_rotation_is_idempotent_in_history_and_export() {
+        let root = TestRoot::new();
+        let logger = root.logger(MAX_LOG_BYTES);
+        logger.set_enabled(true).unwrap();
+        logger
+            .begin(Operation::DatabaseRead)
+            .failure(ErrorCategory::Timeout);
+        logger.begin(Operation::ModeSwitch).success();
+        let previous = contents(&logger).into_bytes();
+        let mut archive = Vec::new();
+        for _ in 0..7 {
+            let chunks = [archive, previous.clone()];
+            assert_eq!(export_events(&chunks).unwrap(), previous);
+            archive = compact_history(&chunks, MAX_LOG_BYTES).unwrap();
+            assert_eq!(archive, previous);
+        }
+    }
+
+    #[test]
+    fn history_matches_both_files_by_session_and_keeps_slow_reads() {
+        let root = TestRoot::new();
+        let logger = root.logger(MAX_LOG_BYTES);
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        let other = Uuid::new_v4().to_string();
+        for (i, elapsed) in [(1, 999), (2, 1000), (3, 2)] {
+            let mut start = logger.event(EventKind::OperationBegin);
+            start.operation = Some(Operation::WorkspaceStatus);
+            start.operation_id = Some(i);
+            serde_json::to_writer(&mut first, &start).unwrap();
+            first.push(b'\n');
+            let mut end = logger.event(EventKind::OperationEnd);
+            if i == 3 {
+                end.session_id = other.clone();
+            }
+            end.operation = start.operation;
+            end.operation_id = start.operation_id;
+            end.elapsed_ms = Some(elapsed);
+            end.outcome = Some(Outcome::Success);
+            serde_json::to_writer(&mut second, &end).unwrap();
+            second.push(b'\n');
+        }
+        first.extend_from_slice(b"foreign-line\n");
+        let archive = compact_history(&[first, second], MAX_LOG_BYTES).unwrap();
+        let ids = validated_events(std::slice::from_ref(&archive))
+            .map(|e| e.operation_id.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec![2, 3, 2]);
+        assert!(!String::from_utf8(archive).unwrap().contains("foreign-line"));
     }
 
     #[test]

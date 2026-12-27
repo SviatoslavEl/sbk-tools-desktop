@@ -25,6 +25,7 @@ pub(crate) struct NetworkStatus {
     phase: Phase,
     active_operations: usize,
     changed_at: String,
+    generation: u64,
     error: Option<String>,
     restart_required: bool,
 }
@@ -43,7 +44,15 @@ struct State {
     phase: Phase,
     active: usize,
     changed_at: String,
+    generation: u64,
     error: Option<String>,
+}
+
+impl State {
+    fn mark_transition(&mut self) {
+        self.generation = self.generation.saturating_add(1);
+        self.changed_at = Utc::now().to_rfc3339();
+    }
 }
 
 pub(crate) struct NetworkGate {
@@ -58,6 +67,7 @@ impl NetworkGate {
             state: Mutex::new(State {
                 phase: Phase::Connected,
                 active: 0,
+                generation: 0,
                 changed_at: Utc::now().to_rfc3339(),
                 error: None,
             }),
@@ -72,6 +82,7 @@ impl NetworkGate {
             phase: state.phase,
             active_operations: state.active,
             changed_at: state.changed_at.clone(),
+            generation: state.generation,
             error: state.error.clone(),
             restart_required: false,
         }
@@ -117,7 +128,7 @@ impl NetworkGate {
             return Err("Изменение подключения уже выполняется".into());
         }
         state.phase = Phase::Disconnecting;
-        state.changed_at = Utc::now().to_rfc3339();
+        state.mark_transition();
         state.error = None;
         Ok(())
     }
@@ -151,7 +162,7 @@ impl NetworkGate {
             Phase::DisconnectFailed
         };
         state.error = result.as_ref().err().cloned();
-        state.changed_at = Utc::now().to_rfc3339();
+        state.mark_transition();
     }
 
     pub(crate) fn start_reconnect(&self) -> Result<(), String> {
@@ -164,7 +175,7 @@ impl NetworkGate {
         }
         state.phase = Phase::Reconnecting;
         state.error = None;
-        state.changed_at = Utc::now().to_rfc3339();
+        state.mark_transition();
         Ok(())
     }
 
@@ -178,7 +189,7 @@ impl NetworkGate {
             Phase::DisconnectFailed
         };
         state.error = result.as_ref().err().cloned();
-        state.changed_at = Utc::now().to_rfc3339();
+        state.mark_transition();
     }
 }
 
@@ -286,6 +297,26 @@ mod tests {
         gate.start_disconnect().unwrap();
         gate.finish_disconnect(&Ok(()));
         assert!(gate.disconnected());
+    }
+
+    #[test]
+    fn generation_orders_transitions_within_the_host_process() {
+        let gate = NetworkGate::new();
+        assert_eq!(gate.status().generation, 0);
+        gate.start_disconnect().unwrap();
+        assert_eq!(gate.status().generation, 1);
+        assert!(gate.start_disconnect().is_err());
+        assert_eq!(gate.status().generation, 1);
+        gate.finish_disconnect(&Err("busy".into()));
+        assert_eq!(gate.status().generation, 2);
+        gate.start_reconnect().unwrap();
+        assert_eq!(gate.status().generation, 3);
+        gate.finish_reconnect(&Ok(()));
+        assert_eq!(
+            serde_json::to_value(gate.status()).unwrap()["generation"],
+            4
+        );
+        assert_eq!(gate.status().generation, 4);
     }
 
     #[test]
