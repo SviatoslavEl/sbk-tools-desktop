@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -44,9 +45,14 @@ def color(image, expected, x=.2, y=.2):
 
 def raster(page):
     # Read the original JPEG bytes. The high-level pypdf image API recompresses them.
-    objects = list(page["/Resources"]["/XObject"].values())
+    objects = page["/Resources"]["/XObject"]
     require(len(objects) == 1, "Expected a single flattened scan")
-    stream = objects[0].get_object()
+    name, = objects
+    content = page.get_contents()
+    require(not page.rotation and content is not None, "Missing content or unexpected page rotation")
+    draws = [args[0] for args, op in content.operations if op == b"Do"]
+    require(draws == [name], "Page does not draw the expected scan exactly once")
+    stream = objects[name].get_object()
     require(stream["/Filter"] == "/DCTDecode", "Missing JPEG scan")
     with Image.open(io.BytesIO(stream.get_data())) as image:
         return image.convert("RGB")
@@ -254,22 +260,44 @@ def main():
     for path in (app / ".sbk-tools-fast-installation", worker, engine, resources / "ocr/windows/bin/tesseract.exe",
                  resources / "office/windows/program/soffice.exe", resources / "resource-manifest.json"):
         require(path.resolve(strict=True) == path and path.is_file(), "Expected an isolated installed application")
-    folder = root / "sbk-scanner-results"
-    folder.mkdir()
-    report = {"revision": os.environ.get("CANDIDATE_COMMIT"), "engineSha256": digest(engine),
-              "operations": {}, "verified": [], "complete": False}
+    phase = os.environ.get("SBK_SCANNER_COMPARE")
+    require(phase in (None, "original", "update"), "Unknown timing phase")
+    revision = "def16fda08e106cb408a303143c24073f9540c98" if phase == "original" else os.environ.get("CANDIDATE_COMMIT")
+    destination = root / "sbk-scanner-results"
+    destination.mkdir(exist_ok=bool(phase))
+    require(destination.resolve(strict=True) == destination, "Redirected test output")
+    folder = destination / phase if phase else destination
+    if phase:
+        folder.mkdir()
+    report = {"revision": revision, "engineSha256": digest(engine),
+              "operations": {}, "verified": [], "complete": False, "measurements": []}
     verify = [sys.executable, "-I", str(ROOT / "scripts/verify_runtime_manifest.py"),
               "--root", str(runtime), "--worker", str(worker)]
     try:
         subprocess.run(verify, check=True, timeout=180)
-        with tempfile.TemporaryDirectory(dir=root, prefix="qa-scan-") as private:
-            env = {key: value for key, value in os.environ.items()
-                   if key not in {"PYTHONPATH", "PYTHONHOME", "TESSDATA_PREFIX", "SBK_TOOLS_WORKSPACE"}
-                   and not key.startswith("SCANDOCUMENT_")}
-            env.update(SCANDOCUMENT_RESOURCE_ROOT=str(runtime), PYTHONDONTWRITEBYTECODE="1",
-                       TEMP=private, TMP=private, TMPDIR=private,
-                       HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9")
-            exercise([str(engine)], env, folder, Path(private), report)
+        env = {key: value for key, value in os.environ.items()
+               if key not in {"PYTHONPATH", "PYTHONHOME", "TESSDATA_PREFIX", "SBK_TOOLS_WORKSPACE"}
+               and not key.startswith("SCANDOCUMENT_")}
+        env.update(SCANDOCUMENT_RESOURCE_ROOT=str(runtime), PYTHONDONTWRITEBYTECODE="1",
+                   HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9")
+        for index in range(3 if phase else 1):
+            # Empty preview cache, job folder and output directory for each run.
+            # This does not reset Windows' file cache. Include process startup.
+            data = folder / str(index) if phase else folder
+            if phase:
+                data.mkdir()
+            with tempfile.TemporaryDirectory(dir=root, prefix="qa-scan-") as work:
+                env.update(TEMP=work, TMP=work, TMPDIR=work)
+                sample = {"operations": {}, "verified": []}
+                exercise([str(engine)], env, data, Path(work), sample)
+                report["measurements"].append(sample)
+        report.update(report["measurements"][0])
+        if phase:
+            medians = {label: statistics.median(sample["operations"][label]["elapsedMs"]
+                                                for sample in report["measurements"])
+                       for label in report["operations"]}
+            report["medians"] = medians
+            print("QA_SCANNER_MEDIANS", phase, revision, json.dumps(medians), flush=True)
         subprocess.run(verify, check=True, timeout=180)
         report["complete"] = True
     finally:

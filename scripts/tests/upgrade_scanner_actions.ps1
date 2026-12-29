@@ -23,6 +23,12 @@ $inputs = @($inputs) + @($mark) + @($queueNames | ForEach-Object { Join-Path $qu
 $before = @(Read-ScannerHashes -Sources $inputs)
 # Report defects at the end so a failed clean-up assertion cannot hide recovery checks.
 $actionFailures = [Collections.Generic.List[string]]::new()
+# These installed packages predate automatic focus. Keep all their existing
+# manual focus / PDF probes and apply the new assertions to later candidates.
+$checkStampAutoFocus = $Revision -notin @(
+    'd4c05f01c5d0d8e469e1081cb13751638f031a73',
+    '77e4182b110cf25eb80df978ce7d9e18d9bfa367'
+)
 
 function Start-ExtraBatchSession {
     # Give the child its own journal directory; never inspect the runner's shared TMP.
@@ -355,12 +361,200 @@ function Test-ExtraPrintCancel {
     }
 }
 
+function Test-StampAutoFocus([ValidateSet('png','seed-png','edit','repeat-edit','switch')][string]$Point,
+                             [ValidateSet('editor','viewer')][string]$Role,
+                             [string]$Method = 'picker') {
+    if (!$checkStampAutoFocus) { return }
+    # Never call SetFocus, scroll, or send input here. Get-StampFocus compares
+    # UIA FocusedElement with the live stamp in the verified scanner window.
+    $probe = @{ role=$Role; profile=$mode; method=$Method; samples=0; stableSamples=0;
+                first=$null; last=$null; elapsedMs=0 }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $status = 'pass'
+    try {
+        $null = Wait-ScanNode $activeMark -Enabled $true -Seconds 10
+        $ready = $timer.ElapsedMilliseconds
+        do {
+            try {
+                $sample = Get-StampFocus
+                if (!$probe.samples) { $probe.first = $sample }
+                $probe.last = $sample
+                $probe.samples++
+                if ($sample.target -eq 'stamp' -and $sample.stamp -and !$sample.page) {
+                    $probe.stableSamples++
+                } else { $probe.stableSamples = 0 }
+            } catch [Windows.Automation.ElementNotAvailableException] {
+                $probe.stableSamples = 0
+            }
+            if ($probe.stableSamples -ge 3) { break }
+            Start-Sleep -Milliseconds 200
+        } while (($timer.ElapsedMilliseconds - $ready) -lt 4000)
+        $probe.elapsedMs = $timer.ElapsedMilliseconds
+        $chip = if ($Role -eq 'editor') { 'Режим редактора. Открыть настройки доступа' }
+                else { 'Режим просмотра. Открыть настройки доступа' }
+        $roleNode = Wait-ScanNode $chip -Seconds 3
+        Assert-ScanOwner $roleNode
+        if ($probe.stableSamples -lt 3) {
+            throw 'The editable stamp did not receive stable keyboard focus'
+        }
+    } catch {
+        $probe.reason = $_.Exception.Message
+        if (!$probe.elapsedMs) { $probe.elapsedMs = $timer.ElapsedMilliseconds }
+        $status = if ($probe.reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
+        # A failed automatic transition must not mask manual focus, motion,
+        # persisted geometry or the next role. Fail after all diagnostics.
+        $actionFailures.Add("$Role auto-focus $Point ($mode/$Method) $($probe.reason)")
+    }
+    Write-ScanEvent "extra-auto-focus-$Point" $status $probe
+}
+
+function Assert-StampPosition([string]$Step,$Expected,[switch]$Defer) {
+    # Assert-MarkBox allows 1.5% for PDF rasterisation. Here a 1% reset
+    # would be the regression itself, so compare UIA pixels on the same page.
+    for ($i=0; $i -lt 3; $i++) {
+        Start-Sleep -Milliseconds 150
+        $actual = Get-MarkBox
+        foreach ($field in @('x','y','width','height','pageWidth','pageHeight')) {
+            if ($Expected.$field -ne $actual.$field) {
+                Write-ScanEvent $Step 'error' @{ expected=$Expected; actual=$actual; field=$field }
+                if ($Defer) {
+                    $actionFailures.Add("$mode unexpected stamp $field after $Step")
+                    return
+                }
+                throw "Unexpected stamp $field after $Step"
+            }
+        }
+    }
+    Write-ScanEvent $Step 'pass' @{ expected=$Expected; actual=$actual; stableSamples=3 }
+}
+
+function Invoke-StampSwitch([ValidateSet('Cancel','OK')][string]$Decision) {
+    $caption = 'СБК Инструменты'
+    $question = 'У текущего факсимиле есть несохранённые настройки. Отменить их и перейти к другому факсимиле?'
+    Initialize-ScannerPointer
+    if ($mode -ne 'viewer' -or $scenario -ne 'marks-png' -or $app.HasExited -or
+        $app.Path -ne $binary -or [ScannerPointer]::Dialogs($app,$handle)) {
+        throw 'BLOCKED unexpected scanner session or pre-existing modal'
+    }
+    Invoke-Scan 'Изменить'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($app.HasExited -or $timer.ElapsedMilliseconds -gt 6500) {
+            throw "BLOCKED $Decision requires the owned stamp prompt, full question and both buttons"
+        }
+        Start-Sleep -Milliseconds 120
+        $popup = [UpgradeDialogOwner]::Find($handle,$app.Id,$caption)
+        if ($popup -eq [IntPtr]::Zero) { continue }
+        $dialog = [Windows.Automation.AutomationElement]::FromHandle($popup)
+        if ($dialog.Current.ProcessId -ne $app.Id -or $dialog.Current.NativeWindowHandle -ne $popup.ToInt32() -or
+            !$dialog.Current.IsEnabled -or [ScannerPointer]::Dialogs($app,$handle) -ne 1) {
+            throw 'BLOCKED ambiguous scanner confirmation'
+        }
+        $visible = @($dialog.FindAll($descendants,[Windows.Automation.Condition]::TrueCondition) |
+            Where-Object { $_.Current.ProcessId -eq $app.Id -and !$_.Current.IsOffscreen })
+        $message = @($visible | Where-Object { ($_.Current.Name -replace '\s+',' ').Trim() -ceq $question })
+        # Windows TaskDialog can expose CCPushButton as a Pane. Never choose
+        # by numeric ID alone: the title-bar Close button can also have ID 2.
+        $choices = @($visible | Where-Object { $_.Current.IsEnabled -and
+            ($_.Current.ControlType -eq $button -or $_.Current.ClassName -ceq 'CCPushButton') })
+        $ok = @($choices | Where-Object { $_.Current.AutomationId -cin @('CommandButton_1','1') -and
+            $_.Current.Name.Replace('&','').Trim() -cin @('OK','ОК') })
+        $cancel = @($choices | Where-Object { $_.Current.AutomationId -cin @('CommandButton_2','2') -and
+            $_.Current.Name.Replace('&','').Trim() -cin @('Cancel','Отмена') })
+        if ($message.Count -and $ok.Count -eq 1 -and $cancel.Count -eq 1) { break }
+    } while ($true)
+    $command = if ($Decision -eq 'OK') { $ok[0] } else { $cancel[0] }
+    $rect = $command.Current.BoundingRectangle
+    if ($rect.IsEmpty -or $rect.Width -lt 12 -or $rect.Height -lt 10) { throw 'BLOCKED invisible dialog button' }
+    $point = [Windows.Point]::new([int]($rect.Left+$rect.Width/2),[int]($rect.Top+$rect.Height/2))
+    [ScannerPointer]::Move($popup,$app.Id,$point.X,$point.Y)
+    $hit = [Windows.Automation.AutomationElement]::FromPoint($point)
+    for ($i=0; $hit -and $i -lt 4 -and ![Windows.Automation.Automation]::Compare($command,$hit); $i++) {
+        $hit = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+    }
+    if (!$hit -or ![Windows.Automation.Automation]::Compare($command,$hit) -or $app.HasExited -or
+        [UpgradeDialogOwner]::Find($handle,$app.Id,$caption) -ne $popup -or
+        ($message[0].Current.Name -replace '\s+',' ').Trim() -cne $question -or
+        !$command.Current.IsEnabled -or $command.Current.ProcessId -ne $app.Id) {
+        throw 'BLOCKED scanner confirmation or button changed'
+    }
+    $evidence = @{ decision=$Decision; question=$question; pid=$app.Id; owner=$handle.ToInt64();
+        popup=$popup.ToInt64(); ok=$ok[0].Current.AutomationId; cancel=$cancel[0].Current.AutomationId;
+        okLabel=$ok[0].Current.Name; cancelLabel=$cancel[0].Current.Name }
+    [ScannerPointer]::Click($popup,$app.Id,$point.X,$point.Y)
+    $timer.Restart()
+    while ([ScannerPointer]::Dialogs($app,$handle) -or [ScannerFormatFocus]::GetForegroundWindow() -ne $handle) {
+        if ($timer.ElapsedMilliseconds -gt 5000) { throw 'Scanner confirmation did not return to the document' }
+        Start-Sleep -Milliseconds 120
+    }
+    Write-ScanEvent "extra-switch-dialog-$Decision" 'observed' $evidence
+}
+
+function Test-ViewerPngFocus {
+    # A separate viewer workspace is required: New-ExtraTemplate always uses
+    # editor permissions when preparing the reference, even for viewer tests.
+    Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
+    Invoke-ScanDialog 'Добавить факсимиле' 'Выберите факсимиле' 'Open' $mark
+    Test-StampAutoFocus 'png' 'viewer'
+    $disabled = Wait-ScanNode 'Сохранить готовый пресет' $button -Enabled $false
+    Assert-ScanOwner $disabled
+    $first = Get-MarkBox
+    Invoke-Scan 'Зафиксировать'
+    $fixed = 'Изменить зафиксированное факсимиле Метка QA.png'
+    $null = Wait-ScanNode $fixed
+    Invoke-ScanDialog 'Добавить факсимиле' 'Выберите факсимиле' 'Open' $mark
+    $second = (Set-ExtraOption 'Move').adjusted
+    if ([math]::Abs($second.x - $first.x) * $first.pageWidth -lt 3) {
+        throw 'The two test stamps must have distinguishable positions'
+    }
+    Write-ScanEvent 'extra-switch-positions' 'observed' @{ saved=$first; unsaved=$second }
+    Invoke-StampSwitch 'Cancel'
+    $null = Wait-ScanNode 'Зафиксировать' $button -Enabled $true
+    $null = Wait-ScanNode $fixed
+    Assert-StampPosition 'extra-switch-cancelled' $second
+    Invoke-StampSwitch 'OK'
+    Test-StampAutoFocus 'switch' 'viewer' 'OK'
+    $null = Wait-ScanNode 'Сохранить изменения' $button -Enabled $true
+    Assert-StampPosition 'extra-switch-accepted' $first
+    Invoke-Scan 'Сохранить изменения'
+    $null = Wait-ScanNode $fixed
+    Wait-ExtraText 'Зафиксировано факсимиле: 1'
+    $target = Join-Path $folder 'Фокус-PNG.pdf'
+    Invoke-ScanDialog 'Сохранить PDF' $saveTitle 'Save' $target
+    $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
+    $null = Wait-ScanNode $target $textKind
+    $checker = @'
+import json, runpy, sys
+from pathlib import Path
+from pypdf import PdfReader
+target = Path(sys.argv[2])
+raster = runpy.run_path(str(Path(sys.argv[1]).with_name("upgrade_scanner.py")))["raster"]
+for page in PdfReader(target).pages:
+    raster(page).close()
+print(json.dumps(runpy.run_path(sys.argv[1])["inspect_mark"](target)))
+'@
+    $result = $checker | python -I -B - (Join-Path $PSScriptRoot 'upgrade_scanner_extra.py') $target
+    if ($LASTEXITCODE -ne 0 -or !$result) { throw 'Independent verification of the confirmed stamp failed' }
+    $pdf = $result | ConvertFrom-Json
+    Assert-MarkBox $first $pdf.box
+    # One rounded UIA pixel and two pixels on the independent 720px raster.
+    # Being closer to the first mark alone would also accept a step to the right.
+    if ([math]::Abs($pdf.box.x - $first.x) -gt (1.0 / $first.pageWidth + 2.0 / 720) -or
+        [math]::Abs($pdf.box.y - $first.y) -gt (1.0 / $first.pageHeight + 2.0 / 720) -or
+        [math]::Abs($pdf.box.x - $first.x) -ge [math]::Abs($pdf.box.x - $second.x)) {
+        throw 'Final PDF does not distinguish the original position from the discarded stamp'
+    }
+    Write-ScanEvent 'extra-switch-pdf' 'pass' $pdf
+}
+
 function New-ExtraTemplate {
     # The viewer's empty test profile is first seeded as an editor in a
     # separate launch, and only the synthetic rectangle is eligible.
     if ($mode -eq 'viewer') { Set-ScanRole 'editor' }
     Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
     Invoke-ScanDialog 'Добавить факсимиле' 'Выберите факсимиле' 'Open' $mark
+    if ($mode -eq 'viewer') { Test-StampAutoFocus 'seed-png' 'editor' }
+    else { Test-StampAutoFocus 'png' 'editor' }
     Invoke-Scan 'Печать · 40 мм'
     Invoke-Scan 'Сохранить готовый пресет'
     Wait-ExtraText 'Пресет «Метка QA» сохранён.'
@@ -412,8 +606,35 @@ function Test-ExtraMark([ValidateSet('direct','tab','click')][string]$Method = '
     $fixed = 'Изменить зафиксированное факсимиле Метка QA.png'
     $null = Wait-ScanNode $fixed
     Invoke-Scan 'Изменить'
+    Test-StampAutoFocus 'edit' $mode $Method
     $null = Wait-ScanNode 'Сохранить изменения' $button -Enabled $true
-    $movement = if ($Method -eq 'direct') { Set-ExtraOption 'Move' } else { Move-StampFromPage $Method }
+    $movement = if ($Method -ne 'direct') {
+        Move-StampFromPage $Method
+    } elseif ($checkStampAutoFocus) {
+        # The app must keep focus through the first keyboard operation.
+        # Neither SetFocus nor ScrollIntoView is permitted on this path.
+        $node = Wait-ScanNode $activeMark -Enabled $true
+        Assert-ScanOwner $node
+        Move-ScannerStampLeft $node $Method
+    } else {
+        Set-ExtraOption 'Move'
+    }
+    if ($checkStampAutoFocus -and $Method -eq 'direct' -and $movement.stableSamples -ge 3) {
+        # Re-select the same row before committing the new geometry. Move
+        # focus to its button first so an ignored invocation cannot pass.
+        $edit = Wait-ScanNode 'Изменить' $button -Enabled $true
+        Assert-ScanOwner $edit
+        $edit.SetFocus()
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (!$edit.Current.HasKeyboardFocus -and $timer.ElapsedMilliseconds -lt 3000) {
+            Start-Sleep -Milliseconds 120
+        }
+        if (!$edit.Current.HasKeyboardFocus) { throw 'BLOCKED could not focus the saved stamp command' }
+        Invoke-Scan 'Изменить'
+        Test-StampAutoFocus 'repeat-edit' $mode $Method
+        $null = Wait-ScanNode 'Сохранить изменения' $button -Enabled $true
+        Assert-StampPosition 'extra-repeat-edit' $movement.adjusted -Defer
+    }
     Invoke-Scan 'Сохранить изменения'
     $null = Wait-ScanNode $fixed
     Wait-ExtraText 'Зафиксировано факсимиле: 1'
@@ -430,6 +651,10 @@ function Test-ExtraMark([ValidateSet('direct','tab','click')][string]$Method = '
     if ($movement.stableSamples -lt 3 -or !$proof.singleMove -or !$movement.focus.stamp -or
         $movement.focus.target -ne 'stamp') {
         throw "Stamp input via $Method failed. Focus=$($movement.focus.target), UI=$($movement.movedBy)px, PDF delta=$($proof.deltaX)"
+    }
+    if ($checkStampAutoFocus -and ($movement.focus.page -or !$movement.afterFocus.stamp -or
+        $movement.afterFocus.page -or $movement.afterFocus.target -ne 'stamp')) {
+        throw "Stamp lost focus after Shift+Left via $Method"
     }
     if ($Method -ne 'direct') { return }
     $proof = Read-ExtraResult 'marked'
@@ -483,7 +708,7 @@ function Test-ExtraClosedDraft {
 foreach ($mode in @('editor','viewer')) {
     $original = $null
     foreach ($scenario in @('batch','marks')) {
-        if ($MarksOnly -and $scenario -ne 'marks') { continue }
+        if ($MarksOnly -and $scenario -eq 'batch') { continue }
         try {
             if ($scenario -eq 'batch') {
                 Start-ExtraBatchSession
@@ -509,9 +734,10 @@ foreach ($mode in @('editor','viewer')) {
             $errorsByMode += "$mode $scenario $reason"
         }
     }
-    # Extra focus probes never substitute for the original edit / recovery
-    # scenario. Reopen the same preset in a fresh application for each input.
-    if ($MarksOnly -and $original) {
+    # Reopen the original preset for each probe, with distinct output PDFs.
+    # Preserve the opt-in -MarksOnly diagnostics for pre-fix packages.
+    if ($original -and ($checkStampAutoFocus -or $MarksOnly)) {
+        $scenario = 'marks'
         foreach ($focusMethod in @('tab','click')) {
             try {
                 Test-ScanSession $mode -Restart -Run { Test-ExtraMark $focusMethod }
@@ -554,6 +780,22 @@ foreach ($mode in @('editor','viewer')) {
         $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
         Write-ScanEvent 'print-session' $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
         $actionFailures.Add("$mode print session: $reason")
+    }
+}
+# Leave the second PNG and its native confirmation until after the other
+# diagnostics. An unrecognised prompt must never be dismissed speculatively.
+if ($checkStampAutoFocus) {
+    $mode = 'viewer'
+    $scenario = 'marks-png'
+    try {
+        Test-ScanSession $mode -Run { Test-ViewerPngFocus }
+        Assert-ExtraInputs
+        Write-ScanEvent 'extra-closed-marks-png'
+    } catch {
+        $reason = $_.Exception.Message
+        $status = if ($reason -match 'BLOCKED') { 'blocked' } else { 'error' }
+        Write-ScanEvent 'extra-session-marks-png' $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
+        $actionFailures.Add("viewer marks-png $reason")
     }
 }
 $errorsByMode += @($actionFailures)

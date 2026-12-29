@@ -11,8 +11,8 @@ permissions:
   actions: read
   contents: read
 env:
-  CANDIDATE_RUN: "52100399078"
-  CANDIDATE_COMMIT: "77e4182b110cf25eb80df978ce7d9e18d9bfa367"
+  CANDIDATE_RUN: "52143451334"
+  CANDIDATE_COMMIT: "18b73415e8ac823cbebb74e8dc35218a9f0f15ec"
 jobs:
   verify:
     env:
@@ -51,6 +51,14 @@ jobs:
       - name: Verify the original installation, application UI and baseline data
         shell: pwsh
         run: ./scripts/tests/upgrade_probe.ps1 -Baseline
+      - name: Measure three verified scanner runs before the upgrade
+        if: env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != ''
+        id: scanner_original
+        continue-on-error: true
+        env:
+          PYTHONUTF8: '1'
+          SBK_SCANNER_COMPARE: original
+        run: python -I scripts/tests/upgrade_scanner.py
       - name: Time three visits to 1001 archived records on the original installation
         if: env.CANDIDATE_RUN != ''
         id: archive_original
@@ -117,6 +125,7 @@ jobs:
         if: env.ONLY_NATIVE_DIALOGS != 'true'
         env:
           PYTHONUTF8: '1'
+          SBK_SCANNER_COMPARE: update
         run: python -I scripts/tests/upgrade_scanner.py
       - name: Verify installed proposal previews, long documents and customer ZIP
         if: env.ONLY_NATIVE_DIALOGS != 'true'
@@ -151,7 +160,7 @@ jobs:
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         env:
-          SBK_QA_PROPOSAL_CACHE_COMMIT: ${{ env.CANDIDATE_COMMIT == '77e4182b110cf25eb80df978ce7d9e18d9bfa367' && env.CANDIDATE_COMMIT || '' }}
+          SBK_QA_PROPOSAL_CACHE_COMMIT: ${{ env.CANDIDATE_COMMIT }}
         run: ./scripts/tests/upgrade_proposal_ui.ps1
       - name: Verify company records in both modes and their SQLite history after restart
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
@@ -290,6 +299,7 @@ jobs:
         if: always() && env.CANDIDATE_RUN != ''
         shell: pwsh
         run: |
+          if ('${{ env.ONLY_NATIVE_DIALOGS }}' -ne 'true' -and '${{ steps.scanner_original.outcome }}' -ne 'success') { throw 'Baseline scanner comparison failed' }
           if ('${{ steps.archive_original.outcome }}' -ne 'success') { throw 'Baseline archive data or timing assertions failed' }
           if ('${{ steps.contracts_original.outcome }}' -ne 'success') { throw 'Baseline contract timings assertions failed' }
           if ('${{ steps.calendar_original.outcome }}' -ne 'success') { throw 'Baseline calendar migration assertions failed' }

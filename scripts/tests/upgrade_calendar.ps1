@@ -250,8 +250,8 @@ function Test-CalendarFocus([string]$Label, $Kind, $Item) {
     return ($stable -eq 3 -and $Item.Current.IsEnabled -and $Item.Current.HasKeyboardFocus -and
         [SbkCalendarFocus]::GetForegroundWindow() -eq $handle)
 }
-function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End','Home','Tab','BackTab','Space')][string]$Key, [switch]$AlreadyFocused) {
-    $keys = @{ Enter='{ENTER}'; Esc='{ESC}'; End='{END}'; Home='{HOME}'; Tab='{TAB}'; BackTab='+{TAB}'; Space=' ' }
+function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End','Home','Tab','BackTab','Space','Up')][string]$Key, [switch]$AlreadyFocused) {
+    $keys = @{ Enter='{ENTER}'; Esc='{ESC}'; End='{END}'; Home='{HOME}'; Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Up='{UP}' }
     $item = Wait-CalendarItem $Label $Kind -Enabled $true
     if (!$item.Current.IsKeyboardFocusable) { throw "Not keyboard focusable: $Label" }
     if (!$AlreadyFocused) {
@@ -357,6 +357,10 @@ function Test-CalendarPoint($Item, $Point) {
         $Point.Y -le $rect.Top + 6 -or $Point.Y -ge $rect.Bottom - 6 -or
         ![SbkCalendarFocus]::OwnsPoint($handle,$app.Id,$Point.X,$Point.Y)) { return $false }
     $hit = [Windows.Automation.AutomationElement]::FromPoint($Point)
+    # WebView2 can expose the text inside a button as a separate hit target.
+    if ($hit -and $Item.Current.ControlType -eq $button -and $hit.Current.ControlType -eq [Windows.Automation.ControlType]::Text) {
+        $hit = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+    }
     return ($null -ne $hit -and [Windows.Automation.Automation]::Compare($hit,$Item))
 }
 function Get-CalendarPoint($Item) {
@@ -575,6 +579,127 @@ function Test-CalendarPlan([bool]$Editor, [string]$Phase, [switch]$Keyboard) {
     Write-Host "PASS calendar $Phase editor=$Editor access to event, distribution, archive and workload $expectedLoad"
 }
 
+# No focus, scrolling or input here. Measure the same row of three visible buttons
+# in screen coordinates. Reject a clipped button or a different window at the hit point.
+function Get-CalendarBarTop {
+    $top = $null
+    foreach ($label in @('Календарь','Распределение','Загрузка специалистов')) {
+        $tab = Find-CalendarItem $label $button
+        if (!$tab -or !$tab.Current.IsEnabled -or $tab.Current.IsOffscreen) { return }
+        $bounds = $tab.Current.BoundingRectangle
+        if ($bounds.IsEmpty -or !$window.Current.BoundingRectangle.Contains($bounds)) { return }
+        foreach ($fraction in @(0.25,0.75)) {
+            $point = [Windows.Point]::new([math]::Round($bounds.Left + $bounds.Width / 2),
+                [math]::Round($bounds.Top + $bounds.Height * $fraction))
+            if (!(Test-CalendarPoint $tab $point)) { return }
+        }
+        if ($null -eq $top) { $top = $bounds.Top }
+        elseif ([math]::Abs($bounds.Top - $top) -gt 1) { return }
+    }
+    return $top
+}
+function Read-CalendarBarTop {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $previous = $null
+    $stable = 0
+    do {
+        Start-Sleep -Milliseconds 120
+        $y = Get-CalendarBarTop
+        if ($null -eq $y) { $stable = 0 }
+        elseif ($y -eq $previous) { $stable++ }
+        else { $stable = 1 }
+        if ($stable -eq 3) { return $y }
+        $previous = $y
+    } while ($timer.ElapsedMilliseconds -lt 4000)
+    throw 'No stable visible UIA bounds on all three calendar tabs'
+}
+function Test-CalendarToolbar([bool]$Editor) {
+    $stage = 'initial scroll'
+    $checkingContent = $false
+    $failuresBefore = $calendarFailures.Count
+    try {
+        $day = Get-CalendarDay $chosen $Editor
+        $eventLabel = "Подача · $title $employee"
+        $null = Wait-CalendarItem $eventLabel $button -Enabled $Editor
+        # Tuesday of the last row is also visible in the narrow runner window.
+        $lastDate = $month.AddDays(36 - (([int]$month.DayOfWeek + 6) % 7))
+        $lastDay = Get-CalendarDay $lastDate $Editor
+        $group = [Windows.Automation.ControlType]::Group
+        Send-CalendarKey 'Календарь' $button Home
+        Start-Sleep -Milliseconds 400
+        if (Get-CalendarPoint (Wait-CalendarItem $lastDay $group)) { throw 'Last week already visible before End' }
+        Send-CalendarKey 'Календарь' $button End -AlreadyFocused
+        Start-Sleep -Milliseconds 450
+        if (!(Get-CalendarPoint (Wait-CalendarItem $lastDay $group))) { throw 'End did not expose the last week' }
+        # The six-week grid can be taller than the viewport. Back up only until
+        # the toolbar is visible. Finish all keyboard navigation before measuring.
+        $up = 0
+        while ($null -eq (Get-CalendarBarTop) -and $up -lt 16) {
+            Send-CalendarKey 'Календарь' $button Up -AlreadyFocused
+            $up++
+        }
+        # Leave space above the top quarter hit point, so Invoke cannot
+        # auto-scroll a partially hidden button under the fixed header.
+        if ($up -gt 0) {
+            Send-CalendarKey 'Календарь' $button Up -AlreadyFocused
+            $up++
+        }
+        $stage = 'initial bounds'
+        $frame = $window.Current.BoundingRectangle
+        $dpi = [SbkCalendarFocus]::GetDpiForWindow($handle)
+        if (!$dpi) { throw 'Missing window DPI' }
+        $initial = Read-CalendarBarTop
+        $previous = $initial
+        Write-Host "Calendar toolbar editor=$Editor window=$frame DPI=$dpi End verified, Up=$up initialY=$initial"
+        foreach ($label in @('Распределение','Загрузка специалистов','Календарь')) {
+            $stage = $label
+            # UIA Invoke only on an already visible button, never SetFocus or ScrollIntoView.
+            $current = Get-CalendarBarTop
+            if ($null -eq $current -or $current -ne $previous) { throw 'Unstable toolbar before invocation' }
+            $checkingContent = $true
+            Invoke-CalendarItem $label
+            if ($label -eq 'Распределение') {
+                $null = Wait-CalendarItem $title $button -Enabled $Editor
+                $null = Wait-CalendarItem $archivePlan $button -Enabled $Editor
+                Wait-CalendarItem $day -Gone
+            } elseif ($label -eq 'Загрузка специалистов') {
+                Wait-CalendarItem $archivePlan $button -Gone
+                $null = Wait-CalendarItem $employee
+                Assert-CalendarText $expectedLoad
+            } else {
+                $null = Wait-CalendarItem $day
+                $null = Wait-CalendarItem $eventLabel $button -Enabled $Editor
+                Test-CalendarHint $Editor
+            }
+            $checkingContent = $false
+            $after = Read-CalendarBarTop
+            if (!$frame.Equals($window.Current.BoundingRectangle) -or $dpi -ne [SbkCalendarFocus]::GetDpiForWindow($handle)) {
+                throw 'Window bounds or DPI changed during the measurement'
+            }
+            $delta = [math]::Max([math]::Abs($after - $previous),[math]::Abs($after - $initial))
+            $measurement = "calendar toolbar editor=$Editor tab=$label initialY=$initial beforeY=$previous afterY=$after maxDeltaPhysicalPx=$delta DPI=$dpi"
+            Write-Host $measurement
+            if ($delta * 96 -gt $dpi) {
+                $calendarFailures.Add("Toolbar moved more than one CSS pixel: $measurement")
+                Write-Warning "FAIL $measurement"
+            }
+            $previous = $after
+        }
+        if ($calendarFailures.Count -eq $failuresBefore) {
+            Write-Host "PASS calendar toolbar editor=$Editor three visible transitions, plan, staff, workload and return to $iso"
+        }
+    } catch {
+        $reason = "calendar toolbar editor=$Editor stage=$stage $($_.Exception.Message)"
+        if ($checkingContent) {
+            $calendarFailures.Add($reason)
+            Write-Warning "FAIL $reason"
+        } else {
+            $calendarFailures.Add("BLOCKED $reason")
+            Write-Warning "BLOCKED $reason"
+        }
+    }
+}
+
 function Test-CalendarSession([bool]$Restart, [switch]$Transfer) {
     Assert-CalendarClosed
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
@@ -620,8 +745,12 @@ function Test-CalendarSession([bool]$Restart, [switch]$Transfer) {
             Write-Host "Calendar window=$($window.Current.BoundingRectangle) DPI=$([SbkCalendarFocus]::GetDpiForWindow($handle))"
         }
         Test-CalendarPlan $true "transfer=$Transfer restart=$Restart" -Keyboard:$keyboard
+        # The pre-restart SQLite snapshot covers the record and history before
+        # these navigation checks. Read-CalendarSnapshot verifies them afterwards.
+        if ($Restart) { Test-CalendarToolbar $true }
         Open-Calendar $false
         Test-CalendarPlan $false "transfer=$Transfer restart=$Restart" -Keyboard:$keyboard
+        if ($Restart) { Test-CalendarToolbar $false }
     } finally {
         if (!$app.HasExited -and (!$app.CloseMainWindow() -or !$app.WaitForExit(20000))) { throw 'Calendar application did not close normally' }
         $app.Dispose()

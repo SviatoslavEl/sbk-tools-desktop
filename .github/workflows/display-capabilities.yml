@@ -7,10 +7,11 @@ on:
       - "scripts/tests/probe_windows_scaling.ps1"
       - "scripts/tests/upgrade_layout.ps1"
 permissions:
+  actions: read
   contents: read
 env:
-  CANDIDATE_RUN: "52100399078"
-  CANDIDATE_COMMIT: "77e4182b110cf25eb80df978ce7d9e18d9bfa367"
+  CANDIDATE_RUN: "52143451334"
+  CANDIDATE_COMMIT: "18b73415e8ac823cbebb74e8dc35218a9f0f15ec"
 jobs:
   available:
     runs-on: windows-latest
