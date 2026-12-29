@@ -83,14 +83,17 @@ public static class SbkCalendarFocus {
             throw new InvalidOperationException("BLOCKED calendar keyboard owner changed");
         return state.focus;
     }
-    public static uint SendPair(IntPtr window, uint expected, IntPtr owner, ushort key) {
-        if (IntPtr.Size!=8 || (key!=9 && key!=0x20))
-            throw new InvalidOperationException("BLOCKED unexpected calendar input");
-        KeyInput[] pair = { new KeyInput {type=1,key=key}, new KeyInput {type=1,key=key,flags=2} };
+    public static void CheckKeyboard(IntPtr window, uint expected, IntPtr owner) {
         foreach (int k in new int[] { 9,0x10,0x11,0x12,0x20,0x5B,0x5C })
             if (GetAsyncKeyState(k)<0) throw new InvalidOperationException("BLOCKED a key is already down");
         if (KeyboardOwner(window,expected)!=owner)
             throw new InvalidOperationException("BLOCKED calendar focus moved to another child");
+    }
+    public static uint SendPair(IntPtr window, uint expected, IntPtr owner, ushort key) {
+        if (IntPtr.Size!=8 || (key!=9 && key!=0x20))
+            throw new InvalidOperationException("BLOCKED unexpected calendar input");
+        KeyInput[] pair = { new KeyInput {type=1,key=key}, new KeyInput {type=1,key=key,flags=2} };
+        CheckKeyboard(window,expected,owner);
         // One batch only. Never send a retry or a separate release to a new focus owner.
         return SendInput(2,pair,40);
     }
@@ -564,19 +567,27 @@ function Assert-CalendarSaved {
         throw 'Reopened calendar plan differs from saved values'
     }
 }
-function Send-CalendarProbeKey([string]$Label, $Node, [string]$ExpectedId, [IntPtr]$Owner) {
+function Send-CalendarProbeKey([string]$Label, $Node, [string]$ExpectedId, [IntPtr]$Owner, [string]$Route) {
     $vk = if ($Label -ceq 'Календарь') { 9 } elseif ($Label -ceq 'Распределение') { 0x20 } else { throw 'Unexpected probe target' }
     if (!$ExpectedId -or !(Test-CalendarFocus $Label $button $Node)) { throw "BLOCKED unstable focus on $Label" }
     $live = Find-CalendarItem $Label $button
     if (!$live -or ![Windows.Automation.Automation]::Compare($Node,$live) -or
         ($live.GetRuntimeId() -join '.') -cne $ExpectedId -or !$live.Current.IsKeyboardFocusable -or
         !$live.Current.IsEnabled -or !$live.Current.HasKeyboardFocus) { throw "BLOCKED calendar UIA target changed: $Label" }
-    $sent = [SbkCalendarFocus]::SendPair($handle,$app.Id,$Owner,$vk)
-    Write-Host "Calendar key method=SendInput target=$Label runtime=$ExpectedId focused=True stable=3 vk=$vk sent=$sent"
-    if ($sent -ne 2) { throw "Incomplete calendar keyboard input vk=$vk sent=$sent" }
+    # Tab always uses one native pair. Vary only the transport of Space on the two Tab routes.
+    if ($vk -eq 0x20 -and $Route -ceq 'Tab-SendWait') {
+        [SbkCalendarFocus]::CheckKeyboard($handle,$app.Id,$Owner)
+        [Windows.Forms.SendKeys]::SendWait(' ')
+        Write-Host "Calendar probe route=$Route method=SendWait target=$Label runtime=$ExpectedId focused=True stable=3 key=Space calls=1"
+    } else {
+        $sent = [SbkCalendarFocus]::SendPair($handle,$app.Id,$Owner,$vk)
+        Write-Host "Calendar probe route=$Route method=SendInput target=$Label runtime=$ExpectedId focused=True stable=3 vk=$vk sent=$sent"
+        if ($sent -ne 2) { throw "Incomplete calendar keyboard input vk=$vk sent=$sent" }
+    }
     if ([SbkCalendarFocus]::KeyboardOwner($handle,$app.Id) -ne $Owner) { throw 'Calendar native focus changed after input' }
 }
-function Test-CalendarSpaceRoute([bool]$Editor) {
+function Test-CalendarSpaceRoute([bool]$Editor, [string]$Route) {
+    Write-Host "Calendar probe route=$Route editor=$Editor pid=$($app.Id) preparing"
     $day = Get-CalendarDay $chosen $Editor
     $eventLabel = "Подача · $title $employee"
     $null = Wait-CalendarItem $day
@@ -601,23 +612,42 @@ function Test-CalendarSpaceRoute([bool]$Editor) {
     $startId = $start.GetRuntimeId() -join '.'
     $targetId = $target.GetRuntimeId() -join '.'
     if (!$startId -or !$targetId -or $startId -ceq $targetId) { throw 'Expected distinct calendar UIA nodes' }
-    $null = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
-    $start.SetFocus()
-    if (!(Test-CalendarFocus 'Календарь' $button $start)) { throw 'BLOCKED calendar keyboard route start' }
-    $owner = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
-    # Do not call SetFocus, Invoke or ScrollIntoView on the destination. Tab must reach it.
+    $phase = 'focus'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
-        Send-CalendarProbeKey 'Календарь' $start $startId $owner
-        Send-CalendarProbeKey 'Распределение' $target $targetId $owner
+        $null = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+        if ($Route -ceq 'Direct-SendInput') {
+            # Same direct UIA focus as the original SendWait case. No Tab on this path.
+            $scroll = $null
+            if ($target.Current.IsOffscreen -and $target.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+                $scroll.ScrollIntoView()
+            }
+            $target.SetFocus()
+            $owner = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+        } else {
+            # Neither Tab route may focus, invoke or scroll the destination.
+            $start.SetFocus()
+            if (!(Test-CalendarFocus 'Календарь' $button $start)) { throw 'BLOCKED calendar keyboard route start' }
+            $owner = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+            $phase = 'Tab'
+            Send-CalendarProbeKey 'Календарь' $start $startId $owner $Route
+        }
+        $phase = 'Space'
+        Send-CalendarProbeKey 'Распределение' $target $targetId $owner $Route
+        $phase = 'content'
         $null = Wait-CalendarItem $archivePlan $button -Enabled $Editor
         $null = Wait-CalendarItem $title $button -Enabled $Editor
         Wait-CalendarItem $day -Gone
         Wait-CalendarItem $closePlan $button -Gone
+        $phase = 'post-focus'
         $after = Find-CalendarItem 'Распределение' $button
         if (!$after -or ($after.GetRuntimeId() -join '.') -cne $targetId -or !$after.Current.HasKeyboardFocus -or
             [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id) -ne $owner) { throw 'Calendar target changed after Space' }
-        Write-Host "PASS calendar editor=$Editor Tab then VK_SPACE once, distribution active, day gone, same runtime=$targetId"
-    } finally { Write-CalendarSpaceState "SendInput editor=$Editor" $targetId }
+        $phase = 'complete'
+        Write-Host "PASS calendar probe route=$Route editor=$Editor Space once, distribution active, day gone, same runtime=$targetId"
+    } finally {
+        Write-CalendarSpaceState "probe route=$Route editor=$Editor phase=$phase elapsedMs=$($clock.ElapsedMilliseconds)" $targetId
+    }
 }
 function Test-CalendarPlan([bool]$Editor, [string]$Phase, [switch]$Keyboard) {
     $day = Get-CalendarDay $chosen $Editor
@@ -849,7 +879,8 @@ function Test-CalendarToolbar([bool]$Editor, [switch]$EmptyGrid, [switch]$LongLi
     }
 }
 
-function Test-CalendarSession([bool]$Restart, [switch]$Transfer, [switch]$EmptyGrid, [switch]$LongList, [switch]$SpaceProbe) {
+function Test-CalendarSession([bool]$Restart, [switch]$Transfer, [switch]$EmptyGrid, [switch]$LongList,
+    [ValidateSet('Tab-SendInput','Direct-SendInput','Tab-SendWait')][string]$SpaceProbe) {
     Assert-CalendarClosed
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $ready = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
@@ -879,9 +910,9 @@ function Test-CalendarSession([bool]$Restart, [switch]$Transfer, [switch]$EmptyG
         if ($SpaceProbe) {
             if ($PrepareOriginal -or $Transfer -or $Restart -or $EmptyGrid -or $LongList -or
                 $testRoot -ne (Join-Path $base 'CalendarCheck')) { throw 'Unexpected Space probe profile' }
-            Test-CalendarSpaceRoute $true
+            Test-CalendarSpaceRoute $true $SpaceProbe
             Open-Calendar $false
-            Test-CalendarSpaceRoute $false
+            Test-CalendarSpaceRoute $false $SpaceProbe
             return
         }
         if ($EmptyGrid -or $LongList) {
@@ -1108,14 +1139,18 @@ try {
         Test-CalendarNavigation -LongList
     } finally { Set-CalendarProfile }
     if ((Read-CalendarSnapshot) -cne $first) { throw 'Navigation checks altered the verified plan or history' }
-    # Separate launch, separate verdict. Never use these results to erase a failed SendWait.
-    try { Test-CalendarSession $false -SpaceProbe }
-    catch {
-        $calendarFailures.Add("Calendar SendInput probe failed: $($_.Exception.Message)")
-        Write-Warning "FAIL calendar SendInput probe at $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+    # Each unique route starts a new process from the verified state. No retries,
+    # fallback click, or substitution of a probe result for the original verdict.
+    foreach ($route in @('Tab-SendInput','Direct-SendInput','Tab-SendWait')) {
+        if ((Read-CalendarSnapshot) -cne $first) { throw "Unexpected calendar state before $route" }
+        try { Test-CalendarSession $false -SpaceProbe $route }
+        catch {
+            $calendarFailures.Add("Calendar probe $route failed: $($_.Exception.Message)")
+            Write-Warning "FAIL calendar probe $route at $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+        }
+        if ((Read-CalendarSnapshot) -cne $first) { throw "Calendar probe $route changed the plan or history" }
+        Write-Host "PASS calendar probe route=$route data, timestamps and history unchanged snapshot=$first"
     }
-    if ((Read-CalendarSnapshot) -cne $first) { throw 'Calendar Space probe changed the plan or history' }
-    Write-Host "PASS calendar Space probe data, timestamps and history unchanged snapshot=$first"
     if ($calendarFailures.Count) { throw ($calendarFailures -join ', ') }
     Write-Host 'PASS calendar creation hint shown only to editors'
 } finally {

@@ -17,6 +17,7 @@ jobs:
   verify:
     env:
       ONLY_NATIVE_DIALOGS: ${{ startsWith(github.event.head_commit.message, 'Отладить диалоги Windows') }}
+      ONLY_CALENDAR: ${{ startsWith(github.event.head_commit.message, 'Отладить диалоги Windows календаря') }}
     if: "!startsWith(github.event.head_commit.message, 'Проверить масштаб Windows') && !startsWith(github.event.head_commit.message, 'Испытать установщик без ярлыка') && !startsWith(github.event.head_commit.message, 'Испытать установщик отдельно')"
     runs-on: windows-latest
     timeout-minutes: 70
@@ -133,7 +134,7 @@ jobs:
           PYTHONUTF8: '1'
         run: python -I scripts/tests/upgrade_proposals.py
       - name: Exercise staff inputs without the full import run
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS == 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_CALENDAR != 'true' && env.ONLY_NATIVE_DIALOGS == 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_staff_input.ps1 -ExtendedOnly
       - name: Check keyboard, mouse, clipboard and document selection in staff cards
@@ -207,7 +208,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_about.ps1
       - name: Verify file replacement, merge order and conversion in the installed scanner
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.ONLY_CALENDAR != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: |
           if ($env:ONLY_NATIVE_DIALOGS -eq 'true') {
@@ -216,7 +217,7 @@ jobs:
             ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Extended
           }
       - name: Drag a test stamp in both roles and guard the converter against a second dialog
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_CALENDAR != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -NativeGestures
       - name: Check packaged OCR on synthetic pages in ASCII and Cyrillic folders
@@ -248,7 +249,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_dashboard_input.ps1
       - name: Verify currency labels and navigation during background update
-        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_CALENDAR != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_payments_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Suite All
       - name: Exercise local analysis dialogs with synthetic DOC and XLSX
