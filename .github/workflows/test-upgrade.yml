@@ -17,6 +17,7 @@ jobs:
       PREVIOUS_SHA256: "160bfc974bacd7ca625a7a700dcdf9a0b783303987cc04de3a5cc2e4d137eff4"
       CANDIDATE_RUN: "52513752329"
       CANDIDATE_COMMIT: "f8208919ade6aaba6123511a7854d8f89cd60bfa"
+      CANDIDATE_SHA256: "7395e1bc35ad9e4906aee4b7ee0b109d51cb95fbf7565eda629053c9454f7dcc"
       QA_SEPARATE_SCHEDULES: "true"
       # Use the focused UI path. The full display matrix has a different baseline (v3.2.1).
       ONLY_NATIVE_DIALOGS: "true"
@@ -66,7 +67,7 @@ jobs:
               with package.open("rb") as binary:
                   digest = hashlib.file_digest(binary, "sha256").hexdigest()
               if (summary.read_text(encoding="utf-8-sig").strip() != f"{digest}  {package.name}"
-                      or digest != env.get(label + "_SHA256", digest)):
+                      or digest != env[label + "_SHA256"]):
                   raise RuntimeError(f"Installer checksum mismatch for test.{number}")
               print(f"Verified {package.name} run={run_id} commit={revision} SHA256={digest}")
               return package
@@ -99,7 +100,13 @@ jobs:
         if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_dashboard_input.ps1
-      - name: Recheck the original workspace after the balance probe
+      - name: Prepare the document reader used by the procurement check
+        run: python -m pip install python-docx==1.2.0
+      - name: Exercise 301 synthetic procurements in both roles after updating from test.239
+        if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_procurement.ps1
+      - name: Recheck the original workspace after all isolated probes
         if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
         shell: pwsh
         run: |
