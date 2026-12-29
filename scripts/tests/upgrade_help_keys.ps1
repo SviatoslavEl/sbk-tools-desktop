@@ -21,12 +21,41 @@ Copy-Item -LiteralPath $source -Destination (Join-Path $env:SBK_TOOLS_WORKSPACE 
 $fixture = Join-Path $PSScriptRoot 'upgrade_search_documents.py'
 python -I $fixture seed
 if ($LASTEXITCODE -ne 0) { throw 'Isolated document fixture not ready' }
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','System.Windows.Forms')
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class SbkTestFocus {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiState state);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,int kind);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder text,int capacity);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [StructLayout(LayoutKind.Sequential)] struct GuiState {
+        public int size,flags;
+        public IntPtr active,focus,capture,menu,move,caret;
+        public int left,top,right,bottom;
+    }
+    public static IntPtr KeyboardOwner(IntPtr window) {
+        GuiState state=new GuiState { size=Marshal.SizeOf(typeof(GuiState)) };
+        if(window==IntPtr.Zero || GetForegroundWindow()!=window ||
+            !GetGUIThreadInfo(0,ref state) || state.active!=window || state.focus==IntPtr.Zero ||
+            (state.focus!=window && GetAncestor(state.focus,2)!=window) ||
+            state.menu!=IntPtr.Zero || state.move!=IntPtr.Zero || state.capture!=IntPtr.Zero ||
+            GetForegroundWindow()!=window) throw new InvalidOperationException("BLOCKED search keyboard outside the owned window");
+        return state.focus;
+    }
+    public static string KeyboardClass(IntPtr owner) {
+        var text=new System.Text.StringBuilder(256);
+        return GetClassName(owner,text,text.Capacity)>0 ? text.ToString() : "";
+    }
+    public static void CheckEnter(IntPtr window,IntPtr expected) {
+        foreach(int key in new int[] {1,2,9,13,16,17,18,0x5B,0x5C})
+            if(GetAsyncKeyState(key)<0) throw new InvalidOperationException("BLOCKED search key already down");
+        IntPtr live=KeyboardOwner(window);
+        if(live!=expected || KeyboardClass(live)!="Chrome_WidgetWin_1")
+            throw new InvalidOperationException("BLOCKED search Enter recipient changed: "+expected+" -> "+live+"/"+KeyboardClass(live));
+    }
 }
 '@
 $scope = [Windows.Automation.TreeScope]::Descendants
@@ -61,7 +90,8 @@ function Invoke-HelpItem([string]$Label) {
     elseif ($item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand() }
     else { throw "Missing UIA command $Label" }
 }
-function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTab','Esc','Search','Down','Up')][string]$Key, $Kind = $null) {
+function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTab','Esc','Search','Down','Up')][string]$Key,
+    $Kind = $null, $SearchRow = $null) {
     $filter = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true)
     $item = Find-HelpItem $Label $Kind
@@ -78,6 +108,13 @@ function Test-HelpKey([string]$Label, [ValidateSet('Enter','Space','Tab','BackTa
     Assert-HelpChild
     if (!$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled -or [SbkTestFocus]::GetForegroundWindow() -ne $handle) {
         throw "BLOCKED keyboard: no focus on the expected $Label before $Key"
+    }
+    if ($SearchRow) {
+        if ($Key -cne 'Enter' -or $Kind -ne $button -or $item.Current.IsOffscreen -or
+            ![Windows.Automation.Automation]::Compare($SearchRow.node,$item) -or
+            ($item.GetRuntimeId() -join '.') -cne $SearchRow.runtime -or
+            $item.Current.BoundingRectangle -ne $SearchRow.rect) { throw 'BLOCKED search row moved before Enter' }
+        [SbkTestFocus]::CheckEnter($handle,$SearchRow.owner)
     }
     [Windows.Forms.SendKeys]::SendWait($keys[$Key])
     Start-Sleep -Milliseconds 270
@@ -106,6 +143,42 @@ function Get-SearchTexts {
         [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
     return (($window.FindAll($scope,$condition) | ForEach-Object { $_.Current.Name }) -join ' ') -replace '\s+', ' '
 }
+function Wait-SearchRowFocus($Node,[string]$Runtime,[int]$Number) {
+    # WebView2 may report UIA focus while it is still scrolling the result
+    # or forwarding native focus to the keyboard widget. Observe only.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $stable = 0
+    $last = [IntPtr]::Zero
+    $previous = $null
+    do {
+        Assert-HelpChild
+        $before = [SbkTestFocus]::KeyboardOwner($handle)
+        $rect = $Node.Current.BoundingRectangle
+        $bounds = $window.Current.BoundingRectangle
+        $ready = $Node.Current.HasKeyboardFocus -and $Node.Current.IsKeyboardFocusable -and
+            $Node.Current.IsEnabled -and !$Node.Current.IsOffscreen -and $rect.Height -gt 0 -and
+            $rect.Top -ge $bounds.Top -and $rect.Bottom -le $bounds.Bottom -and
+            ($Node.GetRuntimeId() -join '.') -ceq $Runtime
+        $after = [SbkTestFocus]::KeyboardOwner($handle)
+        $class = [SbkTestFocus]::KeyboardClass($after)
+        if ($last -ne $before -or $before -ne $after) {
+            Write-Host "QA_SEARCH_FOCUS row=$Number prior=$last before=$before after=$after/$class uiaReady=$ready"
+            $stable = 0
+        }
+        if ($rect -ne $previous) { $stable = 0 }
+        $previous = $rect
+        $last = $after
+        if ($ready -and $before -eq $after -and $class -ceq 'Chrome_WidgetWin_1') {
+            $stable++
+            if ($stable -eq 3) {
+                Write-Host "QA_SEARCH_FOCUS row=$Number stable=3 native=$after/$class runtime=$Runtime rect=$rect"
+                return @{ node=$Node; runtime=$Runtime; owner=$after; rect=$rect }
+            }
+        } else { $stable = 0 }
+        Start-Sleep -Milliseconds 110
+    } while ($timer.ElapsedMilliseconds -lt 4000)
+    throw "BLOCKED search row=$Number Enter not sent, runtime=$Runtime native=$last/$class uiaReady=$ready stable=$stable"
+}
 function Test-LongSearch([string]$Mode) {
     $query = 'Что найти?'
     $close = 'Закрыть окно «Поиск по рабочей папке»'
@@ -131,17 +204,25 @@ function Test-LongSearch([string]$Mode) {
         }
         $row = $list[$number-1]
         $wasOutside = $row.Current.IsOffscreen
+        $runtime = $row.GetRuntimeId() -join '.'
+        if (!$runtime) { throw "Missing runtime ID for search row $number" }
         Assert-HelpChild
+        $null = [SbkTestFocus]::KeyboardOwner($handle)
         $row.SetFocus()
-        Start-Sleep -Milliseconds 320
-        $rect = $row.Current.BoundingRectangle
-        $bounds = $window.Current.BoundingRectangle
-        if (!$row.Current.HasKeyboardFocus -or $row.Current.IsOffscreen -or $rect.Height -le 0 -or
-            $rect.Top -lt $bounds.Top -or $rect.Bottom -gt $bounds.Bottom) {
-            throw "Long search: no visible focus on row $number"
+        $target = Wait-SearchRowFocus $row $runtime $number
+        Test-HelpKey $row.Current.Name Enter $button -SearchRow $target
+        Write-Host "QA_SEARCH_ENTER role=$Mode row=$number runtime=$runtime owner=$($target.owner) calls=1"
+        try {
+            Find-HelpItem $close $button -Gone
+        } catch {
+            $native = 'unavailable'
+            try {
+                $owner = [SbkTestFocus]::KeyboardOwner($handle)
+                $native = "$owner/$([SbkTestFocus]::KeyboardClass($owner))"
+            } catch {}
+            Write-Warning "QA_SEARCH_ENTER role=$Mode row=$number runtime=$runtime close failed after one Enter native=$native"
+            throw
         }
-        Test-HelpKey $row.Current.Name Enter $button
-        Find-HelpItem $close $button -Gone
         $null = Find-HelpItem $card $button
         $field = Find-HelpItem 'Номер процедуры' $edit
         $actual = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value

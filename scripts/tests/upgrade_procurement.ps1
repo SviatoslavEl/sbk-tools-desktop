@@ -33,7 +33,7 @@ function Test-BidDatabase([ValidateSet('prepare','cancelled','saved','restart','
 }
 Assert-BidsClosed
 $hashes = @(Read-BidSourceHashes)
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','WindowsBase','System.Windows.Forms')
 . (Join-Path $PSScriptRoot 'upgrade_owned_dialog.ps1')
 Add-Type -TypeDefinition @'
 using System;
@@ -480,7 +480,17 @@ function Test-BidDocument([bool]$Editor) {
     Write-Host "PASS procurement document search miss and exact extracted text editor=$Editor"
 }
 function Test-BidRequirement {
-    Select-BidStage 1 'Требования' 2
+    # The same combo survives section changes. Wait for the card and then
+    # the matrix to render before sending each Down exactly once.
+    Select-BidStage 1 'Требования'
+    $section = 'Раздел этапа «Требования»'
+    $null = Wait-BidNode $procedureLabel $edit
+    Send-BidKey $section Down $combo
+    Wait-BidNode $procedureLabel $edit -Gone
+    $null = Wait-BidNode 'Добавить требование' $button
+    Wait-BidNode 'Пробелы в чек-лист' $button -Gone
+    Write-Host 'PASS procurement requirements card to compliance matrix before second Down'
+    Send-BidKey $section Down $combo
     $null = Wait-BidNode 'Пробелы в чек-лист' $button
     Invoke-BidNode 'Добавить требование' $button
     Set-BidValue 'Точная формулировка' $proof

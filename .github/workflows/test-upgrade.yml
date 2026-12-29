@@ -2,7 +2,11 @@ name: Windows x64 test.239 to test.255
 on:
   push:
     branches: ["codex/installer-and-workspace-qa"]
-    paths: [".github/workflows/test-upgrade.yml"]
+    paths:
+      - ".github/workflows/test-upgrade.yml"
+      - "scripts/tests/upgrade_procurement.ps1"
+      - "scripts/tests/upgrade_help_keys.ps1"
+      - "scripts/tests/upgrade_companies_extra.ps1"
 permissions:
   actions: read
   contents: read

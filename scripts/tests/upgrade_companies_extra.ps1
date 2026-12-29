@@ -218,6 +218,18 @@ function Test-CompanyLinks([bool]$Editor, [switch]$Missing) {
     }
 }
 
+function Get-CompanyPartySelection($Choice) {
+    $pattern = $null
+    if ($Choice.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        return $pattern.Current.Value
+    }
+    if ($Choice.TryGetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern, [ref]$pattern)) {
+        $items = $pattern.GetCurrentSelection()
+        if ($items.Count -eq 1) { return $items[0].Current.Name }
+    }
+    throw 'Cannot inspect the selected contract party'
+}
+
 function Test-CompanyContract([bool]$Editor) {
     $combo = [Windows.Automation.ControlType]::ComboBox
     $client = 'Заказчик *: выбор из справочника'
@@ -244,20 +256,32 @@ function Test-CompanyContract([bool]$Editor) {
     $null = Wait-CompanyNode 'Сохранить договор' $button
     foreach ($label in @($client, $supplier)) {
         $field = $label.Replace('выбор из справочника','название')
-        Send-CompanyKey $label End $combo -Focus
-        $null = Wait-CompanyNode $field $edit -Enabled $true
-        Send-CompanyKey $label Home $combo -Focus
-        Wait-CompanyNode $field $edit -Gone
-        $choice = Wait-CompanyNode $label $combo -Enabled $true
         $party = if ($label -eq $client) { $customer } else { $performer }
         $id = if ($label -eq $client) { '33333333-3333-4333-8333-333333333333' } else { '22222222-2222-4222-8222-222222222222' }
-        $pattern = $null
-        if ($choice.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-            $value = $pattern.Current.Value
-        } elseif ($choice.TryGetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern, [ref]$pattern)) {
-            $value = $pattern.GetCurrentSelection()[0].Current.Name
-        } else { throw "Cannot inspect party $label" }
-        if ($value -cne "$party · ИНН не указан · ID $id") { throw "Wrong party or ID: $label" }
+        $expected = "$party · ИНН не указан · ID $id"
+        # A blank contract starts on the last option. The edit alone cannot
+        # prove that the combo is ready. Keep focus through End -> Home.
+        Send-CompanyKey $label End $combo -Focus
+        $null = Wait-CompanyNode $field $edit -Enabled $true
+        $choice = Wait-CompanyNode $label $combo -Enabled $true
+        if (!$choice.Current.HasKeyboardFocus -or (Get-CompanyPartySelection $choice) -cne '+ Ввести новую компанию') {
+            throw "Expected the focused manual option before Home: $label"
+        }
+        Send-CompanyKey $label Home $combo
+        try {
+            Wait-CompanyNode $field $edit -Gone
+            $choice = Wait-CompanyNode $label $combo -Enabled $true
+            if ((Get-CompanyPartySelection $choice) -cne $expected) { throw "Wrong party or ID: $label" }
+        } catch {
+            # Inspect only the already verified control. Never retry Home or print field contents.
+            try {
+                Assert-CompanyChild
+                $selected = Get-CompanyPartySelection $choice
+                $front = [CompanyTestFocus]::GetForegroundWindow() -eq $handle
+                Write-Warning "Company Home $label foreground=$front focus=$($choice.Current.HasKeyboardFocus) manual=$($selected -ceq '+ Ввести новую компанию') expected=$($selected -ceq $expected)"
+            } catch { Write-Warning "Company Home $label state unavailable" }
+            throw
+        }
     }
     Send-CompanyKey $client End $combo -Focus
     $manual = 'Заказчик *: название'
