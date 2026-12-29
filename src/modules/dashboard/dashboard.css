@@ -891,6 +891,22 @@
     display: none;
   }
 }
+/* At the minimum desktop height, keep both rows in view even when
+   the reconciliation note wraps. Leave room for the keyboard outline. */
+@media (max-height: 460px) {
+  @container home (420px < width <= 620px) {
+    .dashboard-receipts .home-section-head {
+      margin-bottom: 6px;
+    }
+    .home-measure {
+      padding-block: 6px;
+      gap: 3px;
+    }
+    .home-bands i {
+      height: 22px;
+    }
+  }
+}
 @container home (max-width: 420px) {
   .home-pulse {
     grid-template-columns: minmax(0, 1fr);

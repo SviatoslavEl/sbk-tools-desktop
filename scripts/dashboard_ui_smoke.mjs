@@ -102,6 +102,23 @@ async function run(editor) {
     await back();
   };
   await ready();
+  await el(".home-measure.upcoming .home-none").waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  // The minimum client is 1000x500 at 125% and 1200x600 at 150%.
+  // Inspect the initial viewport, before any click can scroll a card into view.
+  for (const width of [800, 830]) {
+    await page.setViewportSize({ width, height: 400 });
+    const cards = await el(".home-measure").evaluateAll(nodes => nodes.map(node => {
+      const { left, top, right, bottom } = node.getBoundingClientRect();
+      return { label: node.getAttribute("aria-label"), left, top, right, bottom };
+    }));
+    assert.equal(cards.length, 3);
+    for (const card of cards) {
+      assert.ok(card.left >= 0 && card.right <= width && card.top >= 0 && card.bottom <= 400,
+        JSON.stringify({ mode, width, ...card }));
+    }
+  }
+  await page.setViewportSize(viewport);
   const before = await snapshot();
   const originalPlans = await read(calendarKey);
   const trigger = el(".home-layout-trigger");
