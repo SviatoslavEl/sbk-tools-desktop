@@ -379,12 +379,18 @@ function Focus-ExtraNode($Node) {
     }
     throw "Payment focus not acquired $($Node.Current.Name)"
 }
-function Wait-ExtraStageFocus($Node,[string]$Runtime,[IntPtr]$ExpectedOwner = [IntPtr]::Zero) {
+function Wait-ExtraStageFocus($Node,[string]$Runtime,[IntPtr]$ExpectedOwner = [IntPtr]::Zero,[string]$MarkNumber = '') {
     # WebView2 can expose UIA HasKeyboardFocus before its keyboard widget owns
     # native input. Only observe here, including when moving by Shift+Tab.
     Assert-PaymentOwner $Node
     $label = $Node.Current.Name
-    if (!$Runtime -or $label -notin @($action,$history,'Поступления','Документы','График','Этапы')) {
+    $kind = $button
+    if ($MarkNumber) {
+        if (!$Runtime -or @($long,'01005','01001') -cnotcontains $MarkNumber -or $label -cne "Отметить $MarkNumber") {
+            throw 'BLOCKED payment unexpected row checkbox'
+        }
+        $kind = $checkbox
+    } elseif (!$Runtime -or $label -notin @($action,$history,'Поступления','Документы','График','Этапы')) {
         throw 'BLOCKED payment unexpected keyboard target'
     }
     $last = [IntPtr]::Zero
@@ -393,7 +399,7 @@ function Wait-ExtraStageFocus($Node,[string]$Runtime,[IntPtr]$ExpectedOwner = [I
     do {
         $before = [PaymentExtraWindow]::KeyboardOwner($handle,$app.Id)
         $beforeClass = [PaymentExtraWindow]::KeyboardClass($before)
-        $live = @(Get-PaymentNodes $label $button | Where-Object { ($_.GetRuntimeId() -join '.') -ceq $Runtime })
+        $live = @(Get-PaymentNodes $label $kind | Where-Object { ($_.GetRuntimeId() -join '.') -ceq $Runtime })
         $ready = $live.Count -eq 1 -and [Windows.Automation.Automation]::Compare($Node,$live[0]) -and
             $live[0].Current.IsEnabled -and !$live[0].Current.IsOffscreen -and
             $live[0].Current.IsKeyboardFocusable -and $live[0].Current.HasKeyboardFocus
@@ -569,11 +575,33 @@ function Test-ExtraOrder {
     }
 }
 function Test-ExtraMark([string]$Number,[bool]$Set) {
-    $box = Wait-PaymentNode "Отметить $Number" $checkbox -Enabled
+    $label = "Отметить $Number"
+    $box = Wait-PaymentNode $label $checkbox -Enabled
+    $runtime = $box.GetRuntimeId() -join '.'
     $check = $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
-    if (($check.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) -eq $Set) { throw "Unexpected previous selection $Number" }
-    Send-ExtraKey $box Space
-    if (($check.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) -ne $Set) { throw "Payment selection mismatch $Number" }
+    $before = $check.Current.ToggleState
+    $expected = if ($Set) { [Windows.Automation.ToggleState]::On } else { [Windows.Automation.ToggleState]::Off }
+    if ($before -eq $expected -or $before -eq [Windows.Automation.ToggleState]::Indeterminate) {
+        throw "Unexpected previous selection mode=$mode row=$Number before=$before expected=$expected"
+    }
+    Focus-ExtraNode $box
+    $owner = Wait-ExtraStageFocus $box $runtime -MarkNumber $Number
+    if ($check.Current.ToggleState -ne $before) { throw "Payment selection changed before Space mode=$mode row=$Number" }
+    Send-ExtraKey $box Space -AlreadyFocused -ExpectedOwner $owner -ExpectedId $runtime
+    # Only observe the original checkbox after Space. UIA can lag the renderer.
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-PaymentOwner $box
+        $live = @(Get-PaymentNodes $label $checkbox)
+        if ($live.Count -ne 1 -or ![Windows.Automation.Automation]::Compare($box,$live[0]) -or
+            ($live[0].GetRuntimeId() -join '.') -cne $runtime) {
+            throw "Payment checkbox changed after Space mode=$mode row=$Number runtime=$runtime matches=$($live.Count)"
+        }
+        $actual = $check.Current.ToggleState
+        if ($actual -eq $expected) { return }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.ElapsedMilliseconds -lt 4000)
+    throw "Payment selection mismatch after one Space mode=$mode row=$Number before=$before expected=$expected actual=$actual runtime=$runtime native=$owner focused=$($box.Current.HasKeyboardFocus) elapsed=$($timer.ElapsedMilliseconds)ms"
 }
 function Test-ExtraRow([int]$Index,[string]$Number,[string]$Amount,[string]$Paid) {
     Test-ExtraOrder

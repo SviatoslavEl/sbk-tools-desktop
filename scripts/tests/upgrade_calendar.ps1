@@ -97,9 +97,11 @@ public static class SbkCalendarFocus {
                 owner+"/"+KeyboardClass(owner)+" -> "+live+"/"+KeyboardClass(live));
     }
     public static uint SendPair(IntPtr window, uint expected, IntPtr owner, ushort key) {
-        if (IntPtr.Size!=8 || (key!=9 && key!=0x20))
+        bool navigation = key==0x23 || key==0x24; // End, Home
+        if (IntPtr.Size!=8 || (key!=9 && key!=0x20 && !navigation) || GetAsyncKeyState(key)<0)
             throw new InvalidOperationException("BLOCKED unexpected calendar input");
-        KeyInput[] pair = { new KeyInput {type=1,key=key}, new KeyInput {type=1,key=key,flags=2} };
+        uint flags = navigation ? 1u : 0u;
+        KeyInput[] pair = { new KeyInput {type=1,key=key,flags=flags}, new KeyInput {type=1,key=key,flags=flags|2u} };
         CheckKeyboard(window,expected,owner);
         // One batch only. Never send a retry or a separate release to a new focus owner.
         return SendInput(2,pair,40);
@@ -297,10 +299,10 @@ function Test-CalendarFocus([string]$Label, $Kind, $Item) {
     return ($stable -eq 3 -and $Item.Current.IsEnabled -and $Item.Current.HasKeyboardFocus -and
         [SbkCalendarFocus]::GetForegroundWindow() -eq $handle)
 }
-function Wait-CalendarDirectOwner($Node,[string]$ExpectedId,[IntPtr]$Initial,[string]$Route) {
+function Wait-CalendarDirectOwner($Node,[string]$ExpectedId,[IntPtr]$Initial,[string]$Route,[string]$TargetLabel='Распределение') {
     # UIA can expose the new button before WebView2 transfers native keyboard focus.
     # Bracket each UIA read with two HWND checks. Keep the existing 4-second budget.
-    if (!$ExpectedId) { throw 'BLOCKED missing Space target runtime ID' }
+    if (!$ExpectedId) { throw "BLOCKED missing calendar target runtime ID: $TargetLabel" }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $stable = 0
     $changes = 0
@@ -312,7 +314,7 @@ function Wait-CalendarDirectOwner($Node,[string]$ExpectedId,[IntPtr]$Initial,[st
         $beforeClass = [SbkCalendarFocus]::KeyboardClass($before)
         $ready = $false
         try {
-            $live = Find-CalendarItem 'Распределение' $button
+            $live = Find-CalendarItem $TargetLabel $button
             $ready = $live -and [Windows.Automation.Automation]::Compare($live,$Node) -and
                 ($live.GetRuntimeId() -join '.') -ceq $ExpectedId -and $live.Current.IsKeyboardFocusable -and
                 $live.Current.IsEnabled -and $live.Current.HasKeyboardFocus
@@ -336,7 +338,7 @@ function Wait-CalendarDirectOwner($Node,[string]$ExpectedId,[IntPtr]$Initial,[st
             Write-Host "Calendar focus route=$Route stable=3 runtime=$ExpectedId hwnd=$after class=$afterClass changes=$changes elapsedMs=$($timer.ElapsedMilliseconds)"
             if (($Node.GetRuntimeId() -join '.') -cne $ExpectedId -or !$Node.Current.IsEnabled -or !$Node.Current.IsKeyboardFocusable -or
                 !$Node.Current.HasKeyboardFocus -or [SbkCalendarFocus]::KeyboardClass($after) -cne $afterClass) {
-                throw 'BLOCKED calendar Space target changed before dispatch'
+                throw "BLOCKED calendar target changed before dispatch: $TargetLabel"
             }
             [SbkCalendarFocus]::CheckKeyboard($handle,$app.Id,$after)
             return $after
@@ -349,7 +351,7 @@ function Wait-CalendarDirectOwner($Node,[string]$ExpectedId,[IntPtr]$Initial,[st
         Assert-CalendarWindow
         if (($Node.GetRuntimeId() -join '.') -cne $ExpectedId -or !$Node.Current.IsEnabled -or !$Node.Current.IsKeyboardFocusable -or
             !$Node.Current.HasKeyboardFocus -or [SbkCalendarFocus]::KeyboardClass($after) -cne $afterClass) {
-            throw 'BLOCKED calendar Space target changed before classification'
+            throw "BLOCKED calendar target changed before classification: $TargetLabel"
         }
         [SbkCalendarFocus]::CheckKeyboard($handle,$app.Id,$after)
         Write-Warning "Calendar direct focus unavailable route=$Route runtime=$ExpectedId hwnd=$after class=$afterClass stable=$stable sent=0"
@@ -372,7 +374,17 @@ function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End
         Write-CalendarState "blocked $Key"
         throw "BLOCKED calendar key $Key without stable focus on $Label"
     }
-    [Windows.Forms.SendKeys]::SendWait($keys[$Key])
+    if ($Kind -eq $button -and $Key -in @('End','Home')) {
+        $runtime = $item.GetRuntimeId() -join '.'
+        $initial = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+        $owner = Wait-CalendarDirectOwner $item $runtime $initial "scroll-$Key" $Label
+        if ($owner -eq [IntPtr]::Zero) { throw "BLOCKED calendar $Key has no WebView2 recipient" }
+        $vk = if ($Key -eq 'End') { 0x23 } else { 0x24 }
+        $sent = [SbkCalendarFocus]::SendPair($handle,$app.Id,$owner,$vk)
+        if ($sent -ne 2) { throw "Incomplete calendar navigation $Key sent=$sent" }
+    } else {
+        [Windows.Forms.SendKeys]::SendWait($keys[$Key])
+    }
     Write-Host "Calendar key $Key once, target=$Label stable=3 alreadyFocused=$AlreadyFocused"
     Start-Sleep -Milliseconds 220
 }
@@ -886,8 +898,15 @@ function Test-CalendarToolbar([bool]$Editor, [switch]$EmptyGrid, [switch]$LongLi
         Start-Sleep -Milliseconds 400
         if (Get-CalendarPoint (Wait-CalendarItem $lastDay $group)) { throw 'Last week already visible before End' }
         Send-CalendarKey 'Календарь' $button End -AlreadyFocused
+        # Observe the scroll without repeating End or moving focus.
         Start-Sleep -Milliseconds 450
-        if (!(Get-CalendarPoint (Wait-CalendarItem $lastDay $group))) { throw 'End did not expose the last week' }
+        $scrollTime = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $lastVisible = Get-CalendarPoint (Wait-CalendarItem $lastDay $group)
+            if ($lastVisible) { break }
+            Start-Sleep -Milliseconds 150
+        } while (!$lastVisible -and $scrollTime.ElapsedMilliseconds -lt 3000)
+        if (!$lastVisible) { throw 'End did not expose the last week' }
         # The six-week grid can be taller than the viewport. Back up only until
         # the toolbar is visible. Finish all keyboard navigation before measuring.
         $up = 0
