@@ -459,12 +459,18 @@ public static class ScannerFormatFocus {
         if(sent==1) SendInput(1,new Input[]{keys[1]},size);
         if(sent!=2) throw new InvalidOperationException("Incomplete Tab event");
     }
+    public static uint BackTab(IntPtr window,int child) {
+        return ShiftKey(window,child,9,0);
+    }
     public static uint ShiftLeft(IntPtr window,int child) {
+        return ShiftKey(window,child,0x25,1);
+    }
+    static uint ShiftKey(IntPtr window,int child,ushort key,uint flags) {
         Check(window,child);
         Input[] keys = {
             new Input { type=1, key=0x10 },          // Shift down
-            new Input { type=1, key=0x25, flags=1 }, // extended Left down
-            new Input { type=1, key=0x25, flags=3 }, // extended Left up
+            new Input { type=1, key=key, flags=flags },
+            new Input { type=1, key=key, flags=flags|2u },
             new Input { type=1, key=0x10, flags=2 }
         };
         int size=Marshal.SizeOf(typeof(Input));

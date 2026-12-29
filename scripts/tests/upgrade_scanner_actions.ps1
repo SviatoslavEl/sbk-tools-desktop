@@ -667,11 +667,32 @@ function New-ExtraTemplate {
 function Move-StampFromPage([ValidateSet('tab','click')][string]$Method) {
     $canvas = Wait-ScanNode 'Полотно документа' -Enabled $true
     Assert-ScanOwner $canvas
-    $canvas.SetFocus()
-    Start-Sleep -Milliseconds 350
     $node = Wait-ScanNode $activeMark -Enabled $true
     Assert-ScanOwner $node
     $initial = Get-MarkBox
+    if ($checkStampAutoFocus) {
+        # UIA SetFocus on the canvas can redirect keys to the rendering child.
+        # Leave the app-selected stamp with exactly one native Shift+Tab instead.
+        $before = Get-StampFocus
+        if (!$before.stamp -or $before.page -or $before.target -ne 'stamp') {
+            throw 'BLOCKED scanner: expected the application to focus the active stamp'
+        }
+        $sent = [ScannerFormatFocus]::BackTab($handle,$app.Id)
+        if ($sent -ne 4) { throw "Incomplete scanner Shift+Tab input: $sent of 4" }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 100
+            $current = Get-StampFocus
+        } while ((!$current.page -or $current.stamp -or $current.target -ne 'page') -and $timer.ElapsedMilliseconds -lt 3500)
+        Write-ScanEvent "extra-shift-tab-$Method" 'observed' @{ from=$before; to=$current; events=$sent }
+        if (!$current.page -or $current.stamp -or $current.target -ne 'page') {
+            throw 'Native Shift+Tab did not move focus from the active stamp to the page'
+        }
+    } else {
+        # Older builds without automatic focus have a separate manual probe.
+        $canvas.SetFocus()
+        Start-Sleep -Milliseconds 350
+    }
     if ($Method -eq 'click') {
         Initialize-ScannerPointer
         $point = Get-ScannerPoint $node -NoFocus
