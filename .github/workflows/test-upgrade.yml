@@ -16,7 +16,7 @@ permissions:
 jobs:
   test-upgrade:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 48
     env:
       PREVIOUS_RUN: "52143451334"
       PREVIOUS_COMMIT: "18b73415e8ac823cbebb74e8dc35218a9f0f15ec"
@@ -34,8 +34,8 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
-      - name: Prepare the document reader used by procurement and search
-        run: python -m pip install python-docx==1.2.0
+      - name: Prepare the document readers for procurement, search and scanner verification
+        run: python -m pip install python-docx==1.2.0 pypdf==5.6.0 Pillow==11.2.1
       - name: Verify the two Windows installers from the pinned packaging runs
         shell: python
         env:
@@ -104,6 +104,14 @@ jobs:
         if: steps.installed_update.outcome == 'success'
         shell: powershell
         run: ./scripts/tests/upgrade_balance.ps1 -Revision $env:CANDIDATE_COMMIT
+      - name: Verify scanner replacement, merge, conversion and templates after updating from test.239
+        if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Extended
+      - name: Check stamp keyboard focus, movement and saved PDF coordinates in both roles
+        if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_scanner_extra.ps1 -Revision $env:CANDIDATE_COMMIT -NativeGestures
       - name: Check dashboard input with incomplete and fully dated schedules
         if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
         shell: powershell
