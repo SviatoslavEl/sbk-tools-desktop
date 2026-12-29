@@ -33,12 +33,43 @@ public static class PaymentExtraWindow {
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out Rect r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Point p);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr other,int x,int y,int w,int k,uint flags);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiState state);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count,KeyInput[] inputs,int size);
+    [StructLayout(LayoutKind.Sequential)] struct GuiState {
+        public int size,flags;
+        public IntPtr active,focus,capture,menu,move,caret;
+        public Rect caretRect;
+    }
+    // INPUT on the hosted Windows x64 runner. The union begins at byte 8.
+    [StructLayout(LayoutKind.Explicit,Size=40)] struct KeyInput {
+        [FieldOffset(0)] public uint type;
+        [FieldOffset(8)] public ushort key;
+        [FieldOffset(12)] public uint flags;
+    }
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     public static void Check(IntPtr h,uint child) {
         uint pid;
         if(GetForegroundWindow()!=h || GetWindowThreadProcessId(h,out pid)==0 || pid!=child)
             throw new InvalidOperationException("The application no longer owns the foreground");
+    }
+    public static IntPtr KeyboardOwner(IntPtr h,uint child) {
+        Check(h,child);
+        GuiState state=new GuiState { size=Marshal.SizeOf(typeof(GuiState)) };
+        if(!GetGUIThreadInfo(0,ref state) || state.active!=h || state.focus==IntPtr.Zero ||
+            (state.focus!=h && GetAncestor(state.focus,2)!=h) || state.menu!=IntPtr.Zero ||
+            state.move!=IntPtr.Zero || state.capture!=IntPtr.Zero)
+            throw new InvalidOperationException("BLOCKED payment keyboard outside the owned card");
+        return state.focus;
+    }
+    public static uint EnterOnce(IntPtr h,uint child,IntPtr owner) {
+        if(IntPtr.Size!=8) throw new InvalidOperationException("BLOCKED payment input requires x64");
+        foreach(int key in new int[] {1,2,0x0D,0x10,0x11,0x12,0x5B,0x5C})
+            if(GetAsyncKeyState(key)<0) throw new InvalidOperationException("BLOCKED payment key already down");
+        KeyInput[] pair={new KeyInput {type=1,key=13},new KeyInput {type=1,key=13,flags=2}};
+        if(KeyboardOwner(h,child)!=owner) throw new InvalidOperationException("BLOCKED payment focus moved");
+        return SendInput(2,pair,Marshal.SizeOf(typeof(KeyInput)));
     }
     public static int[] Frame(IntPtr h,uint child) {
         Check(h,child);
@@ -368,6 +399,29 @@ function Test-ExtraPanel([string]$Name,[string]$Marker) {
     $toggle = $tab.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($toggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { throw "Inactive payment panel $Name" }
 }
+function Write-ExtraStageState([string]$Step,[int]$Index) {
+    # Inspect before display restoration. Only emit fixed tab labels and flags.
+    try {
+        Assert-PaymentOwner
+        $active = @()
+        $focus = 'none'
+        $dialog = $false
+        $filter = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ControlTypeProperty,$button)
+        foreach ($node in $window.FindAll($scope,$filter)) {
+            $label = $node.Current.Name
+            if ($label -like 'Закрыть окно «*') { $dialog = $true }
+            if ($label -notin @('Этапы','График','Документы','Поступления',$history,'Расчёт')) { continue }
+            if ($node.Current.HasKeyboardFocus) { $focus = $label }
+            $toggle = $null
+            if ($node.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$toggle) -and
+                $toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) { $active += $label }
+        }
+        Write-Host "QA_PAYMENT_STAGES step=$Step mode=$mode index=$Index row=$($Index+1) active=[$($active -join ',')] tabFocus=[$focus] dialogCloseButton=$dialog"
+    } catch {
+        Write-Warning "Payment stages state unavailable step=$Step mode=$mode index=$Index ($($_.Exception.GetType().Name))"
+    }
+}
 function Get-ExtraTime {
     $textFilter = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
@@ -488,14 +542,58 @@ function Test-ExtraRow([int]$Index,[string]$Number,[string]$Amount,[string]$Paid
         Test-ExtraPanel $history 'Исходная карточка'
         Write-Host "PASS payment extra $mode all six panels including adjacent controls"
     }
-    Send-ExtraKey (Wait-PaymentNode 'Этапы' $button) Enter
-    Test-ExtraPanel 'Этапы' 'Срок работ'
+    try {
+        Send-ExtraKey (Wait-PaymentNode 'Этапы' $button) Enter
+        Test-ExtraPanel 'Этапы' 'Срок работ'
+    } catch {
+        Write-ExtraStageState 'history-to-stages-SendWait' $Index
+        throw
+    }
     Assert-PaymentText @("Договор № $Number")
     Click-ExtraNode (Wait-PaymentNode $back $button)
     $null = Wait-PaymentNode $action $button -Index 4
     Test-ExtraOrder
     Test-ExtraMark $Number $false
     Write-Host "PASS payment extra $mode row $($Index+1) $Number price=$Amount paid=$Paid, filter + sort + mark retained after return"
+}
+
+function Test-ExtraStageEnter([int]$Index,[string]$Number) {
+    # A separate visit only after all original SendWait cases have passed.
+    # The independent input path must never rescue a failed transition.
+    Test-ExtraOrder
+    Click-ExtraNode (Wait-PaymentNode $action $button -Enabled -Index $Index)
+    Test-ExtraPanel 'Этапы' 'Срок работ'
+    Assert-PaymentText @("Договор № $Number · АО «Пример»")
+    Click-ExtraNode (Wait-PaymentNode $history $button -Enabled)
+    Test-ExtraPanel $history 'Исходная карточка'
+    try {
+        $target = Wait-PaymentNode 'Этапы' $button -Enabled
+        Focus-ExtraNode $target
+        $owner = [PaymentExtraWindow]::KeyboardOwner($handle,$app.Id)
+        $live = @(Get-PaymentNodes 'Этапы' $button)
+        Assert-PaymentOwner $target
+        if ($live.Count -ne 1 -or ![Windows.Automation.Automation]::Compare($target,$live[0]) -or
+            $target.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne [Windows.Automation.ToggleState]::Off -or
+            !$target.Current.HasKeyboardFocus -or $target.Current.IsOffscreen -or !$target.Current.IsEnabled) {
+            throw 'BLOCKED payment Enter: expected one focused inactive stages tab'
+        }
+        $sent = [PaymentExtraWindow]::EnterOnce($handle,$app.Id,$owner)
+        Write-Host "QA_PAYMENT_STAGES step=history-to-stages-SendInput mode=$mode index=$Index row=$($Index+1) focused=True sent=$sent"
+        if ($sent -ne 2) { throw "Incomplete payment VK_RETURN pair: $sent" }
+        Test-ExtraPanel 'Этапы' 'Срок работ'
+        Assert-PaymentText @("Договор № $Number · АО «Пример»")
+        Assert-PaymentOwner $target
+        if (!$target.Current.HasKeyboardFocus -or [PaymentExtraWindow]::KeyboardOwner($handle,$app.Id) -ne $owner) {
+            throw 'Payment stages lost focus after VK_RETURN'
+        }
+    } catch {
+        Write-ExtraStageState 'history-to-stages-SendInput' $Index
+        throw
+    }
+    Click-ExtraNode (Wait-PaymentNode $back $button)
+    $null = Wait-PaymentNode $action $button -Index 4
+    Test-ExtraOrder
+    Write-Host "PASS payment extra $mode independent VK_RETURN, events=2, stages active, focus retained, row=$($Index+1)"
 }
 
 function Test-ExtraRole([string]$Mode) {
@@ -525,6 +623,7 @@ function Test-ExtraRole([string]$Mode) {
     Test-ExtraRow 0 $long '1000000,00' '127450,75'
     Test-ExtraRow 2 '01005' '300000,00' '428,16'
     Test-ExtraRow 4 '01001' '100000,00' '15000,00'
+    Test-ExtraStageEnter 2 '01005'
     Test-ExtraData verify
     Write-Host "PASS payment extra $mode first, middle and last without currency"
 }

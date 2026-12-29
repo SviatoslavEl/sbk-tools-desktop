@@ -250,7 +250,7 @@ jobs:
       - name: Verify currency labels and navigation during background update
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
-        run: ./scripts/tests/upgrade_payments_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Suite ${{ env.ONLY_NATIVE_DIALOGS == 'true' && 'Interactions' || 'All' }}
+        run: ./scripts/tests/upgrade_payments_extra.ps1 -Revision $env:CANDIDATE_COMMIT -Suite All
       - name: Exercise local analysis dialogs with synthetic DOC and XLSX
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: pwsh
