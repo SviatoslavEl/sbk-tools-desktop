@@ -106,6 +106,14 @@ jobs:
         if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_procurement.ps1
+      - name: Check search and keyboard focus against the same installed update
+        if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_help_keys.ps1
+      - name: Verify the two parties and the linked contract in a separate workspace
+        if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_companies.ps1 -Extra
       - name: Recheck the original workspace after all isolated probes
         if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
         shell: pwsh
