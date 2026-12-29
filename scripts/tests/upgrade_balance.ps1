@@ -184,11 +184,28 @@ function Set-BalanceDate([ValidateSet('30.11.2026','31.12.2026')][string]$Date) 
     }
     $selector.SetFocus()
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    while (!$selector.Current.HasKeyboardFocus -and $timer.ElapsedMilliseconds -lt 2500) { Start-Sleep -Milliseconds 80 }
+    # WebView2 publishes accessibility focus before the child handling Tab
+    # necessarily settles. Observe the same selection and recipient, once per
+    # sample, without moving focus again or repeating any keyboard event.
+    $stable = 0
+    $prior = [IntPtr]::Zero
+    do {
+        Assert-BalanceOwner $selector
+        $recipient = [BalanceWindow]::KeyboardOwner($handle,$app.Id)
+        if ($recipient -ne $prior) { $stable = 0 }
+        $prior = $recipient
+        if ($selector.Current.HasKeyboardFocus -and !$selector.Current.IsOffscreen -and $selector.Current.IsEnabled) {
+            $stable++
+            if ($stable -eq 3) { break }
+        } else { $stable = 0 }
+        Start-Sleep -Milliseconds 120
+    } while ($timer.ElapsedMilliseconds -lt 2500)
     Assert-BalanceOwner $selector
-    if (!$selector.Current.HasKeyboardFocus -or $selector.Current.IsOffscreen -or !$selector.Current.IsEnabled) {
+    if ($stable -ne 3 -or !$selector.Current.HasKeyboardFocus -or $selector.Current.IsOffscreen -or
+        !$selector.Current.IsEnabled -or [BalanceWindow]::KeyboardOwner($handle,$app.Id) -ne $recipient) {
         throw 'BLOCKED balance: cannot focus the export selector preceding the date'
     }
+    Write-Host "QA_BALANCE_TAB role=$Mode date=$Date stable=$stable owner=$recipient"
     [BalanceWindow]::Send($handle,$app.Id,'tab')
 
     $spinners = [Windows.Automation.PropertyCondition]::new(

@@ -290,7 +290,16 @@ function Test-DashboardQueueInput {
     $null = Wait-DashboardInput $noItems
     foreach ($task in $tasks) { Wait-DashboardInput $task $button -Gone }
     $null = Wait-DashboardInput $empty -Focused
-    Focus-DashboardInput $all
+    # Navigate back from the clicked filter, retaining native focus throughout.
+    # On the deadline both contracts are due today and the empty filter is Week.
+    if ($remaining -eq 0) {
+        Send-DashboardKey $empty BackTab
+        Send-DashboardKey 'Сегодня 2' BackTab
+    } else {
+        Send-DashboardKey $empty BackTab
+    }
+    $lateFilter = if ($remaining -lt 0) { 'Просрочено 4' } else { 'Просрочено 2' }
+    Send-DashboardKey $lateFilter BackTab
     Send-DashboardKey $all Enter
     Wait-DashboardInput $noItems -Gone
     foreach ($task in $tasks) {

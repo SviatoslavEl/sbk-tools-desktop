@@ -7,6 +7,8 @@ on:
       - "scripts/tests/upgrade_procurement.ps1"
       - "scripts/tests/upgrade_help_keys.ps1"
       - "scripts/tests/upgrade_companies_extra.ps1"
+      - "scripts/tests/upgrade_dashboard_input.ps1"
+      - "scripts/tests/upgrade_balance.ps1"
 permissions:
   actions: read
   contents: read
