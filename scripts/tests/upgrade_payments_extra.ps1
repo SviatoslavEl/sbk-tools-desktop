@@ -34,6 +34,7 @@ public static class PaymentExtraWindow {
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Point p);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr other,int x,int y,int w,int k,uint flags);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiState state);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder text,int capacity);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern uint SendInput(uint count,KeyInput[] inputs,int size);
     [StructLayout(LayoutKind.Sequential)] struct GuiState {
@@ -61,14 +62,25 @@ public static class PaymentExtraWindow {
             (state.focus!=h && GetAncestor(state.focus,2)!=h) || state.menu!=IntPtr.Zero ||
             state.move!=IntPtr.Zero || state.capture!=IntPtr.Zero)
             throw new InvalidOperationException("BLOCKED payment keyboard outside the owned card");
+        Check(h,child);
         return state.focus;
+    }
+    public static string KeyboardClass(IntPtr owner) {
+        var text=new System.Text.StringBuilder(256);
+        return GetClassName(owner,text,text.Capacity)>0 ? text.ToString() : "";
+    }
+    public static void CheckKeyboard(IntPtr h,uint child,IntPtr owner) {
+        foreach(int key in new int[] {1,2,9,0x0D,0x10,0x11,0x12,0x20,0x5B,0x5C})
+            if(GetAsyncKeyState(key)<0) throw new InvalidOperationException("BLOCKED payment key already down");
+        IntPtr live=KeyboardOwner(h,child);
+        if(live!=owner || KeyboardClass(live)!="Chrome_WidgetWin_1")
+            throw new InvalidOperationException("BLOCKED payment focus moved: expected "+owner+
+                "/Chrome_WidgetWin_1, got "+live+"/"+KeyboardClass(live));
     }
     public static uint EnterOnce(IntPtr h,uint child,IntPtr owner) {
         if(IntPtr.Size!=8) throw new InvalidOperationException("BLOCKED payment input requires x64");
-        foreach(int key in new int[] {1,2,0x0D,0x10,0x11,0x12,0x5B,0x5C})
-            if(GetAsyncKeyState(key)<0) throw new InvalidOperationException("BLOCKED payment key already down");
         KeyInput[] pair={new KeyInput {type=1,key=13},new KeyInput {type=1,key=13,flags=2}};
-        if(KeyboardOwner(h,child)!=owner) throw new InvalidOperationException("BLOCKED payment focus moved");
+        CheckKeyboard(h,child,owner);
         return SendInput(2,pair,Marshal.SizeOf(typeof(KeyInput)));
     }
     public static int[] Frame(IntPtr h,uint child) {
@@ -367,16 +379,70 @@ function Focus-ExtraNode($Node) {
     }
     throw "Payment focus not acquired $($Node.Current.Name)"
 }
-function Send-ExtraKey($Node,[string]$Key,[switch]$AlreadyFocused) {
+function Wait-ExtraStageFocus($Node,[string]$Runtime,[IntPtr]$ExpectedOwner = [IntPtr]::Zero) {
+    # WebView2 can expose UIA HasKeyboardFocus before its keyboard widget owns
+    # native input. Only observe here, including when moving by Shift+Tab.
+    Assert-PaymentOwner $Node
+    $label = $Node.Current.Name
+    if (!$Runtime -or $label -notin @($action,$history,'Поступления','Документы','График','Этапы')) {
+        throw 'BLOCKED payment unexpected keyboard target'
+    }
+    $last = [IntPtr]::Zero
+    $stable = 0
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $before = [PaymentExtraWindow]::KeyboardOwner($handle,$app.Id)
+        $beforeClass = [PaymentExtraWindow]::KeyboardClass($before)
+        $live = @(Get-PaymentNodes $label $button | Where-Object { ($_.GetRuntimeId() -join '.') -ceq $Runtime })
+        $ready = $live.Count -eq 1 -and [Windows.Automation.Automation]::Compare($Node,$live[0]) -and
+            $live[0].Current.IsEnabled -and !$live[0].Current.IsOffscreen -and
+            $live[0].Current.IsKeyboardFocusable -and $live[0].Current.HasKeyboardFocus
+        $after = [PaymentExtraWindow]::KeyboardOwner($handle,$app.Id)
+        $class = [PaymentExtraWindow]::KeyboardClass($after)
+        if ($ExpectedOwner -ne [IntPtr]::Zero -and ($before -ne $ExpectedOwner -or $after -ne $ExpectedOwner)) {
+            throw "BLOCKED payment keyboard changed at $label expected=$ExpectedOwner before=$before/$beforeClass after=$after/$class"
+        }
+        if ($last -ne $before -or $before -ne $after) {
+            Write-Host "QA_PAYMENT_OWNER mode=$mode target=$label before=$before/$beforeClass after=$after/$class focused=$ready"
+            $stable = 0
+        }
+        $last = $after
+        if ($ready -and $before -eq $after -and $beforeClass -ceq $class -and $class -ceq 'Chrome_WidgetWin_1') {
+            $stable++
+            if ($stable -eq 3) {
+                Assert-PaymentOwner $Node
+                [PaymentExtraWindow]::CheckKeyboard($handle,$app.Id,$after)
+                Write-Host "QA_PAYMENT_OWNER mode=$mode target=$label runtime=$Runtime stable=3 native=$after/$class"
+                return $after
+            }
+        } else { $stable = 0 }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.ElapsedMilliseconds -lt 4000)
+    throw "BLOCKED payment keyboard target=$label runtime=$Runtime native=$last/$class focused=$ready stable=$stable"
+}
+function Send-ExtraKey($Node,[string]$Key,[switch]$AlreadyFocused,
+    [IntPtr]$ExpectedOwner = [IntPtr]::Zero,[string]$ExpectedId = '') {
     $allowed = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; Esc='{ESC}'; Down='{DOWN}'; Home='{HOME}'; U='u'; S='s'; D='d' }
     if (!$allowed.ContainsKey($Key)) { throw "Unexpected payment key $Key" }
     if (!$AlreadyFocused) { Focus-ExtraNode $Node }
+    if ($Key -eq 'Enter' -and !$AlreadyFocused -and $Node.Current.Name -in @($action,'Этапы')) {
+        $ExpectedId = $Node.GetRuntimeId() -join '.'
+        $ExpectedOwner = Wait-ExtraStageFocus $Node $ExpectedId
+    }
     Assert-PaymentOwner $Node
     if (!$Node.Current.HasKeyboardFocus -or !$Node.Current.IsEnabled -or $Node.Current.IsOffscreen) {
         throw "BLOCKED payment key $Key on $($Node.Current.Name)"
     }
+    $trackTab = $ExpectedOwner -ne [IntPtr]::Zero -and $Node.Current.Name -cne $action
+    if ($ExpectedOwner -ne [IntPtr]::Zero) {
+        if (!$ExpectedId -or ($Node.GetRuntimeId() -join '.') -cne $ExpectedId) { throw 'BLOCKED payment target changed' }
+        [PaymentExtraWindow]::CheckKeyboard($handle,$app.Id,$ExpectedOwner)
+    }
     [Windows.Forms.SendKeys]::SendWait($allowed[$Key])
     Start-Sleep -Milliseconds 135
+    # Opening the card removes the register button. Only its tabs must keep
+    # the same native keyboard owner across the action.
+    if ($trackTab) { [PaymentExtraWindow]::CheckKeyboard($handle,$app.Id,$ExpectedOwner) }
 }
 function Click-ExtraNode($Node) {
     if ($Node.Current.Name -notin @($action,$history,$back,'Цена','Указать валюту','Документы','График','Этапы','Расчёт','Поступления')) {
@@ -557,43 +623,69 @@ function Test-ExtraRow([int]$Index,[string]$Number,[string]$Amount,[string]$Paid
     Write-Host "PASS payment extra $mode row $($Index+1) $Number price=$Amount paid=$Paid, filter + sort + mark retained after return"
 }
 
-function Test-ExtraStageEnter([int]$Index,[string]$Number) {
-    # A separate visit only after all original SendWait cases have passed.
-    # The independent input path must never rescue a failed transition.
+function Test-ExtraStageEnter([int]$Index,[string]$Number,[switch]$ViaBackTab) {
+    # Each route gets a separate visit after all original SendWait cases.
+    # Neither route retries a key or rescues a failed transition.
+    $route = if ($ViaBackTab) { 'history-to-stages-ShiftTab-SendInput' } else { 'history-to-stages-SendInput' }
+    Write-Host "QA_PAYMENT_STAGES step=$route mode=$mode row=$($Index+1) start"
     Test-ExtraOrder
     Click-ExtraNode (Wait-PaymentNode $action $button -Enabled -Index $Index)
     Test-ExtraPanel 'Этапы' 'Срок работ'
     Assert-PaymentText @("Договор № $Number · АО «Пример»")
-    Click-ExtraNode (Wait-PaymentNode $history $button -Enabled)
+    $prior = Wait-PaymentNode $history $button -Enabled
+    $priorId = $prior.GetRuntimeId() -join '.'
+    Click-ExtraNode $prior
     Test-ExtraPanel $history 'Исходная карточка'
     try {
         $target = Wait-PaymentNode 'Этапы' $button -Enabled
-        Focus-ExtraNode $target
-        $owner = [PaymentExtraWindow]::KeyboardOwner($handle,$app.Id)
+        $targetId = $target.GetRuntimeId() -join '.'
+        if ($ViaBackTab) {
+            # No SetFocus, scrolling or invocation after clicking History.
+            $owner = Wait-ExtraStageFocus $prior $priorId
+            $step = 0
+            foreach ($label in @('Поступления','Документы','График','Этапы')) {
+                $next = Wait-PaymentNode $label $button -Enabled
+                $nextId = $next.GetRuntimeId() -join '.'
+                if (!$nextId -or $nextId -ceq $priorId) { throw 'BLOCKED payment ambiguous tab identity' }
+                Send-ExtraKey $prior BackTab -AlreadyFocused -ExpectedOwner $owner -ExpectedId $priorId
+                $null = Wait-ExtraStageFocus $next $nextId $owner
+                $step++
+                Write-Host "QA_PAYMENT_STAGES step=$route mode=$mode row=$($Index+1) ShiftTab=$step target=$label runtime=$nextId"
+                $prior = $next
+                $priorId = $nextId
+            }
+            if ($step -ne 4 -or $priorId -cne $targetId) { throw 'Payment Shift+Tab missed the original stages button' }
+            Test-ExtraPanel $history 'Исходная карточка'
+        } else {
+            Focus-ExtraNode $target
+            $owner = Wait-ExtraStageFocus $target $targetId
+        }
         $live = @(Get-PaymentNodes 'Этапы' $button)
         Assert-PaymentOwner $target
         if ($live.Count -ne 1 -or ![Windows.Automation.Automation]::Compare($target,$live[0]) -or
+            ($live[0].GetRuntimeId() -join '.') -cne $targetId -or
             $target.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne [Windows.Automation.ToggleState]::Off -or
             !$target.Current.HasKeyboardFocus -or $target.Current.IsOffscreen -or !$target.Current.IsEnabled) {
             throw 'BLOCKED payment Enter: expected one focused inactive stages tab'
         }
         $sent = [PaymentExtraWindow]::EnterOnce($handle,$app.Id,$owner)
-        Write-Host "QA_PAYMENT_STAGES step=history-to-stages-SendInput mode=$mode index=$Index row=$($Index+1) focused=True sent=$sent"
+        Write-Host "QA_PAYMENT_STAGES step=$route mode=$mode index=$Index row=$($Index+1) focused=True runtime=$targetId native=$owner sent=$sent"
         if ($sent -ne 2) { throw "Incomplete payment VK_RETURN pair: $sent" }
         Test-ExtraPanel 'Этапы' 'Срок работ'
         Assert-PaymentText @("Договор № $Number · АО «Пример»")
         Assert-PaymentOwner $target
+        $null = Wait-ExtraStageFocus $target $targetId $owner
         if (!$target.Current.HasKeyboardFocus -or [PaymentExtraWindow]::KeyboardOwner($handle,$app.Id) -ne $owner) {
             throw 'Payment stages lost focus after VK_RETURN'
         }
     } catch {
-        Write-ExtraStageState 'history-to-stages-SendInput' $Index
+        Write-ExtraStageState $route $Index
         throw
     }
     Click-ExtraNode (Wait-PaymentNode $back $button)
     $null = Wait-PaymentNode $action $button -Index 4
     Test-ExtraOrder
-    Write-Host "PASS payment extra $mode independent VK_RETURN, events=2, stages active, focus retained, row=$($Index+1)"
+    Write-Host "PASS payment extra $mode independent VK_RETURN, events=2, stages active, focus retained, row=$($Index+1) route=$route"
 }
 
 function Test-ExtraRole([string]$Mode) {
@@ -623,6 +715,7 @@ function Test-ExtraRole([string]$Mode) {
     Test-ExtraRow 0 $long '1000000,00' '127450,75'
     Test-ExtraRow 2 '01005' '300000,00' '428,16'
     Test-ExtraRow 4 '01001' '100000,00' '15000,00'
+    Test-ExtraStageEnter 2 '01005' -ViaBackTab
     Test-ExtraStageEnter 2 '01005'
     Test-ExtraData verify
     Write-Host "PASS payment extra $mode first, middle and last without currency"
