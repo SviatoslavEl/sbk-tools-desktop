@@ -153,7 +153,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_procurement.ps1
       - name: Verify calendar navigation, staff assignment, cancellation and persistence
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
+        if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome != 'skipped' && steps.installed_update.outcome != '' }}
         shell: powershell
         run: ./scripts/tests/upgrade_calendar.ps1
       - name: Verify proposal persistence, cancellation and exports through the installed app

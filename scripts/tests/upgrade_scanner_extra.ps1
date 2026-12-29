@@ -744,7 +744,7 @@ function Get-StampFocus {
     return @{ target=$target; stamp=$stampControl.Current.HasKeyboardFocus; page=$canvas.Current.HasKeyboardFocus;
               native=[ScannerFormatFocus]::NativeFocus($handle) }
 }
-function Move-ScannerStampLeft($Node,[ValidateSet('direct','tab','click')][string]$Method = 'direct') {
+function Move-ScannerStampLeft($Node,[ValidateSet('direct','tab','click','png','switch')][string]$Method = 'direct') {
     # Focusing the editable mark can scroll the page on the next animation frame.
     # Measure after focus, and wait for a stable UIA result without repeating input.
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -766,6 +766,9 @@ function Move-ScannerStampLeft($Node,[ValidateSet('direct','tab','click')][strin
     # In the click probe only, a cancelled pointer default can leave focus
     # on the document itself. Measure this case without refocusing the stamp.
     $onPage = $Method -eq 'click' -and $focus.target -eq 'page' -and $focus.page
+    if ($Method -in @('png','switch') -and ($focus.target -ne 'stamp' -or !$focus.stamp -or $focus.page)) {
+        throw "The active stamp lost keyboard focus before Shift+Left ($Method)"
+    }
     if ($stable -ne 3 -or !$live -or ![Windows.Automation.Automation]::Compare($live,$Node) -or
         !$live.Current.IsEnabled -or (!$live.Current.HasKeyboardFocus -and !$onPage)) {
         throw 'BLOCKED scanner: stamp focus or geometry changed before Shift+Left'
@@ -795,9 +798,9 @@ function Move-ScannerStampLeft($Node,[ValidateSet('direct','tab','click')][strin
         events=$sent; stableSamples=$stable; elapsedMs=$clock.ElapsedMilliseconds }
     if ($stable -lt 3 -or $onPage) {
         Write-ScanEvent 'extra-keyboard-move' 'error' $proof
-        # In marks sessions save the failed result for an independent pixel
-        # measurement. Test-ExtraMark still fails for every invalid movement.
-        if ($scenario -eq 'marks') { return $proof }
+        # Save the failed result for independent PDF measurement. Both
+        # Test-ExtraMark and Test-PngMotion reject every invalid UI move.
+        if ($scenario -in @('marks','marks-png-motion')) { return $proof }
         throw "Expected one Shift+Left movement ($expected px), measured $pixels px"
     }
     Write-ScanEvent 'extra-keyboard-move' 'pass' $proof

@@ -8,7 +8,7 @@ Initialize-ExtraFocus
 $allowed += @('Пакетная обработка','Выбрать папку и проверить имена','Сохранить неготовые файлы',
     'Отменить','Другой пакет','Печать','Отмена','Добавить факсимиле','Печать · 40 мм',
     'Сохранить готовый пресет','Зафиксировать','Изменить','Сохранить изменения',
-    'Сохранить PDF','Другой файл','Восстановить черновик')
+    'Сохранить PDF','Сохранить ещё одну версию','Другой файл','Восстановить черновик')
 $batchTitle = 'Выберите файлы для пакета'
 $draftLabel = 'Черновик настроек в этом окне'
 $activeMark = 'Факсимиле: перемещайте стрелками или мышью, меняйте размер и поворот ручками'
@@ -432,7 +432,9 @@ function Invoke-StampSwitch([ValidateSet('Cancel','OK')][string]$Decision) {
     $caption = 'СБК Инструменты'
     $question = 'У текущего факсимиле есть несохранённые настройки. Отменить их и перейти к другому факсимиле?'
     Initialize-ScannerPointer
-    if ($mode -ne 'viewer' -or $scenario -ne 'marks-png' -or $app.HasExited -or
+    $permitted = ($scenario -eq 'marks-png' -and $mode -eq 'viewer') -or
+        ($scenario -eq 'marks-png-motion' -and $mode -in @('editor','viewer') -and $Decision -eq 'OK')
+    if (!$permitted -or $app.HasExited -or
         $app.Path -ne $binary -or [ScannerPointer]::Dialogs($app,$handle)) {
         throw 'BLOCKED unexpected scanner session or pre-existing modal'
     }
@@ -545,6 +547,95 @@ print(json.dumps(runpy.run_path(sys.argv[1])["inspect_mark"](target)))
         throw 'Final PDF does not distinguish the original position from the discarded stamp'
     }
     Write-ScanEvent 'extra-switch-pdf' 'pass' $pdf
+}
+
+function Assert-PngMotionPdf($Movement,[string]$Reference,[string]$Target,[string]$ReferenceHash) {
+    $checker = @'
+import json, runpy, sys
+from pathlib import Path
+verify = runpy.run_path(sys.argv[1])["stamp_motion"]
+print(json.dumps(verify(Path(sys.argv[2]), Path(sys.argv[3]))))
+'@
+    $result = $checker | python -I -B - (Join-Path $PSScriptRoot 'upgrade_scanner.py') $Reference $Target
+    if ($LASTEXITCODE -ne 0 -or !$result) { throw 'Independent PNG movement verification failed' }
+    $pdf = $result | ConvertFrom-Json
+    $point = $Movement.method
+    $detail = @{ input=$Movement; file=$pdf }
+    Write-ScanEvent "extra-motion-pdf-$point" 'observed' $detail
+    if ($pdf.reference.sha256 -ne $ReferenceHash -or !$pdf.singleMove) {
+        throw "Changed reference or wrong PDF displacement after $point (delta=$($pdf.deltaX))"
+    }
+    foreach ($pair in @(@{ ui=$Movement.initial; saved=$pdf.reference },@{ ui=$Movement.adjusted; saved=$pdf.moved })) {
+        $ui = $pair.ui
+        $saved = $pair.saved
+        Assert-MarkBox $ui $saved.box
+        # A visual 1.5% similarity test would let a full missed step through.
+        # Allow one rounded pixel in each coordinate system.
+        if ([math]::Abs($ui.x - $saved.box.x) -gt (1.0 / $ui.pageWidth + 1.0 / $saved.pageWidth) -or
+            [math]::Abs($ui.y - $saved.box.y) -gt (1.0 / $ui.pageHeight + 1.0 / $saved.pageHeight)) {
+            throw "PDF stamp coordinates do not match the preview after $point"
+        }
+    }
+    if ($Movement.stableSamples -lt 3 -or $Movement.events -ne 4 -or
+        $Movement.movedBy -lt [math]::Floor($Movement.expectedPx) -or
+        $Movement.movedBy -gt [math]::Ceiling($Movement.expectedPx) -or
+        !$Movement.afterFocus.stamp -or $Movement.afterFocus.page -or $Movement.afterFocus.target -ne 'stamp') {
+        throw "Expected one leftward 1% step with keyboard focus retained after $point"
+    }
+    Write-ScanEvent "extra-confirmed-motion-$point" 'pass' $detail
+}
+
+function Test-PngMotion([switch]$Reference) {
+    # Each role starts with its own untouched PDF. The next launch compares
+    # two consecutive saved versions to the immediately preceding one.
+    $baseline = Join-Path $folder 'PNG-исходное.pdf'
+    $added = Join-Path $folder 'PNG-добавлено.pdf'
+    $switched = Join-Path $folder 'PNG-переход.pdf'
+    $fixed = 'Изменить зафиксированное факсимиле Метка QA.png'
+    Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
+    Invoke-ScanDialog 'Добавить факсимиле' 'Выберите факсимиле' 'Open' $mark
+    if ($Reference) {
+        $null = Wait-ScanNode $activeMark -Enabled $true
+        Invoke-Scan 'Зафиксировать'
+        $null = Wait-ScanNode $fixed
+        Invoke-ScanDialog 'Сохранить PDF' $saveTitle 'Save' $baseline
+        $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
+        $null = Wait-ScanNode $baseline $textKind
+        return
+    }
+    $priorHash = (Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash
+    Test-StampAutoFocus 'png' $mode 'motion'
+    $node = Wait-ScanNode $activeMark -Enabled $true
+    $first = Move-ScannerStampLeft $node 'png'
+    Invoke-Scan 'Зафиксировать'
+    $null = Wait-ScanNode $fixed
+    Invoke-ScanDialog 'Сохранить PDF' $saveTitle 'Save' $added
+    $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
+    $null = Wait-ScanNode $added $textKind
+    Assert-PngMotionPdf $first $baseline $added $priorHash
+    Assert-ExtraInputs
+
+    # A new, unmodified PNG starts one step to the right of the saved
+    # stamp. Switching back must restore that saved position before input.
+    $priorHash = (Get-FileHash -LiteralPath $added -Algorithm SHA256).Hash
+    Invoke-ScanDialog 'Добавить факсимиле' 'Выберите факсимиле' 'Open' $mark
+    Test-StampAutoFocus 'png' $mode 'second-picker'
+    $discarded = Get-MarkBox
+    if (($discarded.x - $first.adjusted.x) * $discarded.pageWidth -lt 2) {
+        throw 'Second PNG cannot be distinguished from the saved stamp'
+    }
+    Invoke-StampSwitch 'OK'
+    Test-StampAutoFocus 'switch' $mode 'motion'
+    $null = Wait-ScanNode 'Сохранить изменения' $button -Enabled $true
+    $node = Wait-ScanNode $activeMark -Enabled $true
+    $next = Move-ScannerStampLeft $node 'switch'
+    Invoke-Scan 'Сохранить изменения'
+    $null = Wait-ScanNode $fixed
+    Wait-ExtraText 'Зафиксировано факсимиле: 1'
+    Invoke-ScanDialog 'Сохранить ещё одну версию' $saveTitle 'Save' $switched
+    $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
+    $null = Wait-ScanNode $switched $textKind
+    Assert-PngMotionPdf $next $added $switched $priorHash
 }
 
 function New-ExtraTemplate {
@@ -796,6 +887,21 @@ if ($checkStampAutoFocus) {
         $status = if ($reason -match 'BLOCKED') { 'blocked' } else { 'error' }
         Write-ScanEvent 'extra-session-marks-png' $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
         $actionFailures.Add("viewer marks-png $reason")
+    }
+    $scenario = 'marks-png-motion'
+    foreach ($mode in @('editor','viewer')) {
+        try {
+            Test-ScanSession $mode -Run { Test-PngMotion -Reference }
+            Assert-ExtraInputs
+            Test-ScanSession $mode -Restart -Run { Test-PngMotion }
+            Assert-ExtraInputs
+            Write-ScanEvent 'extra-closed-marks-png-motion'
+        } catch {
+            $reason = $_.Exception.Message
+            $status = if ($reason -match 'BLOCKED') { 'blocked' } else { 'error' }
+            Write-ScanEvent 'extra-session-marks-png-motion' $status @{ line=$_.InvocationInfo.ScriptLineNumber; reason=$reason }
+            $actionFailures.Add("$mode marks-png-motion $reason")
+        }
     }
 }
 $errorsByMode += @($actionFailures)

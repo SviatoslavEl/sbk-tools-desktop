@@ -8,7 +8,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
+import runpy
 import statistics
 import subprocess
 import sys
@@ -56,6 +58,57 @@ def raster(page):
     require(stream["/Filter"] == "/DCTDecode", "Missing JPEG scan")
     with Image.open(io.BytesIO(stream.get_data())) as image:
         return image.convert("RGB")
+
+
+def stamp_coordinates(target):
+    """Measure the solid QA stamp on page two in original PDF pixels and points."""
+    # Keep the independent checks for the two page markers, one intact patch
+    # and no ink on page one. The 720px sample alone loses edge precision.
+    inspect = runpy.run_path(str(Path(__file__).with_name("upgrade_scanner_extra.py")))["inspect_mark"]
+    proof = inspect(target)
+    sample = proof["box"]
+    for index, page in enumerate(PdfReader(target).pages):
+        contents = page.get_contents().operations
+        # This fixture is 480x660 at 120 dpi. An offset image matrix or crop
+        # would change the printed coordinates even with identical JPEG bytes.
+        require(tuple(page.mediabox) == tuple(page.cropbox) == (0, 0, 288, 396) and page.user_unit == 1
+                and [op for _, op in contents] == [b"q", b"cm", b"Do", b"Q"]
+                and list(contents[1][0]) == [288, 0, 0, 396, 0, 0], "Unexpected PDF page or scan transform")
+        with raster(page) as image:
+            if not index:
+                continue
+            width, height = image.size
+            mid_x = round((sample["x"] + sample["width"] / 2) * width)
+            mid_y = round((sample["y"] + sample["height"] / 2) * height)
+
+            def edges(pixels):
+                ink = [i for i, (r, g, b) in enumerate(pixels)
+                       if r > 115 and b > 125 and g < 75 and abs(r - b) < 75]
+                # The office scan preset darkens a few pixels under the ink.
+                require(ink and len(ink) > .93 * (ink[-1] - ink[0] + 1), "Missing or split stamp cross-section")
+                return ink[0], ink[-1] + 1
+
+            left, right = edges(image.crop((0, mid_y, width, mid_y + 1)).getdata())
+            top, bottom = edges(image.crop((mid_x, 0, mid_x + 1, height)).getdata())
+    box = dict(x=left / width, y=top / height, width=(right - left) / width, height=(bottom - top) / height)
+    require(all(abs(box[key] - sample[key]) <= 2 / 720 for key in box), "Stamp edge disagrees with ink bounds")
+    require(proof["sha256"] == digest(target), "PDF changed during measurement")
+    return dict(box=box, pageWidth=width, pageHeight=height, leftPx=left, topPx=top,
+                xPt=288 * box["x"], topPt=396 * box["y"], sha256=proof["sha256"])
+
+
+def stamp_motion(reference, target):
+    before, after = stamp_coordinates(reference), stamp_coordinates(target)
+    width, height = before["pageWidth"], before["pageHeight"]
+    require((width, height) == (after["pageWidth"], after["pageHeight"]), "PDF resolution changed")
+    delta = before["leftPx"] - after["leftPx"]
+    # One 1% step can round either way on the final raster. No tolerance
+    # in whole pixels is needed when the page width is divisible by 100.
+    valid = (delta in (math.floor(width / 100), math.ceil(width / 100))
+             and abs(before["topPx"] - after["topPx"]) <= 1
+             and all(abs(before["box"][key] - after["box"][key]) * size <= 1.001
+                     for key, size in (("width", width), ("height", height))))
+    return dict(reference=before, moved=after, deltaPx=delta, deltaX=delta / width, singleMove=valid)
 
 
 def fixtures(folder):

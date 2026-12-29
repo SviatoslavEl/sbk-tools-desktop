@@ -250,8 +250,8 @@ function Test-CalendarFocus([string]$Label, $Kind, $Item) {
     return ($stable -eq 3 -and $Item.Current.IsEnabled -and $Item.Current.HasKeyboardFocus -and
         [SbkCalendarFocus]::GetForegroundWindow() -eq $handle)
 }
-function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End','Home','Tab','BackTab','Space','Up')][string]$Key, [switch]$AlreadyFocused) {
-    $keys = @{ Enter='{ENTER}'; Esc='{ESC}'; End='{END}'; Home='{HOME}'; Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Up='{UP}' }
+function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End','Home','Tab','BackTab','Space','Up','PageUp')][string]$Key, [switch]$AlreadyFocused) {
+    $keys = @{ Enter='{ENTER}'; Esc='{ESC}'; End='{END}'; Home='{HOME}'; Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Up='{UP}'; PageUp='{PGUP}' }
     $item = Wait-CalendarItem $Label $Kind -Enabled $true
     if (!$item.Current.IsKeyboardFocusable) { throw "Not keyboard focusable: $Label" }
     if (!$AlreadyFocused) {
@@ -613,14 +613,36 @@ function Read-CalendarBarTop {
     } while ($timer.ElapsedMilliseconds -lt 4000)
     throw 'No stable visible UIA bounds on all three calendar tabs'
 }
-function Test-CalendarToolbar([bool]$Editor) {
+function Read-CalendarListTop([string]$Tab) {
+    # Reach the end of the actual list, then bring the toolbar back into view.
+    # This is preparation only. Do not scroll or refocus during a tab measurement.
+    $prefix = if ($Tab -eq 'Распределение') { 'QAPlan' } else { 'QAStaff' }
+    $content = Read-CalendarText
+    foreach ($n in 1..31) {
+        if (!$content.Contains(('{0}{1:00}' -f $prefix,$n))) { throw "Missing $prefix row $n" }
+    }
+    Send-CalendarKey $Tab $button End
+    Start-Sleep -Milliseconds 400
+    if ($null -ne (Get-CalendarBarTop)) { throw "End did not scroll the 32-row $Tab list" }
+    $pages = 0
+    while ($null -eq (Get-CalendarBarTop) -and $pages -lt 12) {
+        Send-CalendarKey $Tab $button PageUp -AlreadyFocused
+        $pages++
+    }
+    $top = Read-CalendarBarTop
+    Write-Host "Calendar rows=32 tab=$Tab End verified, PageUp=$pages beforeY=$top"
+    return $top
+}
+function Test-CalendarToolbar([bool]$Editor, [switch]$EmptyGrid, [switch]$LongList) {
     $stage = 'initial scroll'
     $checkingContent = $false
     $failuresBefore = $calendarFailures.Count
     try {
         $day = Get-CalendarDay $chosen $Editor
-        $eventLabel = "Подача · $title $employee"
-        $null = Wait-CalendarItem $eventLabel $button -Enabled $Editor
+        $eventLabel = if ($LongList) { '+ ещё 28' } else { "Подача · $title $employee" }
+        $enabled = $LongList -or $Editor
+        $null = Wait-CalendarItem $day
+        if (!$EmptyGrid) { $null = Wait-CalendarItem $eventLabel $button -Enabled $enabled }
         # Tuesday of the last row is also visible in the narrow runner window.
         $lastDate = $month.AddDays(36 - (([int]$month.DayOfWeek + 6) % 7))
         $lastDay = Get-CalendarDay $lastDate $Editor
@@ -634,7 +656,8 @@ function Test-CalendarToolbar([bool]$Editor) {
         # The six-week grid can be taller than the viewport. Back up only until
         # the toolbar is visible. Finish all keyboard navigation before measuring.
         $up = 0
-        while ($null -eq (Get-CalendarBarTop) -and $up -lt 16) {
+        $upLimit = if ($LongList) { 28 } else { 16 }
+        while ($null -eq (Get-CalendarBarTop) -and $up -lt $upLimit) {
             Send-CalendarKey 'Календарь' $button Up -AlreadyFocused
             $up++
         }
@@ -651,24 +674,39 @@ function Test-CalendarToolbar([bool]$Editor) {
         $initial = Read-CalendarBarTop
         $previous = $initial
         Write-Host "Calendar toolbar editor=$Editor window=$frame DPI=$dpi End verified, Up=$up initialY=$initial"
-        foreach ($label in @('Распределение','Загрузка специалистов','Календарь')) {
+        $sequence = @('Распределение','Загрузка специалистов','Календарь')
+        if ($EmptyGrid -or $LongList) { $sequence += @('Загрузка специалистов','Распределение','Календарь') }
+        $from = 'Календарь'
+        foreach ($label in $sequence) {
             $stage = $label
+            if ($LongList -and $label -eq 'Календарь') {
+                $initial = Read-CalendarListTop $from
+                $previous = $initial
+            }
             # UIA Invoke only on an already visible button, never SetFocus or ScrollIntoView.
             $current = Get-CalendarBarTop
             if ($null -eq $current -or $current -ne $previous) { throw 'Unstable toolbar before invocation' }
             $checkingContent = $true
             Invoke-CalendarItem $label
             if ($label -eq 'Распределение') {
-                $null = Wait-CalendarItem $title $button -Enabled $Editor
-                $null = Wait-CalendarItem $archivePlan $button -Enabled $Editor
+                if ($EmptyGrid) {
+                    $null = Wait-CalendarItem 'Календарь пока пуст'
+                    Wait-CalendarItem $archivePlan $button -Gone
+                } else {
+                    $null = Wait-CalendarItem $title $button -Enabled $Editor
+                    $null = Wait-CalendarItem $archivePlan $button -Enabled $Editor
+                }
                 Wait-CalendarItem $day -Gone
             } elseif ($label -eq 'Загрузка специалистов') {
                 Wait-CalendarItem $archivePlan $button -Gone
-                $null = Wait-CalendarItem $employee
-                Assert-CalendarText $expectedLoad
+                if ($EmptyGrid) { $null = Wait-CalendarItem $emptyLoad }
+                else {
+                    $null = Wait-CalendarItem $employee
+                    Assert-CalendarText $expectedLoad
+                }
             } else {
                 $null = Wait-CalendarItem $day
-                $null = Wait-CalendarItem $eventLabel $button -Enabled $Editor
+                if (!$EmptyGrid) { $null = Wait-CalendarItem $eventLabel $button -Enabled $enabled }
                 Test-CalendarHint $Editor
             }
             $checkingContent = $false
@@ -677,16 +715,21 @@ function Test-CalendarToolbar([bool]$Editor) {
                 throw 'Window bounds or DPI changed during the measurement'
             }
             $delta = [math]::Max([math]::Abs($after - $previous),[math]::Abs($after - $initial))
-            $measurement = "calendar toolbar editor=$Editor tab=$label initialY=$initial beforeY=$previous afterY=$after maxDeltaPhysicalPx=$delta DPI=$dpi"
+            $measurement = "calendar toolbar editor=$Editor empty=$EmptyGrid long=$LongList from=$from tab=$label initialY=$initial beforeY=$previous afterY=$after maxDeltaPhysicalPx=$delta DPI=$dpi"
             Write-Host $measurement
             if ($delta * 96 -gt $dpi) {
                 $calendarFailures.Add("Toolbar moved more than one CSS pixel: $measurement")
                 Write-Warning "FAIL $measurement"
             }
             $previous = $after
+            $from = $label
         }
         if ($calendarFailures.Count -eq $failuresBefore) {
-            Write-Host "PASS calendar toolbar editor=$Editor three visible transitions, plan, staff, workload and return to $iso"
+            if ($EmptyGrid -or $LongList) {
+                Write-Host "PASS calendar toolbar editor=$Editor empty=$EmptyGrid long=$LongList six visible transitions, return to $iso"
+            } else {
+                Write-Host "PASS calendar toolbar editor=$Editor three visible transitions, plan, staff, workload and return to $iso"
+            }
         }
     } catch {
         $reason = "calendar toolbar editor=$Editor stage=$stage $($_.Exception.Message)"
@@ -700,7 +743,7 @@ function Test-CalendarToolbar([bool]$Editor) {
     }
 }
 
-function Test-CalendarSession([bool]$Restart, [switch]$Transfer) {
+function Test-CalendarSession([bool]$Restart, [switch]$Transfer, [switch]$EmptyGrid, [switch]$LongList) {
     Assert-CalendarClosed
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $ready = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
@@ -727,6 +770,25 @@ function Test-CalendarSession([bool]$Restart, [switch]$Transfer) {
         }
         Write-Host "PASS calendar original=$PrepareOriginal transfer=$Transfer restart=$Restart revision=$revision PID $($app.Id) $program"
         Open-Calendar $true
+        if ($EmptyGrid -or $LongList) {
+            if ($PrepareOriginal -or $Transfer -or $Restart) { throw 'Unexpected calendar navigation profile' }
+            foreach ($editor in @($true,$false)) {
+                if (!$editor) { Open-Calendar $false }
+                Test-CalendarToolbar $editor -EmptyGrid:$EmptyGrid -LongList:$LongList
+                if ($LongList) {
+                    Invoke-CalendarItem 'Загрузка специалистов'
+                    Assert-CalendarText $expectedLoad
+                    Invoke-CalendarItem 'Следующий месяц'
+                    $null = Wait-CalendarItem $emptyLoad
+                    Invoke-CalendarItem 'Предыдущий месяц'
+                    Assert-CalendarText $expectedLoad
+                    Invoke-CalendarItem 'Календарь'
+                    $null = Wait-CalendarItem '+ ещё 28' $button -Enabled $true
+                    Write-Host "PASS calendar 32 assignments, empty next month and return editor=$editor"
+                }
+            }
+            return
+        }
         if ($PrepareOriginal) {
             New-CalendarPlan
             Invoke-CalendarItem "Подача · $title $employee"
@@ -826,6 +888,87 @@ function Test-CalendarTransfer {
     if ((Read-CalendarSnapshot) -cne $identity[4]) { throw 'Calendar upgrade changed plan or history' }
     Write-Host "PASS calendar transfer 3.2.1 $baseline -> $revision editor and viewer, same ID, payload, times and full history snapshot=$($identity[4])"
 }
+
+# The checked UI-created plan and its history remain read-only. Add 31 synthetic
+# pairs only to fresh SQLite backups in a third, disposable profile.
+$listFixture = @'
+from contextlib import closing
+from pathlib import Path
+import hashlib, json, os, sqlite3, sys, uuid
+
+phase, title, staff, day = sys.argv[1:]
+base = Path(os.environ['RUNNER_TEMP']).resolve(strict=True) / 'qa-upgrade'
+source = base / 'CalendarCheck' / 'ProductData'
+target = base / 'CalendarLists' / 'ProductData'
+if (not __debug__ or phase not in ('prepare', 'verify') or
+        Path(os.environ['SBK_TOOLS_WORKSPACE']).resolve() != target or
+        Path(os.environ['WEBVIEW2_USER_DATA_FOLDER']).resolve() != target.parent / 'BrowserProfile'):
+    raise RuntimeError('Unexpected calendar profile')
+proof = Path('staff/attachments/qa-proof.txt')
+marker = 'Свидетельство № 001. Учебный набор'.encode()
+assert (source / proof).read_bytes() == marker
+assert (target / proof).read_bytes() == marker
+people = {i: str(uuid.uuid4()) for i in range(1, 32)}
+digest = hashlib.sha256()
+for module, expected in [('staff', staff), ('tender-calendar', title)]:
+    src = source / module / 'data.sqlite3'
+    dst = target / module / 'data.sqlite3'
+    assert src.resolve(strict=True) == src and dst.resolve() == dst
+    with closing(sqlite3.connect(src.as_uri() + '?mode=ro', uri=True)) as original:
+        [sample] = original.execute('SELECT title,payload,created_at,updated_at FROM records WHERE archived=0').fetchall()
+        assert sample[0] == expected
+        data = json.loads(sample[1])
+        if module == 'tender-calendar':
+            assert data['submissionDeadline'] == day and len(data['assignments']) == 1
+        if phase == 'prepare':
+            dst.parent.mkdir(exist_ok=True)
+            # Only the staff DB in this brand new profile was copied by Set-CalendarProfile.
+            if module == 'tender-calendar':
+                dst.touch(exist_ok=False)
+            else:
+                assert dst.is_file() and not dst.samefile(src)
+            with closing(sqlite3.connect(dst)) as db, db:
+                original.backup(db)
+                for i, person in people.items():
+                    if module == 'staff':
+                        key, label = person, f'QA Staff {i:02d}'
+                        row = dict(data, fullName=label, documents=[])
+                    else:
+                        key, label = str(uuid.uuid4()), f'QA Plan {i:02d}'
+                        assignment = dict(data['assignments'][0], id=str(uuid.uuid4()), staffId=person)
+                        row = dict(data, procurementTitle=label, assignments=[assignment])
+                    db.execute('INSERT INTO records(id,title,payload,archived,created_at,updated_at) VALUES(?,?,?,0,?,?)',
+                               (key, label, json.dumps(row, ensure_ascii=False), *sample[2:]))
+        with closing(sqlite3.connect(dst.as_uri() + '?mode=ro', uri=True)) as db:
+            assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+            assert db.execute('SELECT count(*) FROM records WHERE archived=0').fetchone() == (32,)
+            history = db.execute('SELECT * FROM history ORDER BY id').fetchall()
+            assert history == original.execute('SELECT * FROM history ORDER BY id').fetchall()
+            records = db.execute('SELECT * FROM records ORDER BY id').fetchall()
+            digest.update(repr((records, history)).encode())
+print(digest.hexdigest())
+'@
+function Read-CalendarListSnapshot([string]$Phase) {
+    Assert-CalendarClosed
+    $digest = python -I -c $listFixture $Phase $title $employee $iso
+    if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^[a-f0-9]{64}$') { throw "Calendar list fixture failed: $Phase" }
+    return $digest
+}
+function Test-CalendarNavigation([switch]$LongList) {
+    $profile = if ($LongList) { 'CalendarLists' } else { 'CalendarEmpty' }
+    $testRoot = Join-Path $base $profile
+    $workspace = Join-Path $testRoot 'ProductData'
+    $browserFolder = Join-Path $testRoot 'BrowserProfile'
+    Set-CalendarProfile -Create
+    if ($LongList) {
+        $digest = Read-CalendarListSnapshot 'prepare'
+        Test-CalendarSession $false -LongList
+        if ((Read-CalendarListSnapshot 'verify') -cne $digest) { throw 'Calendar list records or history changed' }
+        Write-Host "PASS 32 calendar plans and 32 staff, unchanged data and history snapshot=$digest"
+    } else {
+        Test-CalendarSession $false -EmptyGrid
+    }
+}
 try {
     if ($PrepareOriginal) {
         Test-CalendarTransfer
@@ -846,6 +989,11 @@ try {
     Test-CalendarSession $true
     if ((Read-CalendarSnapshot) -cne $first) { throw 'Plan or history changed after restart, cancellation or viewer actions' }
     Write-Host 'PASS calendar after restart id, data, timestamps, history unchanged, SQLite integrity ok'
+    try {
+        Test-CalendarNavigation
+        Test-CalendarNavigation -LongList
+    } finally { Set-CalendarProfile }
+    if ((Read-CalendarSnapshot) -cne $first) { throw 'Navigation checks altered the verified plan or history' }
     if ($calendarFailures.Count) { throw ($calendarFailures -join ', ') }
     Write-Host 'PASS calendar creation hint shown only to editors'
 } finally {
