@@ -67,6 +67,7 @@ jobs:
           fi
           if [[ "$SUITE" == visual_extra ]]; then node scripts/visual_more_ui_smoke.mjs
           else node "scripts/${SUITE}_ui_smoke.mjs"; fi
+          if [[ "$SUITE" == payment ]]; then node scripts/payment_opening_ui_smoke.mjs; fi
 
       - name: Save synthetic before and after screens
         if: startsWith(matrix.suite, 'visual') && always()

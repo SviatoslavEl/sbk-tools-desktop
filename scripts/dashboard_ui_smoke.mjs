@@ -373,7 +373,12 @@ async function run(editor) {
   });
   await back();
   await go(el(".home-open"), "payments", el(".pay-top"));
-  for (const [measure, amount] of [["turnover", "100000,00"], ["overdue", "220000,00"], ["upcoming", "0,00"]]) {
+  const upcoming = el(".home-measure.upcoming");
+  assert.equal(await upcoming.locator("strong").innerText(), "Нет расчёта");
+  assert.equal(await upcoming.isDisabled(), true);
+  assert.match(await upcoming.locator(".home-none").innerText(), /сроки/);
+  assert.match(compact(await el(".dashboard-receipts").innerText()), /Сначаладоговоров·300000,00/);
+  for (const [measure, amount] of [["turnover", "100000,00"], ["overdue", "220000,00"]]) {
     const tile = el(".home-measure." + measure);
     const detail = el(".home-payment-items");
     assert.equal(compact(await tile.locator("strong").innerText()).replace("₽", ""), amount);
@@ -381,14 +386,9 @@ async function run(editor) {
       await detail.waitFor();
       const dlg = page.getByRole("dialog").filter({ has: detail });
       assert.ok(compact(await dlg.locator("h2").first().innerText()).includes(amount));
-      if (measure === "upcoming") {
-        assert.match(await detail.innerText(), /Нет операций/);
-        assert.equal(await detail.locator("button").count(), 0);
-      } else {
-        assert.equal(await detail.locator("button").count(), 1);
-        assert.match(await detail.innerText(), /00042/);
-        assert.ok(compact(await detail.innerText()).includes(amount));
-      }
+      assert.equal(await detail.locator("button").count(), 1);
+      assert.match(await detail.innerText(), /00042/);
+      assert.ok(compact(await detail.innerText()).includes(amount));
     });
     if (measure === "turnover") await paymentDetail(detail.locator("button"));
     else await check(el(".dialog-header button.icon-button"), "закрыть расшифровку", () => hide(detail));
@@ -577,7 +577,8 @@ async function run(editor) {
           assert.match(await task.innerText(), /00042/);
           assert.equal(await el(".home-tasks-clear").count(), 0);
         } else {
-          assert.match(await el(".home-tasks-clear").innerText(), /В этой группе нет задач/);
+          // The fixture still includes a payment whose acceptance date is missing.
+          assert.match(await el(".home-tasks-clear").innerText(), /По доступным данным задач на этот срок нет/);
         }
       });
     }

@@ -1,14 +1,96 @@
 import { isDate } from "./calendar";
 import { documentGroups, sum } from "./obligations";
-import { defaultPlan, documentsAt, operationsAt, termsAt } from "./terms";
-import type { Allocation, ContractRecord, Operation, PaymentPlan, Terms } from "./types";
+import { defaultPlan, documentsAt, openingDateFor, operationsAt, termsAt } from "./terms";
+import type {
+  Allocation,
+  ContractRecord,
+  ContractResult,
+  OpeningAllocation,
+  Operation,
+  PaymentPlan,
+  Terms,
+} from "./types";
 
 const money = (x: number) => Number.isSafeInteger(x) && x >= 0;
+
+/** A shared receipt can be part of the opening balance on one contract
+ * and new turnover on another. Changing just the stage is immaterial. */
+export function changedOpeningShares(
+  before: Operation,
+  after: Operation,
+  planFor: (id: string) => PaymentPlan | undefined,
+) {
+  const amounts = (op: Operation) => {
+    const totals = new Map<string, number>();
+    for (const part of op.allocations) {
+      const legacy = planFor(part.contractId)?.legacy;
+      if (legacy?.paidAmount && legacy.asOf && op.date <= legacy.asOf)
+        totals.set(part.contractId, (totals.get(part.contractId) ?? 0) + part.amount);
+    }
+    return totals;
+  };
+  const old = before.replacesOpening ? amounts(before) : new Map<string, number>();
+  const next = amounts(after);
+  return [...new Set([...old.keys(), ...next.keys()])]
+    .map((id) => ({ id, from: old.get(id) ?? 0, to: next.get(id) ?? 0 }))
+    .filter(({ from, to }) => from !== to);
+}
 const uniqueIds = (rows: { id: string }[]) =>
   rows.every((row) => row.id?.trim()) && new Set(rows.map((r) => r.id)).size === rows.length;
 const validDate = (date: string | undefined) => !date || isDate(date);
 const amount = (rows: { amount: number }[]) => sum(rows, (row) => row.amount);
 const percent = (x: number) => x >= 0 && x <= 100 && Number.isFinite(x);
+
+// Journal entries may have a line or a stage without the other reference.
+// Such a share still uses the corresponding budget once, including refunds.
+export function openingBudget({ terms, flows }: Pick<ContractResult, "terms" | "flows">) {
+  const stages = new Map(terms.stages.map((s) => [s.id, s.amount]));
+  const lines = new Map(terms.lines.map((l) => [l.id, l.amount]));
+  const parts = new Map<string, number>();
+  const pair = (line: string, stage: string) => JSON.stringify([line, stage]);
+  function subtract(map: Map<string, number>, key: string, value: number) {
+    map.set(key, (map.get(key) ?? 0) - value);
+  }
+  for (const line of terms.lines)
+    for (const part of line.parts) subtract(parts, pair(line.id, part.stageId), -part.amount);
+  function reserve({ lineId, stageId }: Pick<Allocation, "lineId" | "stageId">, value: number) {
+    if (lineId) subtract(lines, lineId, value);
+    if (stageId) subtract(stages, stageId, value);
+    if (lineId && stageId) subtract(parts, pair(lineId, stageId), value);
+  }
+  for (const flow of flows) reserve(flow.allocation, flow.amount);
+  const available = (lineId: string, stageId: string) =>
+    Math.max(0, Math.min(lines.get(lineId) ?? 0, stages.get(stageId) ?? 0, parts.get(pair(lineId, stageId)) ?? 0));
+  return { reserve, available };
+}
+
+export function openingFits(
+  result: Pick<ContractResult, "terms" | "flows">,
+  allocations: OpeningAllocation[],
+): boolean {
+  if (!allocations.length) return true;
+  if (!result.terms.approved) return false;
+  const budget = openingBudget(result);
+  const seen = new Set<string>();
+  for (const part of allocations) {
+    const key = JSON.stringify([part.lineId, part.stageId]);
+    if (
+      seen.has(key) ||
+      !money(part.amount) ||
+      !part.amount ||
+      part.amount > budget.available(part.lineId, part.stageId)
+    )
+      return false;
+    seen.add(key);
+    budget.reserve(part, part.amount);
+  }
+  return true;
+}
+
+export function checkOpeningAllocations(result: ContractResult) {
+  if (!openingFits(result, result.plan.legacy?.allocations ?? []))
+    throw Error("Сумма распределения сальдо превышает остаток по утверждённому графику или этапу.");
+}
 
 function validateTerms(terms: Terms, issues: Set<string>) {
   const { approved, stages, lines } = terms;
@@ -82,10 +164,26 @@ function validateTerms(terms: Terms, issues: Set<string>) {
   }
 }
 
+export function openingDateIssue(plan: PaymentPlan) {
+  if (!validDate(plan.legacy?.asOf)) return "Проверьте дату входящего сальдо.";
+  if (plan.legacy?.paidAmount && plan.legacy.asOf && !openingDateFor(plan))
+    return "Дата входящего сальдо не может быть раньше даты фактической оплаты из исходной карточки.";
+}
+
 export function validatePlan(plan: PaymentPlan): string[] {
   const issues = new Set<string>();
   if (!plan.versions.length || !uniqueIds(plan.versions)) issues.add("Укажите уникальную версию условий.");
-  if (!validDate(plan.reconciledAt) || !validDate(plan.legacy?.asOf)) issues.add("Проверьте дату сверки.");
+  if (!validDate(plan.reconciledAt)) issues.add("Проверьте дату сверки.");
+  const dateIssue = openingDateIssue(plan);
+  if (dateIssue) issues.add(dateIssue);
+  if (
+    plan.reconciled &&
+    plan.reconciledAt &&
+    plan.legacy?.paidAmount &&
+    plan.legacy.asOf &&
+    plan.legacy.asOf > plan.reconciledAt
+  )
+    issues.add("Дата сверки не может быть раньше даты входящего сальдо.");
   if (
     plan.legacy &&
     (!money(plan.legacy.paidAmount) ||
@@ -118,6 +216,23 @@ export function validatePlan(plan: PaymentPlan): string[] {
     }
   }
   const terms = termsAt(plan, "9999-12-31");
+  const legacy = plan.legacy;
+  if (legacy?.allocations?.length) {
+    if (!isDate(legacy.asOf) || !terms?.approved)
+      issues.add("Для распределения сальдо укажите дату и утвердите график.");
+    if (amount(legacy.allocations) > legacy.paidAmount - (legacy.replaced ?? 0))
+      issues.add("Распределено больше суммы входящего сальдо.");
+    const assigned = new Set<string>();
+    for (const part of legacy.allocations) {
+      const key = JSON.stringify([part.lineId, part.stageId]);
+      if (assigned.has(key)) issues.add("Повтор распределения сальдо на одну строку и этап.");
+      assigned.add(key);
+      const line = terms?.lines.find((l) => l.id === part.lineId);
+      const limit = amount(line?.parts.filter((p) => p.stageId === part.stageId) ?? []);
+      if (!money(part.amount) || !part.amount || part.amount > limit)
+        issues.add("Проверьте строку графика, этап и сумму распределения сальдо.");
+    }
+  }
   if (terms?.approved) {
     const { accepted } = documentGroups(documentsAt(plan.documents, "9999-12-31"));
     for (const stage of terms.stages) {
@@ -266,8 +381,11 @@ export function validateOperations(operations: Operation[], records: ContractRec
     if (parties.size > 1) issues.add("Разделить платёж можно только между договорами одного плательщика и получателя.");
   }
   for (const [id, value] of restored) {
-    if (value < 0 || value > byContract.get(id)!.plan.legacy!.paidAmount)
+    const legacy = byContract.get(id)!.plan.legacy!;
+    if (value < 0 || value > legacy.paidAmount)
       issues.add("Сумма операций, заменяющих входящее сальдо, выходит за его пределы.");
+    else if (amount(legacy.allocations ?? []) > legacy.paidAmount - value)
+      issues.add("Сумма уже распределена по этапам. Сначала уменьшите распределение сальдо.");
   }
   for (const [id, rows] of refunds) {
     const source = byId.get(id);

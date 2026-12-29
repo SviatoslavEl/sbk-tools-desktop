@@ -406,6 +406,7 @@ describe("Распределения, исправления, сверка", () 
       paymentStatus: "Частично оплачено",
     });
     expect(virtual.legacy?.asOf).toBeUndefined();
+    expect(virtual.versions[0].approved).toBe(false);
     expect(read()).toMatchObject({ paid: 0, paidPct: null, overdue: 0, turnover: 0, needsReview: true });
     expect(read().lastPayment).toBeUndefined();
     expect(defaultPlan(r)).toEqual(virtual);
@@ -413,6 +414,10 @@ describe("Распределения, исправления, сверка", () 
     r.payload.payments = virtual;
     virtual.reconciled = true;
     virtual.legacy!.asOf = "2026-12-11";
+    expect(read().receiptsChecked).toBe(false);
+    virtual.reconciledAt = "2026-12-25";
+    expect(read()).toMatchObject({ paid: 30_000_000, receiptsChecked: true, paidPct: null, base: 0 });
+    virtual.versions[0].approved = true;
     expect(read("2026-12-10").paidPct).toBeNull();
     expect(read()).toMatchObject({ paid: 30_000_000, paidPct: 30, turnover: 0, unallocated: 30_000_000 });
     operations.push(...journal);
@@ -455,6 +460,8 @@ describe("Версии, валюта и охват", () => {
     const { r, read } = data();
     delete r.payload.payments;
     r.payload.ourShareAmount = 0;
+    expect(read().terms).toMatchObject({ amount: 100_000_000, approved: false });
+    r.payload.paidAmount = 0;
     expect(read().base).toBe(100_000_000);
     r.payload.ourShareAmount = 100_000;
     expect(read().terms).toMatchObject({ approved: false, amount: 10_000_000 });
@@ -505,6 +512,9 @@ describe("Версии, валюта и охват", () => {
     plan.documents = [];
     delete unknown.payload.payments;
     records.push(other, unknown);
+    // An opening amount with no saved schedule still needs explicit approval.
+    expect(snapshot().totals[0]).toMatchObject({ base: 150_000_000, checked: 2, paidPct: 20 });
+    unknown.payload.paidAmount = 0;
     expect(snapshot().totals[0]).toMatchObject({
       base: 250_000_000,
       count: 3,

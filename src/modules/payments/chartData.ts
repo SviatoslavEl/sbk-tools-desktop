@@ -1,4 +1,5 @@
 import { summarize } from "./engine";
+import { reportAmounts } from "./insights";
 import { client, company, dateText, title, type Drill } from "./selection";
 import { aging, series } from "./series";
 import type { ContractResult, Snapshot } from "./types";
@@ -66,16 +67,10 @@ function measures(contracts: ContractResult[], source: "money" | "rates"): Chart
   }
   // Bank movements exist before reconciliation. Only confirmed balances can
   // establish how much is still due, including the amount past due.
-  const paidKnown = total.checked || contracts.some((c) => c.flows.length || c.paid !== 0);
   return {
-    paid: paidKnown ? total.paid : null,
-    remaining: total.checked ? total.remaining : null,
-    overdue: total.checked ? total.overdue : null,
-    turnover: total.turnover,
-    upcoming: total.checked ? total.upcoming : null,
+    ...reportAmounts(total),
     billed: total.billed,
     base: total.base || null,
-    excess: total.checked ? total.excess : null,
   };
 }
 
@@ -90,12 +85,12 @@ export function chartRows(
 ): ChartRow[] {
   const included = snapshot.contracts.filter((c) => !c.excluded);
   if (!included.length || included.some((c) => c.currency !== included[0].currency)) return [];
-  const checked = included.some((c) => c.paidPct !== null);
+  const { overdue, upcoming } = reportAmounts(snapshot.totals[0]);
   if (source === "flow") {
     return series(snapshot, currentPlan, monthly).map(({ label, start, end, plan, fact, forecast }) => ({
       id: start,
       label,
-      values: { plan, fact, forecast: checked ? forecast : null },
+      values: { plan, fact, forecast: upcoming !== null || forecast ? forecast : null },
       drill: { kind: "period", start, end, currentPlan, title: dateText(start) + " — " + dateText(end) },
     }));
   }
@@ -103,7 +98,7 @@ export function chartRows(
     return aging(snapshot).map(({ label, amount, count }, age) => ({
       id: String(age),
       label,
-      values: { amount: checked ? amount : null, count: checked ? count : null },
+      values: { amount: overdue !== null ? amount : null, count: overdue !== null ? count : null },
       drill: { kind: "aging", age, title: "Просрочка · " + label + " дн." },
     }));
   }

@@ -2,7 +2,7 @@ import { paymentProjection } from "./paymentGuard";
 import type { ContractData } from "./types";
 
 import { todayIso } from "../payments/calendar";
-import { termsAt } from "../payments/terms";
+import { receiptsAt, termsAt } from "../payments/terms";
 import { currencyLabel } from "./contractAmount";
 
 export function cents(value?: number | null): number | null {
@@ -94,8 +94,7 @@ export function confirmedPaymentBase(item:ContractData, date?:string) {
   const terms=termsAt(plan,day);
   if (!terms?.approved || terms.amount<=0 || !Number.isSafeInteger(terms.amount) || !terms.currency ||
       (item.currency && item.currency.trim().toUpperCase() !== terms.currency) ||
-      !plan.reconciled || (plan.reconciledAt && plan.reconciledAt>day) ||
-      (plan.legacy?.paidAmount && (!plan.legacy.asOf || plan.legacy.asOf>day))) return null;
+      !receiptsAt(plan,day).checked) return null;
   return terms.amount;
 }
 

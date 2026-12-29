@@ -10,7 +10,7 @@ fn sample() -> Report {
     serde_json::from_value(serde_json::json!({
         "title":"Контроль оплат", "date":"2026-12-25", "from":"2026-12-01", "to":"2026-12-31","currency":"RUB",
         "filters":"Все договоры","coverage":"Сверено 1 из 1", "currentPlan":false,
-        "turnover":10000000,"remaining":70000000,"overdue":22000000,"upcoming":0,"billed":40000000,
+        "turnover":10000000,"received":30000000,"remaining":70000000,"overdue":22000000,"upcoming":0,"billed":40000000,
         "progress":0.7,"accepted":0.4,"paid":0.3,
         "timeline":[{"label":"Декабрь","plan":32000000,"fact":10000000,"forecast":0}],
         "aging":[empty,overdue,empty,empty,empty], "actions":[{"label":"Договор","action":"Уточнить оплату","amount":22000000}],
@@ -51,7 +51,7 @@ fn verify_book(path: &Path, report: &Report) {
     assert_eq!(summary[(0, 0)].to_string(), report.title);
     assert_eq!(summary[(1, 1)].as_date().unwrap().to_string(), report.date);
     for (col, expected) in [
-        report.turnover,
+        Some(report.turnover),
         report.remaining,
         report.overdue,
         report.upcoming,
@@ -60,10 +60,16 @@ fn verify_book(path: &Path, report: &Report) {
     .enumerate()
     {
         assert_eq!(
-            (summary[(4, col * 3)].as_f64().unwrap() * 100.0).round() as i64,
+            summary[(4, col * 3)]
+                .as_f64()
+                .map(|n| (n * 100.0).round() as i64),
             expected
         );
     }
+    assert_eq!(
+        summary[(8, 3)].as_f64().map(|n| (n * 100.0).round() as i64),
+        report.received
+    );
     for (col, expected) in [report.progress, report.accepted, report.paid]
         .into_iter()
         .enumerate()
@@ -121,6 +127,41 @@ fn verify_book(path: &Path, report: &Report) {
         assert!(text.contains(SOURCE) && !text.contains("#REF!"));
         assert!(text.contains("<c:numCache>") && text.contains("<c:pt idx=\"0\">"));
     }
+}
+
+#[test]
+fn opening_balance_is_not_turnover_or_zero_debt_in_a_draft_schedule() {
+    let path = std::env::temp_dir().join(format!("payment-{}.xlsx", Uuid::new_v4()));
+    let mut report = sample();
+    report.received = Some(5_000_000);
+    report.turnover = 0;
+    report.timeline[0].fact = 0;
+    report.timeline[0].plan = 0;
+    report.paid = None;
+    report.remaining = None;
+    report.overdue = None;
+    report.upcoming = None;
+    report.coverage_note = "Сверено по 30.11.2026 · График в черновике".into();
+    save_book(&report, &path, || Ok(())).unwrap();
+    let mut book = open_workbook_auto(&path).unwrap();
+    let summary = book.worksheet_range("Сводка").unwrap();
+    assert_eq!(summary[(4, 0)].as_f64(), Some(0.0));
+    assert_eq!(summary[(8, 3)].as_f64(), Some(50_000.0));
+    assert_eq!(
+        summary[(8, 6)].get_string(),
+        Some(report.coverage_note.as_str())
+    );
+    for cell in [(4, 3), (4, 6), (4, 9), (6, 6)] {
+        assert_eq!(summary[cell].get_string(), Some("—"));
+    }
+    let data = book.worksheet_range(SOURCE).unwrap();
+    assert_eq!(data[(1, 2)].as_f64(), Some(0.0));
+    for col in [3, 6, 7] {
+        assert!(data[(1, col)].is_empty());
+    }
+    assert!(xml(&path, "xl/charts/chart2.xml").contains("Недостаточно данных"));
+    drop(book);
+    fs::remove_file(path).unwrap();
 }
 
 #[test]

@@ -42,11 +42,14 @@ pub(crate) struct Report {
     to: String,
     filters: String,
     coverage: String,
+    #[serde(default)]
+    coverage_note: String,
     current_plan: bool,
     turnover: i64,
-    remaining: i64,
-    overdue: i64,
-    upcoming: i64,
+    received: Option<i64>,
+    remaining: Option<i64>,
+    overdue: Option<i64>,
+    upcoming: Option<i64>,
     billed: i64,
     progress: Option<f64>,
     accepted: Option<f64>,
@@ -160,14 +163,19 @@ fn data_sheet(book: &mut Workbook, report: &Report) -> Result<(), XlsxError> {
             .into_iter()
             .enumerate()
         {
+            if c == 2 && report.upcoming.is_none() && v == 0 {
+                continue;
+            }
             ws.write_number_with_format(row, c as u16 + 1, major(v)?, &money)?;
         }
     }
     for (n, item) in report.aging.iter().enumerate() {
         let row = (n + 1) as u32;
-        ws.write_string_with_format(row, 5, &item.label, &body())?
-            .write_number_with_format(row, 6, major(item.amount)?, &money)?
-            .write_number_with_format(row, 7, item.count as f64, &body())?;
+        ws.write_string_with_format(row, 5, &item.label, &body())?;
+        if report.overdue.is_some() {
+            ws.write_number_with_format(row, 6, major(item.amount)?, &money)?
+                .write_number_with_format(row, 7, item.count as f64, &body())?;
+        }
     }
     ws.autofilter(0, 0, report.timeline.len() as u32, 3)?;
     Ok(())
@@ -234,13 +242,13 @@ fn charts(ws: &mut Worksheet, report: &Report) -> Result<(), XlsxError> {
         .set_categories((SOURCE, 1, 5, 5, 5))
         .set_values((SOURCE, 1, 6, 5, 6))
         .set_format(ChartSolidFill::new().set_color(CORAL));
-    aging
-        .title()
-        .set_name(if report.aging.iter().all(|a| a.amount == 0) {
-            "Просроченных платежей нет"
-        } else {
-            "Просрочено по срокам, дней"
-        });
+    aging.title().set_name(if report.overdue.is_none() {
+        "Недостаточно данных для расчёта просрочки"
+    } else if report.aging.iter().all(|a| a.amount == 0) {
+        "По известным срокам просрочек нет"
+    } else {
+        "Просрочено по срокам, дней"
+    });
     aging.legend().set_hidden();
     let peak = report
         .aging
@@ -274,7 +282,7 @@ fn summary(book: &mut Workbook, report: &Report) -> Result<(), XlsxError> {
                 2 => 36,
                 4 | 6 => 32,
                 7 => 27,
-                8 => 6,
+                8 => 52,
                 9..=21 => 20,
                 22 => 9,
                 23 => 27,
@@ -316,14 +324,14 @@ fn summary(book: &mut Workbook, report: &Report) -> Result<(), XlsxError> {
     )?;
     ws.merge_range(2, 0, 2, 11, &report.filters, &note)?;
     for (i, (label, amount)) in [
-        ("Поступило за период", report.turnover),
+        ("Поступило за период", Some(report.turnover)),
         ("Осталось по договорам", report.remaining),
         ("Просрочено", report.overdue),
         ("К получению за 30 дней", report.upcoming),
-        ("Выполнено", 0),
-        ("Принято", 0),
-        ("Оплачено", 0),
-        ("Выставлено к оплате", report.billed),
+        ("Выполнено", None),
+        ("Принято", None),
+        ("Оплачено, %", None),
+        ("Выставлено к оплате", Some(report.billed)),
     ]
     .into_iter()
     .enumerate()
@@ -335,22 +343,22 @@ fn summary(book: &mut Workbook, report: &Report) -> Result<(), XlsxError> {
             4 => report.progress,
             5 => report.accepted,
             6 => report.paid,
-            _ => Some(major(amount)?),
+            _ => amount.map(major).transpose()?,
         };
         let fmt = value
             .clone()
             .set_num_format(if (4..=6).contains(&i) { RATIO } else { MONEY })
-            .set_font_color(if i == 2 && amount > 0 { CORAL } else { GREEN });
+            .set_font_color(if i == 2 && amount.is_some_and(|v| v > 0) {
+                CORAL
+            } else {
+                GREEN
+            });
         ws.merge_range(
             row + 1,
             col,
             row + 1,
             col + 2,
-            if metric.is_none() {
-                "Нет данных"
-            } else {
-                ""
-            },
+            if metric.is_none() { "—" } else { "" },
             &fmt,
         )?;
         if let Some(number) = metric {
@@ -381,6 +389,14 @@ fn summary(book: &mut Workbook, report: &Report) -> Result<(), XlsxError> {
         .merge_range(7, 3, 7, 5, "", &amount)?
         .write_formula_with_format(7, 3, delta, &amount)?
         .merge_range(7, 6, 7, 11, &report.coverage, &note)?;
+    ws.merge_range(8, 0, 8, 2, "С начала договоров", &cap)?
+        .merge_range(8, 3, 8, 5, "", &amount)?
+        .merge_range(8, 6, 8, 11, &report.coverage_note, &note)?;
+    if let Some(received) = report.received {
+        ws.write_number_with_format(8, 3, major(received)?, &amount)?;
+    } else {
+        ws.write_string_with_format(8, 3, "—", &amount)?;
+    }
     charts(ws, report)?;
     ws.merge_range(23, 0, 23, 11, "Приоритетные действия", &band(GREEN))?;
     if report.actions.is_empty() {

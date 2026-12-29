@@ -1,7 +1,7 @@
 import { daysBetween } from "./calendar";
 import { weightedParts, formatMoney } from "./money";
 import { resolveDue } from "./schedule";
-import type { Basis, Flow, Line, LineResult, Part, StageResult, Terms } from "./types";
+import type { Basis, Flow, Line, LineResult, OpeningAllocation, Part, StageResult, Terms } from "./types";
 
 export function sum<T>(items: T[], value: (item: T) => number) {
   return items.reduce((total, item) => total + value(item), 0);
@@ -118,6 +118,8 @@ export function buildLines(
   flows: Flow[],
   checked: boolean,
   unmatched: number,
+  opening: OpeningAllocation[] = [],
+  allocationAction = "Распределить поступление",
 ): LineResult[] {
   const { accepted, invoices } = documentGroups(docs);
   const advance = terms.lines.some((l) => l.rule?.events.includes("advance"))
@@ -128,6 +130,10 @@ export function buildLines(
   const lineIds = new Set(terms.lines.map((l) => l.id));
   const assigned = new Map<string, number>(),
     byStage = new Map<string, number>();
+  // A share of the opening balance pays down a line without providing
+  // a bank transaction date for advance-triggered payment terms.
+  for (const part of opening)
+    assigned.set(part.lineId, (assigned.get(part.lineId) ?? 0) + part.amount);
   for (const { allocation, amount } of flows) {
     if (allocation.lineId && lineIds.has(allocation.lineId)) {
       const key = allocation.lineId;
@@ -197,7 +203,7 @@ export function buildLines(
       ? ""
       : change?.action ||
         (needsAllocation
-          ? "Распределить поступление"
+          ? allocationAction
           : !checked
             ? "Сверить поступления"
             : overdue
@@ -234,14 +240,14 @@ export function buildLines(
   });
 }
 
-export function distributeOverdue(stages: StageResult[], lines: LineResult[], flows: Flow[]) {
+export function distributeOverdue(stages: StageResult[], lines: LineResult[], flows: Flow[], opening: OpeningAllocation[] = []) {
   const byId = new Map(stages.map((s) => [s.id, s]));
   for (const line of lines) {
     if (!line.overdue) continue;
     const weights = line.parts.map((p) =>
       Math.max(
         0,
-        p.amount -
+        p.amount - sum(opening, (a) => a.lineId === line.id && a.stageId === p.stageId ? a.amount : 0) -
           sum(flows, (f) => (f.allocation.lineId === line.id && f.allocation.stageId === p.stageId ? f.amount : 0)),
       ),
     );

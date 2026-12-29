@@ -6,9 +6,11 @@ import { savePaymentChanges, type ReceiptRequest } from "../../lib/storage";
 import type { ContractData } from "../contracts/types";
 import type { CompanyDirectoryData } from "../contracts/companies";
 import { parseMoney } from "./money";
-import { todayIso } from "./calendar";
+import { isDate, todayIso } from "./calendar";
 import { calculatePayments, compatible, defaultPlan, validateOperations, validatePlan } from "./engine";
-import type { Change, ContractRecord, Ledger, PaymentQuery, Commit } from "./types";
+import { changedOpeningShares, checkOpeningAllocations, openingDateIssue } from "./invariants";
+import { reconcilePlan } from "./terms";
+import type { Allocation, Change, ContractRecord, Ledger, PaymentPlan, PaymentQuery, Commit } from "./types";
 
 export const EMPTY_LEDGER: Ledger = { operations: [], audit: [], revision: 0 };
 const noRecords: ContractRecord[] = [];
@@ -37,6 +39,20 @@ export function invalidOpening(record: ContractRecord) {
   return amount == null || amount < 0;
 }
 
+// Only the saved plan can attest to an earlier check. Older forms may send
+// just the current date, so rebuild the list rather than dropping past checks.
+function preserveReconciliations(previous: PaymentPlan, plan: PaymentPlan, today: string): PaymentPlan {
+  const date = plan.reconciledAt;
+  if ((date && date > today) || (plan.legacy?.asOf && plan.legacy.asOf > today))
+    throw Error("Дата сверки и дата сальдо не могут быть позже сегодняшнего дня.");
+  if (plan.reconciled && !date && previous.reconciledAt) throw Error("Укажите дату сверки поступлений.");
+  const { priorReconciliations } = reconcilePlan(previous, plan.legacy?.asOf ?? "", plan.reconciled, date ?? "");
+  const approved = new Set(priorReconciliations);
+  if (plan.priorReconciliations?.some((d) => !approved.has(d)))
+    throw Error("Даты прежних сверок не совпадают с историей карточки.");
+  return { ...plan, priorReconciliations };
+}
+
 /** Never project the current report filter or a historic balance into the live contract. */
 export function prepareChange(
   root: string,
@@ -49,6 +65,8 @@ export function prepareChange(
     affected = new Set([...Object.keys(change.plans ?? {}), ...Object.keys(change.documents ?? {})]);
   const all = new Map(ledger.operations.map((o) => [o.id, o]));
   const seen = new Set<string>();
+  const movedCutoffs = new Map<string, string | undefined>();
+  const redistributed = new Set<string>();
   for (const op of operations) {
     if (!op.id || seen.has(op.id)) throw Error("Операция повторяется в одном пакете.");
     seen.add(op.id);
@@ -65,10 +83,35 @@ export function prepareChange(
       );
     if (change.source === "migration" && record.payload.payments)
       throw Error("Карточка уже перенесена. Обновите список.");
-    const plan = change.plans?.[record.id] ?? record.payload.payments ?? defaultPlan(record);
+    let plan = change.plans?.[record.id] ?? record.payload.payments ?? defaultPlan(record);
+    if (change.plans?.[record.id])
+      plan = preserveReconciliations(record.payload.payments ?? defaultPlan(record), plan, date);
     if (change.plans?.[record.id] && change.source !== "migration") {
       const issues = validatePlan(plan);
       if (issues.length) throw Error(issues.join(" "));
+      const old = record.payload.payments?.legacy;
+      const opening = plan.legacy;
+      if (
+        old &&
+        (
+          [
+            "paidAmount",
+            "paymentActualDate",
+            "paymentPlannedDate",
+            "paymentStatus",
+            "actsStatus",
+            "source",
+            "replaced",
+          ] as const
+        ).some((key) => old[key] !== opening?.[key])
+      )
+        throw Error("Исходные данные входящего сальдо изменены. Обновите карточку.");
+      if (opening?.paidAmount && old?.asOf !== opening.asOf) movedCutoffs.set(record.id, old?.asOf);
+      if (opening?.allocations?.length && JSON.stringify(opening.allocations) !== JSON.stringify(old?.allocations))
+        redistributed.add(record.id);
+    } else {
+      const dateIssue = openingDateIssue(plan);
+      if (dateIssue) throw Error(dateIssue);
     }
     const documents = change.documents?.[record.id] ?? record.payload.documents;
     return { ...record, payload: { ...record.payload, payments: plan, documents } };
@@ -91,6 +134,42 @@ export function prepareChange(
   // Archived peers retain their shares in the journal. They may not be reassigned from this view.
   const ops = [...all.values()];
   if (change.source !== "migration") {
+    // The replacement flag belongs to the whole receipt, but each contract
+    // has its own cutoff. Protect historical assignments and both versions
+    // of a receipt edited in this transaction, without summing them twice.
+    if (movedCutoffs.size) {
+      for (const op of [...ledger.operations, ...operations]) {
+        if (op.cancelled) continue;
+        const crossed = ({ contractId }: Allocation) => {
+          const previous = movedCutoffs.get(contractId);
+          if (!isDate(previous)) return false;
+          const cutoff = byId.get(contractId)?.payload.payments?.legacy?.asOf;
+          const withinOpening = op.date <= previous;
+          return !isDate(cutoff) || (withinOpening ? op.date > cutoff : op.date <= cutoff);
+        };
+        if (op.allocations.some(crossed) || op.history?.some((h) => h.allocations.some(crossed)))
+          throw Error(
+            "Нельзя перенести дату сальдо через дату операции. Для новой сверки измените только дату сверки.",
+          );
+      }
+    }
+    for (const prior of ledger.operations) {
+      if (!seen.has(prior.id) || prior.cancelled || change.confirmedOpeningReallocation === prior.id) continue;
+      if (changedOpeningShares(prior, all.get(prior.id)!, (id) => byId.get(id)?.payload.payments).length)
+        throw Error("Подтвердите изменение долей входящего сальдо по договорам.");
+    }
+    for (const op of ops) {
+      if (op.cancelled) continue;
+      for (const { contractId } of op.allocations) {
+        if (!seen.has(op.id) && !movedCutoffs.has(contractId)) continue;
+        const opening = byId.get(contractId)?.payload.payments?.legacy;
+        if (!opening?.paidAmount) continue;
+        if (!isDate(opening.asOf) || opening.asOf > date)
+          throw Error("Сначала укажите дату входящего сальдо и сверьте поступления.");
+        if (op.date <= opening.asOf && !op.replacesOpening)
+          throw Error("Подтвердите, что операция уже входила в сальдо, или проверьте дату сальдо.");
+      }
+    }
     const issues = validateOperations(ops, next);
     if (issues.length) throw Error(issues.slice(0, 5).join(" "));
   }
@@ -107,6 +186,7 @@ export function prepareChange(
     operations,
     records: updated.map(({ id, updatedAt, payload }) => {
       const result = results.get(id);
+      if (result && redistributed.has(id)) checkOpeningAllocations(result);
       const fields: Partial<ContractData> = {
         ...(result && change.source !== "migration" ? compatible(result) : {}),
         payments: payload.payments,

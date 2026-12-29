@@ -36,7 +36,8 @@ describe("Контроль оплат · отчёт и данные", () => {
       overdue: 22_000_000,
       remaining: 70_000_000,
       turnover: 10_000_000,
-      upcoming: 0,
+      upcoming: null,
+      coverageNote: expect.stringContaining("по известным срокам"),
     });
     expect(
       buildTaskQueue([], records, [], new Date("2026-12-25T05:00:00Z"), s.contracts, "Europe/Moscow").filter(

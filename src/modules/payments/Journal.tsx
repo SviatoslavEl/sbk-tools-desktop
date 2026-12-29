@@ -2,6 +2,8 @@ import { selectableCell } from "../../components/selectableCell";
 import { useMemo, useState } from "react";
 import { useViewState } from "../../hooks/useViewState";
 import { dateText, title, percent } from "./selection";
+import { coverageNote } from "./insights";
+import { openingDateFor } from "./terms";
 import { formatMoney } from "./money";
 import type { ViewActions } from "./Overview";
 import type { ContractResult, Ledger, Operation } from "./types";
@@ -101,7 +103,7 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
               const price = registerPrice(c);
               const legacy = c.plan.legacy;
               const oldPaid =
-                !c.excluded && c.paidPct === null && legacy && !legacy.asOf && legacy.paidAmount > 0
+                !c.excluded && c.paidPct === null && legacy && !openingDateFor(c.plan) && legacy.paidAmount > 0
                   ? legacy.paidAmount
                   : null;
               const late = c.lines.filter((l) => l.overdue > 0).length;
@@ -140,6 +142,12 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                     {c.groupTotal != null && <small>Заказы {m(c.groupTotal)}</small>}
                   </td>
                   <td className="pay-register-progress">
+                    {!c.excluded && c.paidKnown && (
+                      <div className="pay-register-source">
+                        <small>С начала договора</small>
+                        <strong>{m(c.paid)}</strong>
+                      </div>
+                    )}
                     {oldPaid !== null && (
                       <div className="pay-register-source">
                         <small>Оплачено по карточке</small>
@@ -156,13 +164,13 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                         <dd>{c.paidPct === null ? "—" : percent(c.paidPct)}</dd>
                       </dl>
                     )}
-                    <small>
-                      {c.excluded ? "Вне итога" : c.needsReview ? "На сверку" : c.record.payload.actsStatus}
-                    </small>
+                    <small>{c.excluded ? "Вне итога" : c.reconciliationStatus}</small>
+                    {!c.excluded && !c.terms.approved && <small>График в черновике</small>}
                   </td>
                   <td className="num pay-register-remaining" data-label="Осталось">
                     {c.paidPct === null ? "Нет данных" : m(c.remaining)}
-                    {c.excess > 0 && <small>Переплата {m(c.excess)}</small>}
+                    {c.paidPct !== null && c.excess > 0 && <small>Переплата {m(c.excess)}</small>}
+                    {c.paidPct == null && !c.excluded && <small>{c.calculationNote}</small>}
                   </td>
                   <td className="pay-register-due" data-label="Ближайший срок">
                     {dateText(c.nextDue)}
@@ -173,7 +181,8 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                     )}
                   </td>
                   <td className={"num pay-register-overdue" + (c.overdue ? " pay-late" : "")} data-label="Просрочено">
-                    {c.paidPct == null ? "На сверку" : m(c.overdue)}
+                    {c.overdueKnown || c.overdue ? m(c.overdue) : c.receiptsChecked ? "Нет расчёта" : "На сверку"}
+                    {!c.overdueKnown && c.paidPct !== null && <small>{c.calculationNote}</small>}
                     {c.firstOverdue && <small>срок {dateText(c.firstOverdue)}</small>}
                   </td>
                   <td className="pay-register-action">
@@ -216,6 +225,8 @@ export function Journal({ snapshot: s, ledger, open, edit, importFile, migration
   const [review, toggle] = useState(false);
   const [allTime, setTime] = useViewState("payment.allTime", false);
   const index = useMemo(() => new Map(s.contracts.filter((c) => !c.excluded).map((c) => [c.id, c])), [s]);
+  const withOpening = s.contracts.some((c) => !c.excluded && c.plan.legacy?.paidAmount);
+  const total = s.totals[0];
   const visible = useMemo(
     () =>
       s.operations
@@ -261,6 +272,12 @@ export function Journal({ snapshot: s, ledger, open, edit, importFile, migration
           <input type="checkbox" checked={review} onChange={() => toggle(!review)} /> Требуют распределения
         </label>
       </div>
+      {withOpening && total?.currency && (
+        <div className="pay-overline">
+          {!!total.paidKnown && <strong>С начала договоров · {formatMoney(total.paid, total.currency)}</strong>}
+          <small>{coverageNote(s)}</small>
+        </div>
+      )}
       <div className="pay-scroll">
         <table className="pay-table">
           <thead>
@@ -336,7 +353,14 @@ export function Journal({ snapshot: s, ledger, open, edit, importFile, migration
           </tbody>
         </table>
       </div>
-      {!visible.length && <p>Нет поступлений в этом отборе. Проверьте период или загрузите выписку.</p>}
+      {!visible.length && (
+        <p>
+          Нет операций в этом отборе.{" "}
+          {withOpening
+            ? "Входящее сальдо учитывается отдельно. Откройте «Проверку переноса», чтобы сверить его без нового платежа."
+            : "Проверьте период или загрузите выписку."}
+        </p>
+      )}
       {limit < visible.length && (
         <button className="secondary" onClick={() => more(limit + 100)}>
           Ещё операции · {visible.length - limit}

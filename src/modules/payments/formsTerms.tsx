@@ -479,12 +479,14 @@ export function TermsDialog({
   const change = (patch: Partial<Terms>) => setTerms((v) => ({ ...v, ...patch }));
   const fmt = (n: number) => formatMoney(n, terms.currency);
   const links = useMemo(
-    () =>
-      ledger.operations
+    () => [
+      ...ledger.operations
         .filter((op) => !op.cancelled)
         .flatMap((op) => op.allocations)
         .filter((a) => a.contractId === result.id),
-    [ledger, result.id],
+      ...(plan.legacy?.allocations ?? []),
+    ],
+    [ledger, result.id, plan.legacy],
   );
   const protectedLines = useMemo(
     () =>
@@ -624,14 +626,14 @@ export function TermsDialog({
         invariant(!old || l.amount >= old.paid, "Строка графика уже оплачена на большую сумму.");
         invariant(
           links.every((a) => a.lineId !== l.id || !a.stageId || l.parts.some((part) => part.stageId === a.stageId)),
-          "Платёж привязан к этой строке и этапу. Сначала измените распределение внесённой оплаты.",
+          "К строке и этапу привязаны суммы. Сначала измените распределение оплаты или сальдо.",
         );
       }
       for (const a of links) {
         invariant(
           (!a.lineId || projected.some((l) => l.id === a.lineId)) &&
             (!a.stageId || terms.stages.some((s) => s.id === a.stageId)),
-          "Сначала перенесите зачисленные поступления на действующие этапы и строки графика.",
+          "Сначала измените распределение поступлений или сальдо на действующие этапы и строки графика.",
         );
       }
     }
@@ -915,8 +917,12 @@ export function TermsDialog({
             </section>
           ))}
           <div className="pc-sub">
-            Поступило {fmt(result.paid)}, без этапа {fmt(result.unallocated)}. Этапы с привязанными документами и
-            операциями остаются в договоре.
+            {result.paidKnown
+              ? "С начала договора " + fmt(result.paid) + ", без этапа " + fmt(result.unallocated) + ". "
+              : result.plan.legacy?.paidAmount
+                ? "По карточке " + fmt(result.plan.legacy.paidAmount) + ". Уточните дату входящего сальдо. "
+                : ""}
+            Этапы с привязанными документами, платежами и долями сальдо остаются в договоре.
           </div>
           {canAuto && modified && !diff && (
             <div className="pc-note">

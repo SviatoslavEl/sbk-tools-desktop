@@ -1,7 +1,9 @@
 import type { ContractData } from "../contracts/types";
+import { dateText } from "../../lib/calendarDate";
 import { addDays, isDate } from "./calendar";
+import { openingFits } from "./invariants";
 import { buildLines, distributeOverdue, documentGroups, isAcceptance, progressAt, sum } from "./obligations";
-import { defaultPlan, documentsAt, operationsAt, termsAt } from "./terms";
+import { defaultPlan, documentsAt, openingDateFor, operationsAt, receiptsAt, termsAt } from "./terms";
 import type {
   Basis,
   ContractRecord,
@@ -70,23 +72,27 @@ function calculateContract(record: ContractRecord, entries: Flow[], query: Payme
   if (!currency) issues.push("Уточнить валюту договора");
   if (!terms.approved) issues.push("Подтвердить базу и утвердить график");
   if (!terms.amount) issues.push("Уточнить цену");
-  const usable = terms.approved && terms.amount > 0 && !!currency;
+  const currencyValid = /^[A-Z]{3}$/.test(currency);
+  const usable = terms.approved && terms.amount > 0 && currencyValid;
   const base = usable ? terms.amount : 0;
 
   // Unknown legacy dates never produce invented transactions. Restore the
   // detail of a reconciliation balance exactly once, and only on explicit match.
   const legacy = plan.legacy;
-  const openingDate = legacy?.asOf;
+  const openingDate = openingDateFor(plan);
   const hasOpening = !!legacy?.paidAmount;
   const knownOpening = hasOpening && isDate(openingDate) && openingDate <= date;
   const unreconciled = hasOpening && !knownOpening;
-  if (unreconciled)
-    issues.push(!openingDate ? "История не детализирована. Уточнить дату сальдо" : "Срез раньше исходного сальдо");
+  if (unreconciled && !openingDate && isDate(legacy?.asOf))
+    issues.push("Дата входящего сальдо раньше фактической оплаты. Проверьте обе даты");
+  else if (unreconciled)
+    issues.push(!isDate(openingDate) ? "История не детализирована. Уточнить дату сальдо" : "Срез раньше исходного сальдо");
   let replaced = legacy?.replaced ?? 0;
   let collision = false;
+  let currencyMismatch = false;
   const flows = entries.filter((f) => {
     if (f.operation.currency !== currency) {
-      issues.push("Валюта поступления не совпадает с договором");
+      currencyMismatch = true;
       return false;
     }
     if (knownOpening && f.date <= openingDate) {
@@ -98,13 +104,31 @@ function calculateContract(record: ContractRecord, entries: Flow[], query: Payme
     }
     return true;
   });
+  if (currencyMismatch) issues.push("Валюта поступления не совпадает с договором");
   if (knownOpening && (replaced < 0 || replaced > legacy!.paidAmount)) collision = true;
   const opening = knownOpening ? Math.max(0, legacy!.paidAmount - replaced) : 0;
   if (collision) issues.push("Сверить прежнее сальдо с выпиской");
   const paid = opening + sum(flows, (f) => f.amount);
-  const checked =
-    usable && plan.reconciled && (!plan.reconciledAt || plan.reconciledAt <= date) && !collision && !unreconciled;
-  if (!checked) issues.push("Поступления не сверены");
+  const { checkedThrough, checked: verified } = receiptsAt(plan, date);
+  const receiptsChecked = !!current && currencyValid && verified && !collision && !currencyMismatch;
+  const paidKnown = knownOpening || flows.length > 0 || receiptsChecked;
+  const checked = usable && receiptsChecked;
+  const reconciliationStatus = receiptsChecked
+    ? checkedThrough ? "Поступления сверены по " + dateText(checkedThrough) : "Поступления сверены · дата не указана"
+    : checkedThrough && checkedThrough < date && !collision && !unreconciled && !currencyMismatch &&
+        (!hasOpening || openingDate! <= checkedThrough) && currencyValid
+      ? "Сверено по " + dateText(checkedThrough) + ". Не проверено с " + dateText(addDays(checkedThrough, 1)) + " по " + dateText(date)
+      : "Поступления не сверены" + (checkedThrough ? " · последняя проверка " + dateText(checkedThrough) : "");
+  if (!receiptsChecked) issues.push(reconciliationStatus);
+  const shares = knownOpening ? legacy?.allocations ?? [] : [];
+  const openingAllocations = shares.length && usable && sum(shares, (a) => a.amount) <= opening &&
+    openingFits({ terms, flows }, shares) ? shares : [];
+  if (shares.length && !openingAllocations.length) issues.push("Проверьте распределение входящего сальдо");
+  const openingUnallocated = opening - sum(openingAllocations, (a) => a.amount);
+  const allocationAction = openingUnallocated <= 0 ? "Распределить поступление"
+    : !currencyValid ? "Уточнить валюту договора"
+    : !usable ? "Утвердить график"
+    : "Распределить входящее сальдо";
   const dates = flows
     .filter((f) => f.amount > 0)
     .map((f) => f.date)
@@ -113,7 +137,8 @@ function calculateContract(record: ContractRecord, entries: Flow[], query: Payme
   const { accepted: acts, invoices } = documentGroups(documents);
 
   const stages: StageResult[] = terms.stages.map((stage) => {
-    const paid = sum(flows, (f) => (f.allocation.stageId === stage.id ? f.amount : 0));
+    const paid = sum(flows, (f) => (f.allocation.stageId === stage.id ? f.amount : 0)) +
+      sum(openingAllocations, (a) => a.stageId === stage.id ? a.amount : 0);
     return {
       ...stage,
       ...progressAt(stage, date),
@@ -127,21 +152,32 @@ function calculateContract(record: ContractRecord, entries: Flow[], query: Payme
   });
   const unallocated = paid - sum(stages, (s) => s.paid);
   const unmatched =
-    opening +
+    openingUnallocated +
     sum(flows, (f) =>
       !terms.lines.some((l) => l.id === f.allocation.lineId) && !terms.stages.some((s) => s.id === f.allocation.stageId)
         ? f.amount
         : 0,
     );
-  const lines = buildLines(terms, date, c.date, c.responsible, stages, documents, flows, checked, unmatched);
+  const lines = buildLines(terms, date, c.date, c.responsible, stages, documents, flows, checked, unmatched,
+    openingAllocations, allocationAction);
   const open = sum(lines, (l) => l.remaining);
   if (unallocated > 0) issues.push("Не распределено по этапам");
   if (lines.some((l) => l.needsAllocation)) issues.push("Требует распределения по графику");
   if (open !== Math.max(0, base - paid) && open > 0 && checked)
     issues.push("Сверить открытые строки с остатком договора");
-  if (lines.some((l) => !l.due && l.remaining)) issues.push("Уточнить срок платежа");
+  const missingDates = lines.some((l) => !l.due && l.remaining);
+  if (missingDates) issues.push("Уточнить срок платежа");
+  const pendingDistribution = openingUnallocated > 0 || lines.some((l) => l.needsAllocation);
+  const overdueKnown = checked && !pendingDistribution && !missingDates && open === Math.max(0, base - paid);
+  const calculationNote = !currencyValid ? "Для расчёта укажите валюту договора"
+    : !terms.approved ? "Для расчёта процента оплаты, остатка и просрочки утвердите график"
+    : !base ? "Для расчёта укажите цену договора"
+    : !receiptsChecked ? "Для расчёта процента оплаты, остатка и просрочки сверьте поступления на дату отчёта"
+    : pendingDistribution ? "Для расчёта просрочки нужно распределение по графику"
+    : missingDates ? "Просрочка рассчитана только по известным срокам"
+    : !overdueKnown ? "Проверьте остаток по строкам графика" : "";
 
-  distributeOverdue(stages, lines, flows);
+  distributeOverdue(stages, lines, flows, openingAllocations);
   for (const stage of stages) {
     const scope = lines.filter((l) => l.parts.some((p) => p.stageId === stage.id) && l.remaining > 0);
     stage.due = scope
@@ -174,6 +210,7 @@ function calculateContract(record: ContractRecord, entries: Flow[], query: Payme
   const pending = documents.find((d) => isAcceptance(d) && (d.sent || d.signed) && !d.accepted);
   const next = firstAction(lines);
   const action =
+    openingUnallocated > 0 ? allocationAction :
     next?.overdue || next?.needsAllocation
       ? next.action
       : pending
@@ -192,6 +229,15 @@ function calculateContract(record: ContractRecord, entries: Flow[], query: Payme
     lines,
     documents,
     flows,
+    opening,
+    openingAllocations,
+    openingUnallocated,
+    paidKnown,
+    checkedThrough,
+    receiptsChecked,
+    reconciliationStatus,
+    overdueKnown,
+    calculationNote,
     unallocated,
     open,
     issues,
@@ -270,7 +316,10 @@ export function summarize(contracts: ContractResult[]): Totals[] {
     return {
       currency,
       count: rows.length,
-      checked: payment.count,
+      checked: rows.filter((c) => c.receiptsChecked).length,
+      calculable: payment.count,
+      paidKnown: rows.filter((c) => c.paidKnown).length,
+      overdueKnown: rows.filter((c) => c.overdueKnown).length,
       base: sum(rows, (c) => c.base),
       performed: sum(rows, (c) => c.performed),
       progressBase: progress.base,
@@ -283,7 +332,7 @@ export function summarize(contracts: ContractResult[]): Totals[] {
       paidBase: payment.base,
       remaining: sum(rows, (c) => (c.paidPct == null ? 0 : c.remaining)),
       overdue: sum(rows, (c) => c.overdue),
-      excess: sum(rows, (c) => c.excess),
+      excess: sum(rows, (c) => (c.paidPct == null ? 0 : c.excess)),
       upcoming: sum(rows, (c) => c.upcoming),
       billed: sum(rows, (c) => c.billed),
       turnover: sum(rows, (c) => c.turnover),
@@ -326,7 +375,10 @@ export function compatible(result: ContractResult): Partial<ContractData> {
   const c = result.record.payload;
   if (!c.payments && !result.flows.length) return {};
   const legacy = result.plan.legacy;
-  const paidKnown = result.flows.length > 0 || result.paidPct != null || !!legacy?.asOf;
+  const paidKnown = result.paidKnown;
+  const keepOriginalStatus = !!legacy?.paidAmount && !result.base &&
+    (result.paid === legacy.paidAmount ||
+      (legacy.paymentStatus === "Полностью оплачено" && result.paid > legacy.paidAmount));
   const sent = result.documents.some((doc) => isAcceptance(doc) && doc.sent && !doc.accepted);
   const actsStatus = result.accepted
     ? result.accepted >= result.base && result.base > 0
@@ -346,7 +398,7 @@ export function compatible(result: ContractResult): Partial<ContractData> {
           : "Не выставлено";
   return {
     paidAmount: paidKnown ? result.paid / 100 : (legacy?.paidAmount ?? 0) / 100,
-    paymentStatus: paidKnown
+    paymentStatus: paidKnown && !keepOriginalStatus
       ? paymentStatus
       : (legacy?.paymentStatus as ContractData["paymentStatus"]) || c.paymentStatus,
     paymentPlannedDate:
@@ -354,8 +406,8 @@ export function compatible(result: ContractResult): Partial<ContractData> {
         .filter((l) => l.remaining > 0)
         .map((l) => l.due)
         .filter(isDate)
-        .sort()[0] || "",
-    paymentActualDate: result.lastPayment || (!paidKnown ? legacy?.paymentActualDate || "" : ""),
+        .sort()[0] || legacy?.paymentPlannedDate || "",
+    paymentActualDate: [result.lastPayment, legacy?.paymentActualDate].filter(isDate).sort().pop() || "",
     actsStatus,
   };
 }

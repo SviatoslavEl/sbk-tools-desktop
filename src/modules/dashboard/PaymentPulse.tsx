@@ -3,6 +3,7 @@ import { useId, useMemo, useState } from "react";
 import { Dialog } from "../../components/Dialog";
 import { ToolIcon } from "../../components/ToolIcon";
 import { addDays, daysBetween } from "../payments/calendar";
+import { coverageNote, receiptCoverage, reportAmounts } from "../payments/insights";
 import { formatChartMoney } from "../payments/money";
 import { dateText, detailItems, title } from "../payments/selection";
 import { aging } from "../payments/series";
@@ -175,7 +176,7 @@ function Drill({
   const [limit, more] = useState(40);
   const total = snapshot.totals[0];
   const count = new Set(rows.map(({ c }) => c.id)).size;
-  const partial = total.checked < total.count;
+  const partial = total.overdueKnown < total.count;
   return (
     <Dialog
       title={measures[kind] + " · " + formatChartMoney(total[kind], total.currency)}
@@ -212,7 +213,7 @@ function Drill({
             {kind === "turnover"
               ? "За месяц нет подтверждённых операций."
               : partial
-                ? "По сверенным договорам нет платежей для этого показателя."
+                ? "По известным срокам нет платежей для этого показателя."
                 : "Нет операций по этому показателю."}
           </p>
         )}
@@ -233,12 +234,15 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
   const currency = total?.currency ?? "";
   const pulse = useMemo(() => paymentPulse(receipts, currency), [receipts, currency]);
   const { accumulated, due, oldest, next, ages, snapshot } = pulse;
+  const amounts = total && reportAmounts(total);
   const available = (key: Measure) =>
-    !!currency && (!!total?.checked || (key === "turnover" && pulse.hasMonthlyEntries));
+    !!currency && (key === "turnover" ? !!total?.checked || pulse.hasMonthlyEntries : amounts?.[key] != null);
   const stamp = dateText(receipts.date);
   const visible = paymentPulseMeasures(visibleMeasures);
-  const partial = !!total && total.checked < total.count;
-  const otherPartial = receipts.totals.some((t) => t.currency !== currency && t.checked < t.count);
+  const partial = !!total && total.overdueKnown < total.count;
+  const knownScope = total && total.overdueKnown < total.checked ? "По известным срокам" : "По сверенным договорам";
+  const otherPartial = receipts.totals.some((t) => t.currency !== currency && t.overdueKnown < t.count);
+  const otherUnchecked = receipts.totals.some((t) => t.currency !== currency && t.checked < t.count);
   if (!visible.length) return null;
   return (
     <section className="dashboard-receipts" aria-label="Контроль оплат" data-workspace-viewer-allowed>
@@ -255,12 +259,17 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
             ) : (
               <DashboardIcon name="warning" size={13} />
             )}
-            Сверено {total.checked} из {total.count}
+            {receiptCoverage(total)}
           </span>
+        )}
+        {currency && amounts?.paid != null && visible.includes("turnover") && (
+          <span className="home-as-of">С начала договоров · {formatChartMoney(amounts.paid, currency)}</span>
         )}
         {(partial || otherPartial) && (
           <span className="home-partial" role="status">
-            {partial ? "Данные неполные" : "Есть несверенные договоры в других группах"}
+            {partial
+              ? total.checked === total.count ? "Проверьте график и сроки" : "Данные неполные"
+              : otherUnchecked ? "Есть несверенные договоры в других группах" : "В других группах не все сроки определены"}
           </span>
         )}
         {receipts.totals.length > 1 && (
@@ -297,7 +306,7 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
         <div className="home-pulse" data-count={visible.length}>
           {visible.map((key) => {
             const ready = available(key);
-            const amount = ready ? formatChartMoney(total[key], currency) : "На сверку";
+            const amount = ready ? formatChartMoney(total[key], currency) : !total.checked ? "На сверку" : "Нет расчёта";
             return (
               <button
                 type="button"
@@ -307,7 +316,7 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
                 disabled={!ready}
                 aria-label={
                   measures[key] + " · " + amount +
-                  (ready && partial ? (key === "turnover" ? " · по журналу" : " · по сверенным договорам") : "")
+                  (ready && partial ? (key === "turnover" ? " · по журналу" : " · " + knownScope.toLowerCase()) : "")
                 }
               >
                 <span className="home-key">
@@ -319,7 +328,9 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
                 </span>
                 <strong className={amount.length > 18 ? "home-long" : undefined}>{amount}</strong>
                 {!ready ? (
-                  <span className="home-none">Подтвердите поступления по договорам</span>
+                  <span className="home-none">
+                    {!total.checked ? "Подтвердите поступления по договорам" : "Проверьте график, распределение и сроки"}
+                  </span>
                 ) : key === "turnover" ? (
                   pulse.hasMonthlyEntries ? (
                     <Inflow values={accumulated} from={receipts.from} to={receipts.date} currency={currency} />
@@ -339,7 +350,7 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
                       </>
                     ) : (
                       <span className="home-none">
-                        {partial ? "По сверенным договорам просрочек нет" : "Платежей с истёкшим сроком нет"}
+                        {partial ? knownScope + " просрочек нет" : "Платежей с истёкшим сроком нет"}
                       </span>
                     )}
                   </>
@@ -357,7 +368,7 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
                       </>
                     ) : (
                       <span className="home-none">
-                        {partial ? "По сверенным договорам нет открытых платежей" : "Нет открытых платежей"} со
+                        {partial ? knownScope + " нет открытых платежей" : "Нет открытых платежей"} со
                         сроком до {dateText(addDays(receipts.date, 29))} включительно
                       </span>
                     )}
@@ -381,6 +392,9 @@ export function PaymentPulse({ receipts, go, loading, error, visibleMeasures = a
       )}
       {total && kind && available(kind) && visible.includes(kind) && (
         <Drill kind={kind} snapshot={snapshot} go={go} close={() => pick(undefined)} />
+      )}
+      {currency && total?.count === 1 && snapshot.contracts[0]?.checkedThrough && (
+        <small className="home-as-of">{coverageNote(snapshot)}</small>
       )}
     </section>
   );

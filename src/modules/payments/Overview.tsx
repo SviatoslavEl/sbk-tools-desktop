@@ -1,6 +1,6 @@
 import { ageTones as tones, overviewPanels } from "./paymentReport";
 import type { ChartPdfPanel } from "../../lib/chartPdf";
-import { items, overviewFlow, summaryInfo } from "./insights";
+import { coverageNote, items, overviewFlow, receiptCoverage, reportAmounts, summaryInfo } from "./insights";
 import { PaymentPlot } from "./PaymentPlot";
 import { useImperativeHandle, useMemo, useState, type Ref } from "react";
 import { Dialog } from "../../components/Dialog";
@@ -54,7 +54,7 @@ export function Breakdown({ snapshot, open, pay, drill, close }: ViewActions & {
               <tr>
                 <th>Договор · заказчик</th>
                 <th>Основание или статус</th>
-                <th>Дата</th>
+                <th>{drill.kind === "paid" ? "Сверено по" : "Дата"}</th>
                 <th>Ответственный</th>
                 <th className="num">Сумма</th>
                 {pay && <th />}
@@ -87,7 +87,7 @@ export function Breakdown({ snapshot, open, pay, drill, close }: ViewActions & {
             </tbody>
           </table>
         </div>
-        {rows.length === 0 && <p>В этом интервале нет подходящих записей.</p>}
+        {rows.length === 0 && <p>В этом интервале нет подходящих записей. {coverageNote(snapshot)}</p>}
         {rows.length > max && (
           <button className="secondary" onClick={() => setMax(max + 100)}>
             Ещё строки · {rows.length - max}
@@ -123,7 +123,9 @@ function AgingRing({
   const selected = hot == null ? undefined : ages[hot];
   const open = (age: number) => pick({ kind: "aging", age, title: "Просрочка · " + ages[age].label + " дн." });
   const label = (i: number) =>
-    ages[i].label + " дн. · " + items(ages[i].count) + " · " + formatChartMoney(ages[i].amount, currency);
+    ages[i].label +
+    " дн. · " +
+    (checked ? items(ages[i].count) + " · " + formatChartMoney(ages[i].amount, currency) : "Нет расчёта");
   return (
     <div className="pay-age-body">
       <div className="pay-wheel">
@@ -164,9 +166,7 @@ function AgingRing({
                 ? percent(Math.round((selected.amount * 1000) / total) / 10)
                 : short(total, currency)}
           </b>
-          <span>
-            {!checked ? "Нет сверки" : selected ? items(selected.count) : count ? items(count) : "Нет долгов"}
-          </span>
+          <span>{!checked ? "Нет расчёта" : items(selected?.count ?? count)}</span>
         </div>
       </div>
       <div className="pay-bands">
@@ -391,6 +391,13 @@ export function Overview(props: OverviewProps) {
   const fmt = (n: number) => formatChartMoney(n, t.currency),
     abbr = (n: number) => short(n, t.currency);
   const totalPlan = buckets.reduce((v, b) => v + b.plan, 0);
+  const amounts = reportAmounts(t);
+  const coverage = coverageNote(s);
+  const missing = !t.checked
+    ? "Проверьте поступления"
+    : !t.calculable
+      ? "Проверьте условия графика"
+      : "Уточните распределение и сроки";
   const review = s.contracts.filter((c) => !c.excluded && c.needsReview).length;
   const { lateDays, lateItems, refunds, waiting, next, openContracts, undated, advances, lateAccepted } = info;
   const cards = [
@@ -420,9 +427,15 @@ export function Overview(props: OverviewProps) {
       <div className="pay-top">
         <div className="pay-metrics">
           {cards.map(([kind, label, sub]) => {
-            const noData = !t.checked && kind !== "turnover";
-            const note = noData ? "Проверьте условия договоров" : sub;
-            const amount = noData ? "Нет сверки" : fmt(t[kind]);
+            const noData = amounts[kind] == null;
+            const note = noData
+              ? missing
+              : (kind === "overdue" || kind === "upcoming") && t.overdueKnown < t.count
+                ? "По известным срокам"
+                : kind === "remaining" && t.calculable < t.count
+                  ? "По " + t.calculable + " из " + t.count + " договоров"
+                  : sub;
+            const amount = noData ? "Нет расчёта" : fmt(t[kind]);
             return (
               <button
                 key={kind}
@@ -453,6 +466,15 @@ export function Overview(props: OverviewProps) {
           })}
         </div>
       </div>
+      <div className="pay-overline">
+        <span>{receiptCoverage(t)}</span>
+        {amounts.paid !== null && (
+          <button onClick={() => setDrill({ kind: "paid", title: "Поступления с начала договоров" })}>
+            С начала договоров · {fmt(amounts.paid)}
+          </button>
+        )}
+        {coverage && <span>{coverage}</span>}
+      </div>
       <div className="pay-graphs">
         <FlowPanel
           props={props}
@@ -482,9 +504,9 @@ export function Overview(props: OverviewProps) {
             </>
           ) : (
             <>
-              <AgingRing ages={ages} currency={t.currency} pick={setDrill} checked={!!t.checked} />
+              <AgingRing ages={ages} currency={t.currency} pick={setDrill} checked={amounts.overdue !== null} />
               <footer>
-                {t.checked ? (
+                {amounts.overdue !== null ? (
                   <>
                     <span>
                       Авансы <b>{abbr(advances)}</b>
@@ -494,7 +516,7 @@ export function Overview(props: OverviewProps) {
                     </span>
                   </>
                 ) : (
-                  "Для расчёта нужна сверка договоров"
+                  missing
                 )}
               </footer>
             </>
@@ -514,28 +536,23 @@ export function Overview(props: OverviewProps) {
             <button
               key={kind}
               onClick={() => setDrill({ kind, title: label + " · охват расчёта" })}
-              title={label + " · база " + fmt(base) + " · " + count + " из " + t.count}
+              title={label + " · база " + (count ? fmt(base) : "—") + " · " + count + " из " + t.count}
             >
               <span>{label}</span>
-              <strong>{percent(t[kind])}</strong>
+              <strong>{kind === "paidPct" && t.paidPct == null ? "—" : percent(t[kind])}</strong>
               <i>
                 <b style={{ width: Math.min(100, Math.max(0, t[kind] ?? 0)) + "%" }} />
               </i>
-              <small>
-                Договоры · {count} из {t.count}
-              </small>
+              <small>{kind === "paidPct" && !count ? missing : "Договоры · " + count + " из " + t.count}</small>
             </button>
           );
         })}
       </div>
       <div className="pay-overline">
-        <span>
-          Сверено {t.checked} из {t.count}
-        </span>
         <button onClick={() => setDrill({ kind: "billed", title: "Выставлено к оплате" })}>
           Выставлено к оплате · {fmt(t.billed)}
         </button>
-        {t.excess > 0 && (
+        {amounts.excess !== null && amounts.excess > 0 && (
           <button onClick={() => setDrill({ kind: "excess", title: "Переплата" })}>Переплата · {fmt(t.excess)}</button>
         )}
         {!!undated && (
@@ -602,7 +619,7 @@ export function Overview(props: OverviewProps) {
               </i>
             </button>
           ))}
-          {!leaders.length && <p>{t.checked ? "Нет просроченных платежей." : "Для расчёта нужна сверка договоров."}</p>}
+          {!leaders.length && <p>{amounts.overdue == null ? missing : "По известным срокам просрочек нет."}</p>}
         </section>
       </div>
       <details className="pay-box">
@@ -625,7 +642,9 @@ export function Overview(props: OverviewProps) {
                   </td>
                   <td className="num">{fmt(b.plan)}</td>
                   <td className="num">{b.start > s.date ? "—" : fmt(b.fact)}</td>
-                  <td className="num">{b.end < s.date ? "—" : fmt(b.forecast)}</td>
+                  <td className="num">
+                    {b.end < s.date || (amounts.upcoming == null && !b.forecast) ? "—" : fmt(b.forecast)}
+                  </td>
                 </tr>
               ))}
             </tbody>

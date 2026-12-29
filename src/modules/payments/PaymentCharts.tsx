@@ -5,7 +5,7 @@ import { useViewState } from "../../hooks/useViewState";
 import { daysBetween } from "./calendar";
 import { chartRows, metrics, type ChartRow, type ChartSource, type Dimension } from "./chartData";
 import type { Graphic, SeriesKey } from "./chartLayout";
-import { seriesColor } from "./insights";
+import { coverageNote, receiptCoverage, seriesColor } from "./insights";
 import { Breakdown, type OverviewProps } from "./Overview";
 import { PaymentPlot, valueText, type Unit } from "./PaymentPlot";
 import { dateText, title } from "./selection";
@@ -227,7 +227,8 @@ export function PaymentCharts(props: OverviewProps & { hidden: boolean }) {
   }
   const picked = detail?.origin === snapshot ? detail.rows : undefined;
   const close = () => show(undefined);
-  const currency = snapshot.totals[0]?.currency ?? "";
+  const total = snapshot.totals[0];
+  const currency = total?.currency ?? "";
   const pageSize = kind === "bar" || isGrouped ? 8 : 12;
   const start = Math.min(offset, Math.max(0, Math.floor((rows.length - 1) / pageSize) * pageSize));
   const paging = kind !== "ring" && rows.length > pageSize && !asTable;
@@ -238,6 +239,9 @@ export function PaymentCharts(props: OverviewProps & { hidden: boolean }) {
     !props.meeting && (period ? "на " : "На ") + dateText(snapshot.date),
     isGrouped && effectiveDimension === "manager" && "Ответственный по договору",
     source === "rates" && "Итоги с учётом стоимости договоров",
+    total && receiptCoverage(total),
+    currency && total.paidKnown && "С начала договоров " + valueText(total.paid, "money", currency),
+    coverageNote(snapshot),
     ring && !asTable && "Доли по одному показателю",
     paging && "Итоги по всей выборке",
   ]
@@ -446,7 +450,7 @@ export function PaymentCharts(props: OverviewProps & { hidden: boolean }) {
         <p className="payviz-empty" role="status">
           {source === "flow"
             ? "Нет данных по выбранным показателям за этот период. Измените период или выберите другой показатель."
-            : "Нет подтверждённых данных по выбранным показателям. Проверьте сверку договоров."}
+            : "Выбранные показатели пока нельзя рассчитать. Проверьте условия договоров и даты сверки."}
         </p>
       ) : (
         <PaymentPlot rows={visible} keys={keys} unit={unit} currency={currency} kind={kind} onRows={inspect} />

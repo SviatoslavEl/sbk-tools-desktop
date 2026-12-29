@@ -89,6 +89,10 @@ export interface Terms {
   stages: Stage[];
   lines: Line[];
 }
+/** Attribution of an existing balance. This is not a dated bank transaction. */
+export interface OpeningAllocation extends Part {
+  lineId: string;
+}
 export interface Legacy {
   paidAmount: number;
   paymentStatus: string;
@@ -98,9 +102,11 @@ export interface Legacy {
   source: string;
   asOf?: string;
   replaced?: number;
+  allocations?: OpeningAllocation[];
 }
 export interface PaymentPlan {
   reconciledAt?: string;
+  priorReconciliations?: string[];
   versions: Terms[];
   documents: Basis[];
   reconciled: boolean;
@@ -156,6 +162,7 @@ export interface Ledger {
   audit: Audit[];
 }
 export interface Change {
+  confirmedOpeningReallocation?: string;
   documents?: Record<string, import("../contracts/types").ContractDocument[]>;
   plans?: Record<string, PaymentPlan>;
   operations?: Operation[];
@@ -226,6 +233,15 @@ export interface ContractResult extends Indicators {
   lines: LineResult[];
   documents: Basis[];
   flows: Flow[];
+  opening: number;
+  openingUnallocated: number;
+  openingAllocations: OpeningAllocation[];
+  paidKnown: boolean;
+  receiptsChecked: boolean;
+  checkedThrough?: string;
+  overdueKnown: boolean;
+  reconciliationStatus: string;
+  calculationNote: string;
   unallocated: number;
   open: number;
   needsReview: boolean;
@@ -241,6 +257,9 @@ export interface Totals extends Indicators {
   currency: string;
   count: number;
   checked: number;
+  calculable: number;
+  paidKnown: number;
+  overdueKnown: number;
   progressBase: number;
   acceptedBase: number;
   paidBase: number;

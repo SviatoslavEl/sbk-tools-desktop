@@ -292,6 +292,142 @@ fn check_ops(ops: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
+// Previous checks come from the stored record, even when an older client
+// submits only the latest check. A new opening date invalidates the old list.
+fn preserve_reconciliations(previous: &Value, plan: &mut Value) -> Result<(), String> {
+    let mut dates = std::collections::BTreeSet::new();
+    if previous["reconciled"] == true
+        && plan["reconciled"] == true
+        && previous["legacy"]["asOf"] == plan["legacy"]["asOf"]
+        && let Some(day) = plan["reconciledAt"].as_str()
+    {
+        for date in previous["priorReconciliations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain([&previous["reconciledAt"]])
+            .filter_map(Value::as_str)
+        {
+            if date < day && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok() {
+                dates.insert(date);
+            }
+        }
+    }
+    if let Some(sent) = plan.get("priorReconciliations")
+        && !sent.as_array().is_some_and(|values| {
+            values
+                .iter()
+                .all(|d| d.as_str().is_some_and(|s| dates.contains(s)))
+        })
+    {
+        return Err("Даты прежних сверок не совпадают с историей карточки.".into());
+    }
+    if !dates.is_empty() {
+        plan["priorReconciliations"] = json!(dates);
+    }
+    Ok(())
+}
+
+// Only the latest assignment consumes the balance. A previous assignment
+// still determines which side of the cutoff the receipt appeared on.
+struct OpeningEntry<'a> {
+    operation: &'a Value,
+    current: Option<&'a Value>,
+}
+
+fn opening_day(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| {
+        s.len() == 10
+            && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .is_ok_and(|day| day.to_string() == *s)
+    })
+}
+
+// A balance is a snapshot, not an extra payment. Its source fields survive
+// reconciliation. Bank detail and the remaining stage shares use one budget.
+fn check_opening(
+    previous: &Value,
+    opening: &Value,
+    entries: &[OpeningEntry<'_>],
+    changed: &HashSet<String>,
+) -> Result<(), String> {
+    if previous.is_object()
+        && [
+            "paidAmount",
+            "replaced",
+            "paymentActualDate",
+            "paymentPlannedDate",
+            "paymentStatus",
+            "actsStatus",
+            "source",
+        ]
+        .iter()
+        .any(|key| previous[*key] != opening[*key])
+    {
+        return Err("Исходные данные входящего сальдо изменены. Обновите карточку.".into());
+    }
+    if !opening.is_object() {
+        return Ok(());
+    }
+    let total = opening["paidAmount"]
+        .as_u64()
+        .ok_or("Проверьте входящее сальдо.")?;
+    let cutoff = opening_day(&opening["asOf"]);
+    let old = opening_day(&previous["asOf"]);
+    if cutoff.is_none() && !opening["asOf"].is_null() && opening["asOf"] != "" {
+        return Err("Проверьте дату входящего сальдо.".into());
+    }
+    if total > 0
+        && let Some(day) = cutoff
+        && opening_day(&opening["paymentActualDate"]).is_some_and(|actual| day < actual)
+    {
+        return Err("Дата входящего сальдо не может быть раньше даты фактической оплаты из исходной карточки.".into());
+    }
+    let mut assigned = 0i128;
+    let mut pairs = HashSet::new();
+    if let Some(parts) = opening.get("allocations") {
+        for part in parts.as_array().ok_or("Проверьте распределение сальдо.")?
+        {
+            let pair = (part["lineId"].as_str(), part["stageId"].as_str());
+            if cutoff.is_none() || pair.0.is_none() || pair.1.is_none() || !pairs.insert(pair) {
+                return Err("Проверьте дату и распределение сальдо по этапам.".into());
+            }
+            assigned += i128::from(positive(&part["amount"])?);
+        }
+    }
+    let mut detailed = i128::from(opening["replaced"].as_u64().unwrap_or(0));
+    if total > 0 {
+        for entry in entries {
+            let op = entry.operation;
+            let date = op["date"].as_str();
+            if old.is_some() && (cutoff.is_none() || (date <= old) != (date <= cutoff)) {
+                return Err("Нельзя перенести дату сальдо через дату операции. Для новой сверки измените только дату сверки.".into());
+            }
+            let Some(part) = entry.current else { continue };
+            let replaces = op["replacesOpening"] == true;
+            if (old != cutoff || changed.contains(key_of(op)?))
+                && (cutoff.is_none() || (date <= cutoff && !replaces))
+            {
+                return Err(
+                    "Сверьте дату входящего сальдо и операции, которые уже в него вошли.".into(),
+                );
+            }
+            if replaces && date <= cutoff {
+                let amount = i128::from(positive(&part["amount"])?);
+                detailed += if op["refundOf"].is_string() {
+                    -amount
+                } else {
+                    amount
+                };
+            }
+        }
+    }
+    if detailed < 0 || detailed + assigned > i128::from(total) {
+        return Err("Сумма детализации и распределения превышает входящее сальдо.".into());
+    }
+    Ok(())
+}
+
 fn apply(workspace: &Workspace, mut req: Request) -> Result<u64, String> {
     workspace.require_editor()?;
     if workspace.root.to_string_lossy() != req.root
@@ -365,6 +501,39 @@ fn apply(workspace: &Workspace, mut req: Request) -> Result<u64, String> {
         "action":req.action,"at":now,"author":workspace.actor_name(),"source":req.source,
         "batchId":req.batch_id,"ids":changed,"contracts":updates,"prior":prior
     }));
+    let mut entries: HashMap<&str, Vec<OpeningEntry<'_>>> = HashMap::new();
+    let current_ops = ledger["operations"].as_array().ok_or(CONFLICT)?;
+    for (op, current) in current_ops
+        .iter()
+        .map(|op| (op, true))
+        .chain(prior.iter().map(|op| (op, false)))
+    {
+        if op["cancelled"] == true {
+            continue;
+        }
+        let parts = op["allocations"]
+            .as_array()
+            .ok_or(CONFLICT)?
+            .iter()
+            .map(|part| (part, current));
+        let history = op["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|revision| revision["allocations"].as_array().into_iter().flatten())
+            .map(|part| (part, false));
+        for (part, effective) in parts.chain(history) {
+            if let Some(id) = part["contractId"]
+                .as_str()
+                .filter(|id| updates.contains(id))
+            {
+                entries.entry(id).or_default().push(OpeningEntry {
+                    operation: op,
+                    current: effective.then_some(part),
+                });
+            }
+        }
+    }
     let mut moves = Vec::new();
     let result = (|| -> Result<(), String> {
         for patch in &mut req.records {
@@ -382,6 +551,13 @@ fn apply(workspace: &Workspace, mut req: Request) -> Result<u64, String> {
             if !patch.fields["payments"].is_object() || !payload.is_object() {
                 return Err("Условия договора не определены".into());
             }
+            check_opening(
+                &payload["payments"]["legacy"],
+                &patch.fields["payments"]["legacy"],
+                entries.get(patch.id.as_str()).map_or(&[], Vec::as_slice),
+                &changed,
+            )?;
+            preserve_reconciliations(&payload["payments"], &mut patch.fields["payments"])?;
             for k in PROJECTION.into_iter().chain(["documents"]) {
                 if let Some(v) = patch.fields.get(k) {
                     payload[k] = v.clone();
@@ -532,6 +708,275 @@ mod tests {
         drop(workspace);
         fs::remove_dir_all(dir).unwrap();
         fs::remove_dir_all(target).unwrap();
+    }
+
+    fn copy_database(db: &Connection) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sbk-balance-copy-{}", Uuid::new_v4()));
+        ensure_workspace(&dir).unwrap();
+        db.backup(
+            rusqlite::DatabaseName::Main,
+            crate::database::database_path(&dir, MODULE).unwrap(),
+            None,
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn cutoff_cannot_cross_a_split_receipt_even_after_reallocation() {
+        let (source, original) = setup();
+        let db = open_database(&source, MODULE).unwrap();
+        let second = json!({"payments":{"legacy":{"paidAmount":5_000_000,"asOf":"2026-12-10"}}});
+        db.execute(
+            "UPDATE records SET payload=?1 WHERE id='b'",
+            [second.to_string()],
+        )
+        .unwrap();
+        for historical in [false, true] {
+            let mut receipt = json!({
+                "id":"split","date":"2026-12-05","confirmation":"Учебная выписка","currency":"RUB",
+                "amount":2_000_000,"replacesOpening":true,
+                "allocations":[{"contractId":"a","amount":1_000_000},{"contractId":"b","amount":1_000_000}]
+            });
+            if historical {
+                receipt["history"] = json!([{"date":"2026-12-15","reason":"Перенос на Б",
+                    "allocations":receipt["allocations"]}]);
+                receipt["allocations"] =
+                    json!([{"contractId":"b","amount":2_000_000,"date":"2026-12-15"}]);
+            }
+            let seed = json!({"revision":1,"operations":[receipt],"audit":[]});
+            db.execute(
+                "INSERT OR REPLACE INTO drafts(key,payload,updated_at) VALUES(?1,?2,'then')",
+                params![KEY, seed.to_string()],
+            )
+            .unwrap();
+            for (initial, valid, forbidden) in [
+                (Some("2026-10-11"), "2026-11-30", "2026-12-05"),
+                (None, "2026-12-10", "2026-12-04"),
+            ] {
+                let mut old = json!({"payments":{"legacy":{"paidAmount":5_000_000,"paymentActualDate":"2026-10-12"}}});
+                if let Some(day) = initial {
+                    old["payments"]["legacy"]["asOf"] = json!(day);
+                }
+                db.execute(
+                    "UPDATE records SET payload=?1 WHERE id='a'",
+                    [old.to_string()],
+                )
+                .unwrap();
+                let dir = copy_database(&db);
+                let editor = Workspace::for_test(dir.clone(), true);
+                let save = |day: &str, revision: u64, stamp: &str| {
+                    let mut fields = old.clone();
+                    fields["payments"]["legacy"]["asOf"] = json!(day);
+                    let input = json!({"root":dir,"revision":revision,"action":"Сверка","source":"manual",
+                        "records":[{"id":"a","fields":fields,"expectedUpdatedAt":stamp}],"operations":[]});
+                    apply(&editor, serde_json::from_value(input).unwrap())
+                };
+                assert!(
+                    save("2026-10-10", 1, "then")
+                        .unwrap_err()
+                        .contains("фактическ")
+                );
+                // Correct an invalid old balance or supply a previously unknown first date.
+                assert_eq!(save(valid, 1, "then"), Ok(2));
+                let card = || {
+                    let conn = open_database_read_only(&dir, MODULE).unwrap();
+                    conn.query_row(
+                        "SELECT payload,updated_at FROM records WHERE id='a'",
+                        [],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .unwrap()
+                };
+                let before = card();
+                assert!(
+                    save(forbidden, 2, &before.1)
+                        .unwrap_err()
+                        .contains("операци")
+                );
+                // Dropping the allocation in the same request must not bypass
+                // the cutoff check, even if the request omits the prior history.
+                let mut fields = old.clone();
+                fields["payments"]["legacy"]["asOf"] = json!(forbidden);
+                let mut moved = receipt.clone();
+                moved["allocations"] = json!([{"contractId":"b","amount":2_000_000}]);
+                moved["history"] = json!([]);
+                let batch = json!({"root":dir,"revision":2,"action":"Перенос","source":"manual",
+                    "records":[{"id":"b","fields":second,"expectedUpdatedAt":"then"},
+                               {"id":"a","fields":fields,"expectedUpdatedAt":before.1}],
+                    "operations":[moved]});
+                assert!(
+                    apply(&editor, serde_json::from_value(batch).unwrap())
+                        .unwrap_err()
+                        .contains("операци")
+                );
+                assert_eq!(card(), before);
+                let copy = open_database_read_only(&dir, MODULE).unwrap();
+                let ledger = read(&copy).unwrap().unwrap();
+                assert_eq!(ledger["revision"], 2);
+                assert_eq!(ledger["operations"], seed["operations"]);
+                assert_eq!(ledger["audit"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    copy.query_row("SELECT COUNT(*) FROM history", [], |r| r.get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+                assert_eq!(read(&db).unwrap().unwrap(), seed);
+                drop(copy);
+                drop(editor);
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+        drop(db);
+        drop(original);
+        fs::remove_dir_all(source).unwrap();
+    }
+
+    #[test]
+    fn migrated_balance_on_sqlite_copy_preserves_source_history_and_budget() {
+        let (source, original) = setup();
+        let legacy = json!({
+            "source":"Реестр опыта", "paidAmount":5_000_000, "asOf":"2026-11-30",
+            "paymentActualDate":"2026-10-12","paymentPlannedDate":"","paymentStatus":"Частично оплачено",
+            "actsStatus":"Не подготовлены"
+        });
+        let prior = json!({
+            "currency":"RUB", "amount":100_000, "paidAmount":50_000, "paymentActualDate":"2026-10-12",
+            "payments":{"legacy":legacy,"reconciled":true,"reconciledAt":"2026-11-30","documents":[],
+                "versions":[{"id":"draft","date":"2026-09-10","currency":"RUB","approved":false,
+                    "amount":10_000_000,"basis":"Учебные условия",
+                    "stages":[{"id":"s","name":"Работы","amount":10_000_000,"progress":[]}],
+                    "lines":[{"id":"l","kind":"Расчёт","amount":10_000_000,
+                        "parts":[{"stageId":"s","amount":10_000_000}],"changes":[]}]}]}
+        });
+        let db = open_database(&source, MODULE).unwrap();
+        db.execute(
+            "UPDATE records SET payload=?1 WHERE id='a'",
+            [prior.to_string()],
+        )
+        .unwrap();
+        let seed = json!({"revision":1,"operations":[],"audit":[{"action":"Перенос"}]});
+        db.execute(
+            "INSERT INTO drafts(key,payload,updated_at) VALUES(?1,?2,'then')",
+            params![KEY, seed.to_string()],
+        )
+        .unwrap();
+        let dir = copy_database(&db);
+        let card = |conn: &Connection| {
+            let (payload, stamp): (String, String) = conn
+                .query_row(
+                    "SELECT payload,updated_at FROM records WHERE id='a'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            (serde_json::from_str::<Value>(&payload).unwrap(), stamp)
+        };
+        let mut current = prior.clone();
+        let mut stamp = String::from("then");
+        for revision in 1..=4 {
+            let mut operations = json!([]);
+            if revision == 2 {
+                let mut approved = current["payments"]["versions"][0].clone();
+                approved["id"] = json!("approved");
+                approved["approved"] = json!(true);
+                current["payments"]["versions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(approved);
+                current["payments"]["legacy"]["allocations"] =
+                    json!([{"stageId":"s","lineId":"l","amount":3_000_000}]);
+            }
+            if revision == 3 {
+                current["paidAmount"] = json!(60_000);
+                current["paymentActualDate"] = json!("2026-12-05");
+                operations = json!([
+                    {"id":"old","date":"2026-10-12","confirmation":"Детализация","currency":"RUB",
+                     "amount":2_000_000,"replacesOpening":true,"allocations":[{"contractId":"a","amount":2_000_000}]},
+                    {"id":"new","date":"2026-12-05","confirmation":"Поступление","currency":"RUB",
+                     "amount":1_000_000,"allocations":[{"contractId":"a","amount":1_000_000}]}
+                ]);
+            }
+            if revision == 4 {
+                current["payments"]["reconciledAt"] = json!("2026-12-28");
+            }
+            let input = json!({"root":dir,"revision":revision,"action":"Сверка","source":"manual",
+                "records":[{"id":"a","fields":current,"expectedUpdatedAt":stamp}],"operations":operations});
+            {
+                let editor = Workspace::for_test(dir.clone(), true);
+                if revision == 4 {
+                    let mut unrelated = input.clone();
+                    unrelated["records"][0]["fields"]["payments"]["priorReconciliations"] =
+                        json!(["2026-12-01"]);
+                    assert!(
+                        apply(&editor, serde_json::from_value(unrelated).unwrap())
+                            .unwrap_err()
+                            .contains("историей")
+                    );
+                    for (field, value) in [
+                        ("paidAmount", json!(6_000_000)),
+                        ("asOf", json!("2026-10-11")),
+                        ("asOf", json!("2026-12-05")),
+                        (
+                            "allocations",
+                            json!([{"stageId":"s","lineId":"l","amount":3_000_001}]),
+                        ),
+                    ] {
+                        let mut invalid = input.clone();
+                        invalid["records"][0]["fields"]["payments"]["legacy"][field] = value;
+                        assert!(
+                            apply(&editor, serde_json::from_value(invalid).unwrap())
+                                .unwrap_err()
+                                .contains("сальдо")
+                        );
+                    }
+                }
+                assert_eq!(
+                    apply(&editor, serde_json::from_value(input).unwrap()).unwrap(),
+                    revision + 1
+                );
+            }
+            let copy = open_database_read_only(&dir, MODULE).unwrap();
+            let (reopened, timestamp) = card(&copy);
+            if revision == 4 {
+                current["payments"]["priorReconciliations"] = json!(["2026-11-30"]);
+            }
+            assert_eq!(reopened, current);
+            stamp = timestamp;
+            let ledger = read(&copy).unwrap().unwrap();
+            assert_eq!(
+                ledger["operations"].as_array().unwrap().len(),
+                if revision < 3 { 0 } else { 2 }
+            );
+            assert_eq!(
+                ledger["audit"].as_array().unwrap().len(),
+                (revision + 1) as usize
+            );
+            assert_eq!(ledger["audit"][0], seed["audit"][0]);
+            assert_eq!(
+                copy.query_row(
+                    "SELECT COUNT(*) FROM history WHERE record_id='a'",
+                    [],
+                    |r| r.get::<_, u64>(0)
+                )
+                .unwrap(),
+                revision
+            );
+            let old: String = copy
+                .query_row(
+                    "SELECT snapshot FROM history WHERE record_id='a' ORDER BY rowid LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&old).unwrap(), prior);
+        }
+        assert_eq!(card(&db).0, prior);
+        assert_eq!(read(&db).unwrap().unwrap(), seed);
+        drop(db);
+        drop(original);
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(source).unwrap();
     }
 
     #[test]

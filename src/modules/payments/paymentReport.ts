@@ -1,5 +1,5 @@
 import type { ChartPdfPanel, ChartPdfReport, ChartPdfRow } from "../../lib/chartPdf";
-import { overviewFlow, seriesColor, summaryInfo } from "./insights";
+import { coverageNote, overviewFlow, receiptCoverage, reportAmounts, seriesColor, summaryInfo } from "./insights";
 import { formatChartMoney } from "./money";
 import { dateText, percent, ranking } from "./selection";
 import { aging, series } from "./series";
@@ -18,19 +18,20 @@ export function paymentReport(
 ): ChartPdfReport {
   const t = s.totals[0];
   if (!t?.count) throw Error("Нет договоров для отчёта.");
+  const context = hidden
+    ? ["Ограниченный показ · только разрешённые суммы, без имён и реквизитов."]
+    : filters.length ? filters : ["Все договоры выбранной валюты"];
+  const coverage = coverageNote(s);
   return {
     title: !t.currency ? "Контроль оплат · сверка валюты" : charts ? "Контроль оплат · графики" : "Контроль оплат · сводка",
     subtitle: [
       dateText(s.from) + " — " + dateText(s.to),
       "Срез на " + dateText(s.date),
       t.currency || "Без валюты",
-      "Сверено " + t.checked + " из " + t.count,
-    ].join("   ·   "),
-    filters: hidden
-      ? ["Ограниченный показ · только разрешённые суммы, без имён и реквизитов."]
-      : filters.length
-        ? filters
-        : ["Все договоры выбранной валюты"],
+      receiptCoverage(t),
+      t.currency && t.paidKnown ? "С начала договоров " + formatChartMoney(t.paid, t.currency) : "",
+    ].filter(Boolean).join("   ·   "),
+    filters: coverage ? [...context, coverage] : context,
     panels,
   };
 }
@@ -43,6 +44,7 @@ export function overviewPanels(
   showPlan: boolean,
 ): ChartPdfPanel[] {
   const t = s.totals[0];
+  const amounts = reportAmounts(t);
   const format = (n: number | null) => (n == null ? "—" : formatChartMoney(n, t.currency));
   const buckets = series(s, currentPlan, monthly);
   const { rows, size } = overviewFlow(buckets, s.date, currentPlan, running);
@@ -69,9 +71,9 @@ export function overviewPanels(
       subtitle: sub,
       cards: [
         { label: "Поступило за период", color: "#089a82", value: format(t.turnover) },
-        { label: "Остаток к оплате", color: "#5755df", value: t.checked ? format(t.remaining) : "Нет сверки" },
-        { label: "Просрочено", color: "#e0526c", value: t.checked ? format(t.overdue) : "Нет сверки" },
-        { label: "К получению за 30 дней", color: "#e99726", value: t.checked ? format(t.upcoming) : "Нет сверки" },
+        { label: "Остаток к оплате", color: "#5755df", value: format(amounts.remaining) },
+        { label: "Просрочено", color: "#e0526c", value: format(amounts.overdue) },
+        { label: "К получению за 30 дней", color: "#e99726", value: format(amounts.upcoming) },
       ],
       heading: "Период",
       kind: timeline.length < 2 ? "column" : "area",
@@ -102,9 +104,9 @@ export function overviewPanels(
     const { advances, lateAccepted } = summaryInfo(s);
     panels.push({
       title: "Просрочка по срокам",
-      subtitle: t.checked
+      subtitle: amounts.overdue !== null
         ? "Авансы " + format(advances) + "   ·   По принятым работам " + format(lateAccepted)
-        : "Нет сверки",
+        : "Нет расчёта по срокам",
       heading: "Дни просрочки",
       kind: "ring",
       unit: "money",
@@ -112,8 +114,8 @@ export function overviewPanels(
       rows: aging(s).map((b, i) => ({
         label: b.label + " дн.",
         color: ageTones[i],
-        detail: b.label + " дн. · платежей " + b.count,
-        values: { amount: t.checked ? b.amount : null },
+        detail: b.label + " дн." + (amounts.overdue !== null ? " · платежей " + b.count : ""),
+        values: { amount: amounts.overdue !== null ? b.amount : null },
       })),
       format,
     });
@@ -123,7 +125,7 @@ export function overviewPanels(
     subtitle:
       "Проценты взвешены по стоимости договоров   ·   Выставлено к оплате " +
       format(t.billed) +
-      (t.excess ? "   ·   Переплата " + format(t.excess) : ""),
+      (amounts.excess ? "   ·   Переплата " + format(amounts.excess) : ""),
     heading: "Показатель и база расчёта",
     kind: "bar",
     unit: "rates",
@@ -139,7 +141,7 @@ export function overviewPanels(
       detail:
         label +
         " · база " +
-        format(base) +
+        format(base || null) +
         " · " +
         s.contracts.filter((c) => !c.excluded && c[key] != null).length +
         " из " +

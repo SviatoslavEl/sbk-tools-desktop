@@ -3,7 +3,40 @@ import { palette } from "./chartLayout";
 import type { series } from "./series";
 import { addDays } from "./calendar";
 import { dateText } from "./selection";
-import type { Snapshot } from "./types";
+import type { Snapshot, Totals } from "./types";
+
+/** A missing estimate is different from a verified zero. With incomplete dates
+ * keep amounts already established on the dated part of the schedule. */
+export function reportAmounts(t: Totals) {
+  return {
+    paid: t.paidKnown ? t.paid : null,
+    turnover: t.turnover,
+    remaining: t.calculable ? t.remaining : null,
+    excess: t.calculable ? t.excess : null,
+    overdue: t.overdueKnown || t.overdue ? t.overdue : null,
+    upcoming: t.overdueKnown || t.upcoming ? t.upcoming : null,
+  };
+}
+
+export function receiptCoverage(t: Totals) {
+  return "Поступления · Сверено " + t.checked + " из " + t.count;
+}
+
+export function coverageNote(s: Snapshot) {
+  const t = s.totals[0];
+  if (!t) return "";
+  if (t.count === 1) {
+    const c = s.contracts.find((row) => !row.excluded)!;
+    return [c.reconciliationStatus, c.calculationNote].filter(Boolean).join(" · ");
+  }
+  return [
+    t.paidKnown < t.count && "Суммы известны по " + t.paidKnown + " из " + t.count,
+    t.calculable < t.count && "Процент оплаты и остаток по " + t.calculable + " из " + t.count,
+    t.overdueKnown < t.count && "Просрочка по известным срокам",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 export function seriesColor(source: ChartSource, key: string, index: number) {
   const tones: Record<string, number> = {

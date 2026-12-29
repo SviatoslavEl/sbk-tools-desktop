@@ -89,6 +89,7 @@ export function restrictedSnapshot(snapshot: Snapshot): Snapshot {
       };
       return {
         ...c,
+        openingAllocations: [],
         groupTotal: undefined,
         record: { ...c.record, title: label, payload },
         plan,

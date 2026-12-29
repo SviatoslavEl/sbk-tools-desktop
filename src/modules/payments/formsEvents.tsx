@@ -1,8 +1,11 @@
 import { contractLabel } from "./contractLabel";
 import { useState } from "react";
+import { isDate } from "./calendar";
 import { validatePlan } from "./engine";
+import { checkOpeningAllocations, openingBudget } from "./invariants";
 import { formatMoney, weightedParts } from "./money";
 import { isAcceptance } from "./obligations";
+import { reconcilePlan } from "./terms";
 import {
   AttachmentField,
   EditorModal,
@@ -17,7 +20,7 @@ import {
   type AttachmentChoice,
   type EditorProps,
 } from "./formsShared";
-import type { Basis, ContractResult, LineResult, Progress, StageResult, Terms } from "./types";
+import type { Basis, ContractResult, LineResult, OpeningAllocation, Progress, StageResult, Terms } from "./types";
 import type { ContractDocument } from "../contracts/types";
 
 function updateTerms(result: ContractResult, mutate: (version: Terms) => Terms) {
@@ -691,18 +694,109 @@ export function GroupDialog({ token, result, snapshot, onClose, commit }: Editor
   );
 }
 
+/** Only update the attribution of the balance. No bank operation, date or approval is implied. */
+export function openingChange(result: ContractResult, parts: OpeningAllocation[]) {
+  const legacy = result.plan.legacy;
+  invariant(result.base && result.terms.approved && result.opening && legacy?.asOf, "Проверьте сальдо и утвердите график.");
+  const allocations = parts.filter((a) => a.amount !== 0);
+  const assigned = allocations.reduce((n, a) => n + a.amount, 0);
+  const next = { ...result.plan, legacy: { ...legacy, allocations } };
+  const issues = validatePlan(next);
+  invariant(!issues.length, issues.join(" "));
+  checkOpeningAllocations({ ...result, plan: next });
+  invariant(assigned <= result.opening, "Распределено больше доступного сальдо.");
+  invariant(assigned || legacy.allocations?.length, "Укажите сумму хотя бы для одного этапа.");
+  return planChange(
+    result,
+    { legacy: next.legacy },
+    "Распределение входящего сальдо на " + dateText(legacy.asOf) + " · " + formatMoney(assigned, result.currency),
+  );
+}
+
+export function OpeningDialog({ result, token, commit, onClose }: EditorProps) {
+  const { legacy } = result.plan;
+  const fmt = (n: number) => formatMoney(n, result.currency);
+  const budget = openingBudget(result);
+  const [parts, setParts] = useState(() =>
+    result.lines.flatMap((line) =>
+      [...new Set(line.parts.map((p) => p.stageId))].map((stageId) => ({
+        lineId: line.id,
+        stageId,
+        amount: legacy?.allocations?.find((a) => a.lineId === line.id && a.stageId === stageId)?.amount ?? 0,
+      })),
+    ),
+  );
+  const [replace, setReplace] = useState(false);
+  const displaced = legacy?.allocations?.some((a) => !parts.some((p) => p.stageId === a.stageId && p.lineId === a.lineId));
+  const remaining = result.opening - parts.reduce((s, part) => s + part.amount, 0);
+  for (const part of parts) budget.reserve(part, part.amount);
+  return (
+    <EditorModal
+      token={token}
+      title="Распределить входящее сальдо"
+      description={contractLabel(result.record.payload.number) + " · сальдо на " + dateText(legacy?.asOf)}
+      onClose={onClose}
+      onSave={async () => {
+        invariant(!displaced || replace, "Подтвердите замену прежнего распределения.");
+        await commit(openingChange(result, parts));
+      }}
+      saveText="Сохранить распределение"
+      summary={<strong className={remaining < 0 ? "danger" : ""}>
+        {remaining < 0 ? "Превышение" : "Осталось распределить"} · {fmt(Math.abs(remaining))}
+      </strong>}
+    >
+      <p>
+        Исходная сумма {fmt(legacy?.paidAmount ?? 0)}. Доступно без детализации {fmt(result.opening)}.
+        Сумма с начала договора и оборот не изменятся. Новая операция не появится.
+      </p>
+      {result.opening < (legacy?.paidAmount ?? 0) && (
+        <p className="pc-note">Часть сальдо уже заменена детальными операциями. Распределите только остаток.</p>
+      )}
+      {displaced && (
+        <label className="pc-check pc-note">
+          <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
+          В действующем графике отсутствуют прежние привязки. Заменить распределение целиком.
+        </label>
+      )}
+      {parts.map((part, i) => {
+        const index = result.lines.findIndex((l) => l.id === part.lineId);
+        const line = result.lines[index];
+        const stage = result.stages.find((s) => s.id === part.stageId);
+        // Other rows can share either a stage or a schedule line with this field.
+        budget.reserve(part, -part.amount);
+        const limit = Math.max(0, Math.min(remaining + part.amount, budget.available(part.lineId, part.stageId)));
+        budget.reserve(part, part.amount);
+        return (
+          <div className="pc-row" key={i}>
+            <MoneyField
+              label={index + 1 + ". " + (line?.kind ?? "Прежняя строка") + " · " + (stage?.name ?? "Прежний этап")}
+              value={part.amount}
+              onChange={(amount) => setParts(parts.map((p, j) => i === j ? { ...p, amount } : p))}
+            />
+            <span className={part.amount > limit ? "danger" : "pc-sub"}>
+              Срок {dateText(line?.due)} · доступно {fmt(limit)}
+            </span>
+          </div>
+        );
+      })}
+      {remaining > 0 && <p className="pc-note">Нераспределённая часть останется в сумме по договору.</p>}
+    </EditorModal>
+  );
+}
+
 export function ReconcileDialog({ token, result, snapshot, commit, onClose }: EditorProps) {
-  const [confirmed, confirm] = useState(result.plan.reconciled);
-  const [asOf, setAsOf] = useState(result.plan.legacy?.asOf || "");
-  const [date, setDate] = useState(result.plan.reconciledAt || snapshot.date);
   const old = result.plan.legacy;
+  const [confirmed, confirm] = useState(result.plan.reconciled);
+  const [asOf, setAsOf] = useState(old?.asOf || "");
+  const [date, setDate] = useState(result.plan.reconciledAt || (old?.paidAmount ? "" : snapshot.date));
   async function save() {
-    invariant(!confirmed || !old?.paidAmount || !!asOf, "Сначала укажите дату среза старой суммы.");
-    const legacy = old ? { ...old, asOf: asOf || undefined } : undefined;
+    invariant(!confirmed || !old?.paidAmount || isDate(asOf), "Укажите дату входящего сальдо.");
+    invariant(!confirmed || (isDate(date) && date <= snapshot.date), "Укажите дату сверки не позже даты отчёта.");
+    invariant(!confirmed || !old?.paidAmount || date >= asOf, "Дата сверки не может быть раньше даты сальдо.");
     await commit(
       planChange(
         result,
-        { legacy, reconciled: confirmed, reconciledAt: confirmed ? date : undefined },
+        reconcilePlan(result.plan, asOf, confirmed, date),
         confirmed ? "Сверены поступления" : "Отправлено на сверку",
       ),
     );
@@ -727,8 +821,8 @@ export function ReconcileDialog({ token, result, snapshot, commit, onClose }: Ed
           {!!old.paidAmount && (
             <>
               <div>
-                История не детализирована. Входящее сальдо не входит в обороты периода. Чтобы избежать повторного учёта,
-                сверьте поступления, уже входившие в указанную сумму.
+                Входящее сальдо учитывается с указанной даты и не входит в обороты периода. Если вы проверили новые
+                поступления, измените только дату сверки. Дату исходного сальдо при этом оставьте прежней.
               </div>
               <label>
                 Сумма оплачена на дату
@@ -737,7 +831,7 @@ export function ReconcileDialog({ token, result, snapshot, commit, onClose }: Ed
                   required={confirmed}
                   value={asOf}
                   onChange={(e) => setAsOf(e.target.value)}
-                  max={date}
+                  max={confirmed && date ? date : snapshot.date}
                 />
               </label>
             </>
@@ -746,13 +840,26 @@ export function ReconcileDialog({ token, result, snapshot, commit, onClose }: Ed
       )}
       <label>
         Дата сверки
-        <input required type="date" value={date} onChange={(e) => setDate(e.target.value)} max={snapshot.date} />
+        <input
+          required={confirmed}
+          type="date"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+          min={confirmed && old?.paidAmount ? asOf || undefined : undefined}
+          max={snapshot.date}
+        />
       </label>
+      {!!old?.paidAmount && !date && (
+        <span className="pc-sub">Для подтверждения укажите, по какой день вы проверили все операции.</span>
+      )}
       <label className="pc-check">
         <input type="checkbox" checked={confirmed} onChange={(e) => confirm(e.target.checked)} />
         Проверил все поступления и возвраты по договору
       </label>
-      <div className="pc-note">Только по сверенным поступлениям рассчитывается подтверждённая просрочка.</div>
+      <div className="pc-note">
+        Сверка подтверждает поступления и возвраты по выбранную дату включительно. Утверждение графика и распределение
+        по этапам выполняются отдельно.
+      </div>
     </EditorModal>
   );
 }

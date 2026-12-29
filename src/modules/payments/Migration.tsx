@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { invalidOpening } from "./store";
 import { Dialog } from "../../components/Dialog";
+import { isDate } from "./calendar";
+import { openingDateFor } from "./terms";
 import { formatMoney } from "./money";
 import { dateText, title } from "./selection";
 import type { Commit, Snapshot, PaymentPlan } from "./types";
@@ -21,7 +23,8 @@ export function transferSummary(s: Snapshot) {
     const amount = c.plan.legacy!.paidAmount;
     item.count++;
     item.before += amount;
-    if (c.plan.legacy!.asOf && c.plan.legacy!.asOf <= s.date) item.confirmed += amount;
+    const asOf = openingDateFor(c.plan);
+    if (isDate(asOf) && asOf <= s.date) item.confirmed += amount;
     else item.unknown += amount;
     groups.set(c.currency, item);
   }
@@ -70,8 +73,8 @@ export function Migration({
       <div className="dialog-body pay-area">
         <p>
           Вся база без архива · уже перенесено {rows.length - pending.length - invalid.length} из {rows.length}.
-          Исходные данные хранятся отдельно. История не детализирована. Для учёта входящего сальдо откройте договор и
-          нажмите «Сверить поступления».
+          Дата сальдо определяет, с какого дня учитывать исходную сумму. Сверка поступлений проверяется отдельно
+          на {dateText(snapshot.date)}. Чтобы уточнить обе даты, откройте договор и нажмите «Сверить поступления».
         </p>
         {[...groups].map(([currency, g]) => (
           <div className="pay-box" key={currency}>
@@ -81,8 +84,8 @@ export function Migration({
             · до переноса {formatMoney(g.before, currency)} · после переноса{" "}
             {formatMoney(g.confirmed + g.unknown, currency)}
             <small>
-              С датой {formatMoney(g.confirmed, currency)} · без подтверждённой даты {formatMoney(g.unknown, currency)}.
-              В обороты не включаются.
+              С датой по {dateText(snapshot.date)} включительно {formatMoney(g.confirmed, currency)} ·
+              без даты или позже среза {formatMoney(g.unknown, currency)}. Сальдо не входит в обороты.
             </small>
           </div>
         ))}
@@ -108,7 +111,8 @@ export function Migration({
               <tr>
                 <th>Карточка</th>
                 <th>Источник и статус</th>
-                <th className="num">Оплачено</th>
+                <th className="num">Исходное сальдо</th>
+                <th className="num">С начала договора</th>
                 <th>План / Факт</th>
                 <th>Противоречия и сверка</th>
               </tr>
@@ -144,20 +148,23 @@ export function Migration({
                         : formatMoney(old.paidAmount, c.currency)}
                       <small>{dateText(old.asOf)}</small>
                     </td>
+                    <td className="num">{formatMoney(c.paidKnown ? c.paid : null, c.currency)}</td>
                     <td>
                       {dateText(old.paymentPlannedDate)} / {dateText(old.paymentActualDate)}
                     </td>
                     <td>
+                      <strong>{c.reconciliationStatus}</strong>
+                      <small>{c.terms.approved ? "График утверждён" : "График в черновике"}</small>
                       {[
                         invalidOpening(c.record) ? "Проверьте сумму с точностью до копейки" : "",
-                        ...c.issues,
+                        ...c.issues.filter((issue) => issue !== c.reconciliationStatus),
                         old.paidAmount > c.base && c.base ? "Оплачено сверх цены" : "",
                         old.paymentStatus === "Полностью оплачено" && c.base > 0 && old.paidAmount !== c.base
                           ? "Статус расходится с суммой"
                           : "",
                       ]
                         .filter(Boolean)
-                        .join(" · ") || "Сверено"}
+                        .join(" · ")}
                     </td>
                   </tr>
                 );

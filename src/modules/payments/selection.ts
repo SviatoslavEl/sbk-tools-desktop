@@ -67,6 +67,7 @@ export type Drill = {
     | "upcoming"
     | "remaining"
     | "turnover"
+    | "paid"
     | "progressPct"
     | "acceptedPct"
     | "paidPct"
@@ -98,7 +99,9 @@ export function detailItems(snapshot: Snapshot, d: Drill): Item[] {
     if (c.excluded) continue;
     const add = (line: LineResult, label: string, amount: number, date?: string) =>
       items.push({ c, line, label, date, amount, manager: line.manager, stageId: line.parts[0]?.stageId });
-    if (d.kind === "period" || d.kind === "turnover") {
+    if (d.kind === "paid") {
+      if (c.paidKnown) items.push({ c, amount: c.paid, date: c.checkedThrough, label: c.reconciliationStatus });
+    } else if (d.kind === "period" || d.kind === "turnover") {
       for (const f of c.flows)
         if (inRange(f.date))
           items.push({
@@ -133,9 +136,17 @@ export function detailItems(snapshot: Snapshot, d: Drill): Item[] {
     else if (d.kind === "remaining" && c.paidPct != null && c.remaining)
       items.push({ c, label: c.action || "Остаток", amount: c.remaining, date: c.nextDue });
     else if (d.kind === "billed" && c.billed) items.push({ c, label: "Выставлено", amount: c.billed });
-    else if (d.kind === "excess" && c.excess) items.push({ c, label: "Переплата", amount: c.excess });
+    else if (d.kind === "excess" && c.paidPct !== null && c.excess)
+      items.push({ c, label: "Переплата", amount: c.excess });
     else if (d.kind === "progressPct" || d.kind === "acceptedPct" || d.kind === "paidPct")
-      items.push({ c, label: percent(c[d.kind]) + " · база", amount: c.base });
+      items.push({
+        c,
+        label:
+          d.kind === "paidPct" && c.paidPct == null
+            ? (c.calculationNote || c.reconciliationStatus) + " · вне расчёта"
+            : percent(c[d.kind]) + " · база",
+        amount: c.base,
+      });
     else
       for (const l of c.lines) {
         if (l.overdue && (d.kind === "overdue" || (d.kind === "aging" && ageIndex(l.daysLate) === d.age)))

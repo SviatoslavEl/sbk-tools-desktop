@@ -17,7 +17,10 @@ export function defaultPlan(record: ContractRecord): PaymentPlan {
   const stageId = "whole-" + record.id;
   const currency = c.currency?.trim().toUpperCase() || "";
   const date = isDate(c.date) ? c.date : "";
-  const approved = !!date && !!amount && !ambiguous && !!currency;
+  const paidAmount = parseMoney(c.paidAmount) ?? 0;
+  // A transferred total contains no approval of the suggested schedule.
+  // Previously saved versions keep their own explicit approval state.
+  const approved = !paidAmount && !!date && !!amount && !ambiguous && !!currency;
   return {
     reconciled: false,
     limit: parseMoney(c.frameLimit) ?? undefined,
@@ -61,7 +64,7 @@ export function defaultPlan(record: ContractRecord): PaymentPlan {
     documents: [],
     legacy: {
       source: "Реестр опыта",
-      paidAmount: parseMoney(c.paidAmount) ?? 0,
+      paidAmount,
       actsStatus: c.actsStatus,
       paymentStatus: c.paymentStatus,
       paymentPlannedDate: c.paymentPlannedDate,
@@ -80,6 +83,46 @@ export function termsAt(plan: PaymentPlan, date: string) {
     } else if (!draft || draft.date <= terms.date) draft = terms;
   }
   return approved ?? draft;
+}
+
+/** Keep actual checkpoints for historical reports. Withdrawing confirmation
+ * or correcting the opening date invalidates the previous checkpoints. */
+export function reconcilePlan(plan: PaymentPlan, asOf: string, confirmed: boolean, date: string): PaymentPlan {
+  const legacy = plan.legacy ? { ...plan.legacy, asOf: asOf || undefined } : undefined;
+  const prior = confirmed && plan.reconciled && plan.legacy?.asOf === legacy?.asOf
+    ? [...new Set([...(plan.priorReconciliations ?? []), plan.reconciledAt].filter(isDate))]
+        .filter((d) => d < date).sort()
+    : [];
+  return {
+    ...plan,
+    legacy,
+    reconciled: confirmed,
+    reconciledAt: confirmed ? date : undefined,
+    priorReconciliations: prior.length ? prior : undefined,
+  };
+}
+
+/** A balance cannot attest to a payment which had not happened yet. */
+export function openingDateFor(plan: PaymentPlan) {
+  const { asOf, paymentActualDate } = plan.legacy ?? {};
+  return isDate(asOf) && (!isDate(paymentActualDate) || paymentActualDate <= asOf) ? asOf : undefined;
+}
+
+/** Before dated reconciliation, a journal with no opening balance only
+ * carried a flag. Never infer a verification date from a bank or balance date. */
+export function receiptsAt(plan: PaymentPlan, date: string) {
+  const asOf = plan.legacy?.paidAmount ? openingDateFor(plan) : undefined;
+  const verified = plan.reconciledAt;
+  const checkedThrough = plan.reconciled && isDate(verified)
+    ? verified <= date ? verified : plan.priorReconciliations?.filter((d) => isDate(d) && d <= date).sort().pop()
+    : undefined;
+  const openingValid = !plan.legacy?.paidAmount ||
+    (isDate(asOf) && asOf <= date && !!checkedThrough && asOf <= checkedThrough);
+  const undatedJournal = verified === undefined && !plan.legacy?.paidAmount;
+  return {
+    checkedThrough,
+    checked: plan.reconciled && openingValid && (undatedJournal || checkedThrough === date),
+  };
 }
 
 export function operationsAt(operations: Operation[], date: string): Operation[] {

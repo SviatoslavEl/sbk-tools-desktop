@@ -1,6 +1,7 @@
 import { contractLabel } from "./contractLabel";
 import { useMemo, useState } from "react";
 import { calculatePayments, validateOperations } from "./engine";
+import { changedOpeningShares, openingBudget } from "./invariants";
 import { formatMoney } from "./money";
 import {
   AttachmentField,
@@ -66,22 +67,26 @@ function blankPart(c: ContractResult, amount: number, stageId?: string, lineId?:
 /** Allocate only what is still open, even when a single advance covers several stages. */
 export function suggestAllocations(c: ContractResult, stageId?: string, lineId?: string, limit?: number) {
   const selected = c.stages.find((s) => s.id === stageId);
-  let balance =
-    limit ?? (lineId ? c.lines.find((l) => l.id === lineId)?.remaining : selected?.remaining) ?? c.remaining;
+  const amountDue = (lineId ? c.lines.find((l) => l.id === lineId)?.remaining : selected?.remaining) ?? c.remaining;
+  // An unassigned opening amount is already included in the contract balance.
+  // Never suggest collecting it again from a stage or from a schedule line.
+  const undated = c.plan.legacy?.paidAmount && !c.plan.legacy.asOf;
+  let balance = limit ?? (undated ? 0 : Math.min(amountDue, c.remaining));
+  const budget = openingBudget(c);
+  for (const a of c.openingAllocations) budget.reserve(a, a.amount);
   const rows: Allocation[] = [];
   const lines = c.lines
     .filter((l) => (!lineId || l.id === lineId) && l.remaining > 0)
     .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
   for (const line of lines) {
     let room = Math.min(balance, line.remaining);
-    for (const part of line.parts) {
-      if (stageId && stageId !== part.stageId) continue;
-      const paid = c.flows
-        .filter((f) => f.allocation.lineId === line.id && f.allocation.stageId === part.stageId)
-        .reduce((s, f) => s + f.amount, 0);
-      const n = Math.min(room, part.amount - paid);
+    for (const stage of new Set(line.parts.map((p) => p.stageId))) {
+      if (stageId && stageId !== stage) continue;
+      const n = Math.min(room, budget.available(line.id, stage));
       if (n <= 0) continue;
-      rows.push(blankPart(c, n, part.stageId, line.id));
+      const part = blankPart(c, n, stage, line.id);
+      rows.push(part);
+      budget.reserve(part, n);
       room -= n;
       balance -= n;
     }
@@ -141,6 +146,7 @@ export function arrangeChange(
     return [
       {
         ...original,
+        ...(op.replacesOpening && { replacesOpening: true }),
         allocations: op.allocations,
         history: [...(original.history || []), { date, reason: op.reason || "", allocations: original.allocations }],
       },
@@ -204,7 +210,11 @@ export function PaymentDialog(props: PaymentDialogProps) {
       purpose: mode === "correct" ? original?.purpose : "",
     };
   });
-  const change = (patch: Partial<Operation>) => setOp((v) => ({ ...v, ...patch }));
+  const change = (patch: Partial<Operation>) => setOp((v) => ({
+    ...v,
+    ...patch,
+    ...((patch.allocations || patch.amount !== undefined) && { replacesOpening: false }),
+  }));
   const balances = op.allocations.filter((a) => a.amount > 0);
   const open = op.amount - sum(op.allocations);
   const candidates = contracts.filter((c) => matchesParty(c, op));
@@ -213,13 +223,13 @@ export function PaymentDialog(props: PaymentDialogProps) {
     () => arrangeChange(mode, { ...op, date, allocations: op.allocations.filter((a) => a.amount > 0) }, original, date),
     [mode, op, original, date],
   );
-  const impacted = new Set(
-    [...sequence.flatMap((x) => x.allocations), ...(original?.allocations || [])].map((a) => a.contractId),
-  );
-  const restored = [...impacted].some((id) => {
-    const legacy = byId.get(id)?.plan.legacy;
-    return legacy?.asOf && date <= legacy.asOf && legacy.paidAmount > 0;
-  });
+  const changedShares = allocating && original
+    ? changedOpeningShares(original, sequence[0], (id) => byId.get(id)?.plan)
+    : [];
+  const restored = allocating ? changedShares.length > 0 : sequence.some((entry) => entry.allocations.some(({ contractId }) => {
+    const legacy = byId.get(contractId)?.plan.legacy;
+    return legacy?.asOf && entry.date <= legacy.asOf && legacy.paidAmount > 0;
+  }));
   const preview = useMemo(() => {
     const ids = new Set(
       [...sequence.flatMap((x) => x.allocations), ...(original?.allocations || [])].map((a) => a.contractId),
@@ -299,7 +309,7 @@ export function PaymentDialog(props: PaymentDialogProps) {
     );
     invariant(allocating || op.confirmation.trim(), "Укажите основание подтверждения.");
     invariant(op.payer.trim() && op.recipient.trim(), "Укажите плательщика и получателя.");
-    invariant(!restored || allocating || isRefund || op.replacesOpening, "Сверьте платёж со входящим сальдо.");
+    invariant(!restored || op.replacesOpening, "Сверьте операцию со входящим сальдо.");
     invariant(!allocating || !!balances.length || !!original?.allocations.length, "Добавьте распределение на договор.");
     const others = ledger.operations.filter((o) => !sequence.some((x) => x.id === o.id));
     const issues = validateOperations(
@@ -308,6 +318,7 @@ export function PaymentDialog(props: PaymentDialogProps) {
     );
     invariant(!issues.length, issues.join(" "));
     const saveOps = (id?: string) => ({
+      confirmedOpeningReallocation: changedShares.length && op.replacesOpening ? original?.id : undefined,
       operations: sequence.map((x, i) => (i === sequence.length - 1 && !allocating ? { ...x, attachmentId: id } : x)),
       action: headings[mode] + " · " + fmt(op.amount) + (op.reason ? " · " + op.reason : ""),
     });
@@ -418,6 +429,15 @@ export function PaymentDialog(props: PaymentDialogProps) {
       {active && (!op.payer || !op.recipient || !op.currency) && (
         <p className="pc-error">Заполните стороны и валюту в карточке договора.</p>
       )}
+      {!editing && active && !!active.plan.legacy?.paidAmount && (
+        <p className="pc-note">
+          {active.plan.legacy.asOf
+            ? "Входящее сальдо на " + dateText(active.plan.legacy.asOf) + " · " + fmt(active.plan.legacy.paidAmount) +
+              ". Укажите только отдельное поступление. Повторно вводить сальдо не нужно."
+            : "В исходной карточке уже есть сумма " + fmt(active.plan.legacy.paidAmount) +
+              ". Сначала уточните дату сальдо в форме «Сверить поступления»."}
+        </p>
+      )}
       {allocating && !candidates.length && (
         <p className="pc-note">
           Договор с этими сторонами и валютой не найден. Проверьте карточку договора и реквизиты платежа.
@@ -437,7 +457,10 @@ export function PaymentDialog(props: PaymentDialogProps) {
             min={original?.date}
             max={snapshot.date}
             value={date}
-            onChange={(e) => setDate(e.target.value)}
+            onChange={(e) => {
+              setDate(e.target.value);
+              change({ replacesOpening: false });
+            }}
           />
         </label>
         <MoneyField
@@ -490,14 +513,21 @@ export function PaymentDialog(props: PaymentDialogProps) {
           </div>
         </details>
       )}
-      {restored && !isRefund && !allocating && (
+      {restored && (
         <label className="pc-check pc-note">
           <input
             type="checkbox"
             checked={!!op.replacesOpening}
             onChange={(e) => change({ replacesOpening: e.target.checked })}
           />
-          Платёж уже входил в начальное сальдо. Заменить соответствующую часть подтверждённой операцией.
+          {allocating ? <span>
+            {changedShares.map(({ id, from, to }) => <span key={id}>
+              {contractLabel(byId.get(id)?.record.payload.number || "")} · в составе сальдо {fmt(from)} → {fmt(to)}.{" "}
+            </span>)}
+            Подтверждаю изменение долей входящего сальдо. Итог по договорам может измениться.
+          </span> : isRefund
+            ? "Возврат уже учтён во входящем сальдо. Подтверждаю детализацию без повторного вычета."
+            : "Платёж уже входил в начальное сальдо. Заменить соответствующую часть подтверждённой операцией."}
         </label>
       )}
       <div className="pc-row">
@@ -626,13 +656,15 @@ export function PaymentDialog(props: PaymentDialogProps) {
                 {preview.length > 1 && <strong>{contractLabel(c.record.payload.number)}</strong>}
                 <div className="pc-row">
                   <span>
-                    Осталось {fmt(before.remaining)} → {fmt(c.remaining)}
+                    С начала договора {before.paidKnown ? fmt(before.paid) : "—"} → {c.paidKnown ? fmt(c.paid) : "—"}
                   </span>
                   <span>
-                    {c.paidPct === null
-                      ? "Просрочка требует сверки"
-                      : "Просрочено " + fmt(before.overdue) + " → " + fmt(c.overdue)}
+                    Осталось {before.paidPct === null ? "—" : fmt(before.remaining)} → {c.paidPct === null ? "—" : fmt(c.remaining)}
                   </span>
+                  <span>
+                    Просрочено {before.overdueKnown ? fmt(before.overdue) : "—"} → {c.overdueKnown ? fmt(c.overdue) : "—"}
+                  </span>
+                  {c.calculationNote && <span>{c.calculationNote}</span>}
                   {c.excess > 0 && <span>Переплата {fmt(c.excess)}</span>}
                   {c.unallocated > 0 && <span>Без этапа {fmt(c.unallocated)}</span>}
                 </div>

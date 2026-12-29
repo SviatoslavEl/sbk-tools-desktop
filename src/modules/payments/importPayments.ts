@@ -1,7 +1,9 @@
 import { parseCsv } from "../../lib/csv";
+import { dateText } from "../../lib/calendarDate";
 import { normalizeCompanyName } from "../contracts/companies";
 import { isDate } from "./calendar";
 import { calculatePayments } from "./engine";
+import { openingDateIssue } from "./invariants";
 import { formatMoney, parseMoney } from "./money";
 import type { Change, ContractResult, Ledger, Operation, Snapshot } from "./types";
 
@@ -159,29 +161,45 @@ function fallback(op: Operation, contractId: string) {
   return JSON.stringify([coreKey(op), contractId]);
 }
 function duplicateIndex(operations: Operation[]) {
-  const ids = new Map<string, Operation>();
-  const contents = new Map<string, Operation[]>();
+  const ids = new Set<string>();
+  const imported = new Map<string, Operation[]>();
+  const legacy = new Map<string, Operation[]>();
+  const remember = (index: Map<string, Operation[]>, key: string, op: Operation) => {
+    const group = index.get(key) ?? [];
+    group.push(op);
+    index.set(key, group);
+  };
   const add = (op: Operation) => {
-    if (op.externalId) ids.set(extKey(op), op);
-    for (const id of new Set(op.allocations.map((a) => a.contractId))) {
-      const key = fallback(op, id);
-      const group = contents.get(key) ?? [];
-      group.push(op);
-      contents.set(key, group);
+    if (op.externalId) ids.add(extKey(op));
+    // The fingerprint includes the contract in the original statement. Its
+    // identity must survive a reassignment or removal of all current shares.
+    if (op.fingerprint) {
+      remember(imported, op.fingerprint, op);
+      return;
     }
+    // Older and manual receipts have no source fingerprint. Retain every
+    // known contract of a split receipt, including previous assignments.
+    const contracts = new Set(op.allocations.map((a) => a.contractId));
+    for (const revision of op.history ?? []) for (const part of revision.allocations) contracts.add(part.contractId);
+    for (const id of contracts) remember(legacy, fallback(op, id), op);
   };
   operations.filter((op) => !op.cancelled && !op.refundOf).forEach(add);
   return {
     add,
     check(op: Operation) {
       if (op.externalId && ids.has(extKey(op))) return "В этом источнике и на этом счёте уже есть такой внешний ID.";
-      const group = contents.get(fallback(op, op.allocations[0].contractId)) ?? [];
-      const same = group.some((prior) => {
+      const matches = (prior: Operation) => {
         if (op.externalId && prior.externalId) return false;
         if (op.account && prior.account && norm(op.account) !== norm(prior.account)) return false;
-        // The comparison remains conservative for older manually entered rows.
-        return !prior.fingerprint || prior.fingerprint === op.fingerprint;
-      });
+        // A manual receipt does not identify a bank. An older import may
+        // still identify its source via the batch or statement account.
+        const fromStatement = prior.fingerprint || prior.batchId || prior.externalId || prior.account;
+        if (fromStatement && prior.source && op.source && norm(prior.source) !== norm(op.source)) return false;
+        return true;
+      };
+      const same =
+        (op.fingerprint && imported.get(op.fingerprint)?.some(matches)) ||
+        legacy.get(fallback(op, op.allocations[0].contractId))?.some(matches);
       return same ? "Совпадают реквизиты платежа. Если это отдельная операция, проверьте её номер или внешний ID." : "";
     },
   };
@@ -256,7 +274,10 @@ export function previewStatement(options: ImportOptions): PreviewRow[] {
   const match = matchingContracts(snapshot.contracts, inns);
   const duplicates = duplicateIndex(ledger.operations);
   const balances = new Map<string, number>(),
-    summaries = new Map<string, number | null>();
+    summaries = new Map<
+      string,
+      Pick<ContractResult, "paid" | "paidKnown" | "receiptsChecked" | "currency" | "reconciliationStatus">
+    >();
   const results: PreviewRow[] = [];
   for (let index = header + 1; index < rows.length; index++) {
     const raw = rows[index];
@@ -320,22 +341,36 @@ export function previewStatement(options: ImportOptions): PreviewRow[] {
       continue;
     }
     const opening = c.plan.legacy;
+    const dateIssue = openingDateIssue(c.plan);
+    if (dateIssue) {
+      row.reason = dateIssue;
+      continue;
+    }
     if (mode === "balances") {
       const key = JSON.stringify([c.id, date]);
       if (!summaries.has(key)) {
-        const result = calculatePayments([c.record], ledger.operations, { date, from: date, to: date }).contracts[0];
-        summaries.set(key, !result || result.paidPct == null ? null : result.paid);
+        const { paid, paidKnown, receiptsChecked, currency, reconciliationStatus } = calculatePayments(
+          [c.record],
+          ledger.operations,
+          { date, from: date, to: date },
+        ).contracts[0];
+        summaries.set(key, { paid, paidKnown, receiptsChecked, currency, reconciliationStatus });
       }
-      const paid = summaries.get(key);
-      if (paid == null) {
-        row.reason = "Сначала сверьте поступления и входящее сальдо на выбранную дату.";
+      const { paid, paidKnown, receiptsChecked, currency, reconciliationStatus } = summaries.get(key)!;
+      if (currency !== row.currency) {
+        row.reason = "Проверьте валюту договора на " + dateText(date) + ".";
+        continue;
+      }
+      const known = paidKnown ? "С начала договора " + formatMoney(paid, currency) + ". " : "";
+      if (!receiptsChecked) {
+        row.reason = known + reconciliationStatus + ". Сначала сверьте поступления на выбранную дату.";
         continue;
       }
       row.status = "Сопоставлено";
       row.difference = amount - paid;
       row.reason =
-        "В базе " +
-        formatMoney(paid, c.currency) +
+        known +
+        reconciliationStatus +
         (row.difference ? ". Сверить разницу " + formatMoney(row.difference, c.currency) : ". Итоги совпадают.");
       continue;
     }
@@ -374,22 +409,24 @@ export function previewStatement(options: ImportOptions): PreviewRow[] {
       continue;
     }
     if (opening?.paidAmount) {
-      if (!opening.asOf) {
+      if (!isDate(opening.asOf) || opening.asOf > snapshot.date) {
         row.reason = "В старой карточке есть оплата без даты среза. Сначала сверьте сальдо.";
         continue;
       }
       if (date <= opening.asOf) {
-        row.opening = true;
-        const left =
-          balances.get(c.id) ??
-          opening.paidAmount -
-            (opening.replaced ?? 0) -
-            c.flows.reduce((s, f) => s + (f.operation.replacesOpening && f.date <= opening.asOf! ? f.amount : 0), 0);
-        if (amount > left) {
-          row.reason =
-            "Сумма больше доступного сальдо " + formatMoney(left, c.currency) + ". Проверьте прежние данные.";
+        if ((opening.allocations?.length ?? 0) !== c.openingAllocations.length) {
+          row.reason = "Сначала проверьте распределение сальдо по действующему графику.";
           continue;
         }
+        const left = balances.get(c.id) ?? c.openingUnallocated;
+        if (amount > left) {
+          row.reason =
+            "Сумма больше доступного сальдо " +
+            formatMoney(left, c.currency) +
+            (opening.allocations?.length ? ". Сначала уменьшите распределение сальдо." : ". Проверьте прежние данные.");
+          continue;
+        }
+        row.opening = true;
         if (!replace?.has(index)) {
           row.reason = "Уже входит в сальдо на " + opening.asOf + "? Подтвердите замену после сверки.";
           continue;

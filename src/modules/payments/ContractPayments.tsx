@@ -5,7 +5,10 @@ import { useWorkspaceAccess } from "../../lib/workspaceAccess";
 import { formatMoney } from "./money";
 import { sum } from "./obligations";
 import { originalLines } from "./engine";
-import { DateChangeDialog, DocumentDialog, GroupDialog, ProgressDialog, ReconcileDialog } from "./formsEvents";
+import { openingDateFor } from "./terms";
+import {
+  DateChangeDialog, DocumentDialog, GroupDialog, OpeningDialog, ProgressDialog, ReconcileDialog,
+} from "./formsEvents";
 import { latestDraft, TermsDialog } from "./formsTerms";
 import { AttachmentButton, dateText, pct } from "./formsShared";
 import { PaymentDialog } from "./PaymentDialog";
@@ -27,7 +30,7 @@ interface Props {
   refreshing?: boolean;
 }
 type DialogState =
-  | { type: "stages" | "lines" | "group" | "reconcile" }
+  | { type: "stages" | "lines" | "group" | "reconcile" | "opening" }
   | { type: "doc"; stageId?: string; original?: Basis; correct?: boolean }
   | { type: "date"; line: LineResult }
   | { type: "progress"; stage: StageResult }
@@ -46,12 +49,14 @@ const percent = (amount: number, base: number) => (base > 0 ? (100 * amount) / b
 function Bar({
   label,
   value,
+  fallback,
   info,
   onClick,
   tone,
 }: {
   label: string;
   value: number | null;
+  fallback?: string;
   info: string;
   onClick: () => void;
   tone: string;
@@ -59,7 +64,7 @@ function Bar({
   return (
     <button type="button" className={"pc-bar " + tone} onClick={onClick} title="Перейти к расчёту">
       <span>{label}</span>
-      <b>{pct(value)}</b>
+      <b>{value === null && fallback ? fallback : pct(value)}</b>
       <span className="pc-track">
         <i style={{ width: Math.min(100, Math.max(0, value ?? 0)) + "%" }} />
       </span>
@@ -78,6 +83,9 @@ export function runningSeries(c: ContractResult, date: string, current = false) 
   const lines = current ? (c.terms.approved ? c.lines : []) : originalLines(c, date);
   for (const l of lines) if (l.due) add(l.due, "plan", l.amount);
   for (const f of c.flows) add(f.date, "fact", f.amount);
+  // The undetailed remainder changes the cumulative balance, never the journal turnover.
+  const asOf = c.plan.legacy?.asOf;
+  if (asOf && asOf <= date && c.opening) add(asOf, "fact", 0);
   let plan = 0,
     fact = 0;
   return Array.from(values)
@@ -85,7 +93,7 @@ export function runningSeries(c: ContractResult, date: string, current = false) 
     .map(([date, row]) => ({
       date,
       plan: (plan += row.plan),
-      fact: (fact += row.fact),
+      fact: (fact += row.fact + (date === asOf ? c.opening : 0)),
       turnover: row.fact,
       due: row.plan,
     }));
@@ -135,7 +143,8 @@ function Calculation({
           документам от базы {fmt(c.base || null)}.
         </div>
         <div>
-          <b>Оплачено {pct(c.paidPct)}</b> · поступления{" "}
+          <b>Оплачено с начала договора {fmt(c.paidKnown ? c.paid : null)}</b>
+          {c.paidPct !== null && " · " + pct(c.paidPct)}. По журналу поступило{" "}
           {fmt(
             sum(
               c.flows.filter((f) => f.amount > 0),
@@ -150,9 +159,7 @@ function Calculation({
             ),
           )}
           .{" "}
-          {c.plan.legacy?.asOf &&
-            c.plan.legacy.asOf <= date &&
-            "Входящее сальдо без восстановленной истории " + fmt(c.paid - sum(c.flows, (f) => f.amount)) + "."}
+          {!!c.opening && "Плюс входящее сальдо без детализации " + fmt(c.opening) + "."}
         </div>
         {c.stages.map((s) => (
           <div key={s.id} className="pc-stack">
@@ -176,8 +183,11 @@ function Calculation({
               />
               <Bar
                 label="Оплачено"
-                value={c.paidPct == null && !s.paid ? null : percent(s.paid, s.amount)}
-                info={fmt(s.paid)}
+                value={c.paidPct == null || c.openingUnallocated > 0 ? null : percent(s.paid, s.amount)}
+                fallback={s.paid ? fmt(s.paid) : undefined}
+                info={c.openingUnallocated > 0
+                  ? "Сальдо распределено не полностью"
+                  : c.paidPct == null ? "Расчёт после сверки и утверждения графика" : fmt(s.paid)}
                 onClick={() => selectStage(s.id)}
                 tone="paid"
               />
@@ -260,7 +270,12 @@ function Calculation({
                 </tbody>
               </table>
             </div>
-            <div className="pc-sub">В плане только платежи с установленной датой. В факте только операции журнала.</div>
+            <div className="pc-sub">
+              В плане только платежи с установленной датой. В факте — операции журнала
+              {c.opening && c.plan.legacy?.asOf
+                ? " и остаток входящего сальдо на " + dateText(c.plan.legacy.asOf) + " без повторного учёта операций."
+                : "."}
+            </div>
           </>
         ) : (
           <p>Для сравнения нужен график со сроками или поступление.</p>
@@ -302,7 +317,14 @@ export function ContractPayments({
   };
   const overdue = c.lines.filter((l) => l.overdue > 0);
   const draft = latestDraft(c.plan);
-  const openingKnown = !!c.plan.legacy?.asOf && c.plan.legacy.asOf <= snapshot.date;
+  const openingDate = openingDateFor(c.plan);
+  const openingKnown = !!openingDate && openingDate <= snapshot.date;
+  const pendingOpening = c.openingUnallocated > 0;
+  const hasSchedule = !!c.base && c.lines.length > 0;
+  const datesMissing = c.lines.filter((l) => l.remaining && !l.due).length;
+  const journalAllocation = c.flows.some((f) => !f.operation.refundOf);
+  const issues = c.issues.filter((issue) => issue !== c.reconciliationStatus);
+  const openingAction = () => show({ type: hasSchedule ? "opening" : "lines" });
   const editorProps = {
     result: c,
     snapshot,
@@ -375,7 +397,8 @@ export function ContractPayments({
         <summary>
           {l.kind} ·{" "}
           {l.parts.length === 1 && (c.stages.find((s) => s.id === l.parts[0].stageId)?.name || "Уточнить этап") + " · "}
-          {fmt(l.amount)} · срок {l.due ? dateText(l.due) : "не установлен"} · {c.paidPct == null ? "остаток на сверке" : "осталось " + fmt(l.remaining)} ·{" "}
+          {fmt(l.amount)} · срок {l.due ? dateText(l.due) : "не установлен"} ·{" "}
+          {l.needsAllocation ? "остаток после распределения" : c.paidPct == null ? "остаток на сверке" : "осталось " + fmt(l.remaining)} ·{" "}
           <span className={l.overdue ? "danger" : ""}>
             {l.status}
             {l.overdue ? " " + l.daysLate + " дн." : ""}
@@ -393,7 +416,7 @@ export function ContractPayments({
             </div>
           )}
           <div className="pc-row">
-            <span>Оплачено {fmt(c.paidPct == null && !l.paid ? null : l.paid)}</span>
+            <span>{l.needsAllocation ? "Распределено " : "Оплачено "}{fmt(c.paidPct == null && !l.paid ? null : l.paid)}</span>
             <span>Выставлено {fmt(l.billed)}</span>
             {l.toBill > 0 && <span>К выставлению {fmt(l.toBill)}</span>}
           </div>
@@ -420,7 +443,7 @@ export function ContractPayments({
           {!meeting && c.documents.filter((d) => d.lineIds?.includes(l.id)).map(document)}
           {write && (
             <div className="pc-row">
-              {!!l.remaining && (
+              {!!l.remaining && !pendingOpening && (
                 <button
                   type="button"
                   className="secondary small"
@@ -434,9 +457,9 @@ export function ContractPayments({
                   Перенести срок
                 </button>
               )}
-              {l.needsAllocation && (
-                <button type="button" className="link-button" onClick={() => go(meeting ? "stages" : "flows")}>
-                  Распределить поступления
+              {l.needsAllocation && (pendingOpening || journalAllocation) && (
+                <button type="button" className="link-button" onClick={pendingOpening ? openingAction : () => go("flows")}>
+                  {pendingOpening ? (hasSchedule ? "К распределению сальдо" : "К условиям") : "Распределить поступления"}
                 </button>
               )}
             </div>
@@ -524,6 +547,7 @@ export function ContractPayments({
         !b.lineIds?.some((id) => c.lines.some((l) => l.id === id && l.parts.some((x) => x.stageId === row.id))),
     );
     const related = c.lines.filter((l) => l.parts.some((x) => x.stageId === row.id));
+    const pending = related.some((l) => l.needsAllocation);
     return (
       <Fragment key={row.id}>
         <tr className={details ? "pc-open" : ""}>
@@ -555,17 +579,17 @@ export function ContractPayments({
             )}
           </td>
           <td className="pc-num">{fmt(c.acceptedPct === null && !row.accepted ? null : row.accepted)}</td>
-          <td className="pc-num">{fmt(c.paidPct === null && !row.paid ? null : row.paid)}</td>
-          <td className="pc-num">{fmt(c.paidPct === null && !row.paid ? null : row.remaining)}</td>
+          <td className="pc-num">{pending && !row.paid ? "Без привязки" : fmt(c.paidPct === null && !row.paid ? null : row.paid)}</td>
+          <td className="pc-num">{pending ? "После распределения" : fmt(c.paidPct === null ? null : row.remaining)}</td>
           <td className="pc-date">{dateText(row.due)}</td>
           <td className={"pc-num " + (row.overdue ? "danger" : "")}>
-            {row.overdue ? fmt(row.overdue) : c.paidPct === null ? "На сверку" : "—"}
+            {row.overdue ? fmt(row.overdue) : !c.overdueKnown ? "Не рассчитана" : "—"}
             {row.overdue > 0 && <small>{Math.max(...related.map((l) => l.daysLate))} дн.</small>}
           </td>
           <td className="pc-end">
             {write ? (
-              <button type="button" className="secondary small" onClick={() => onPay(row.id)}>
-                Внести оплату
+              <button type="button" className="secondary small" onClick={pendingOpening ? openingAction : () => onPay(row.id)}>
+                {pendingOpening ? (hasSchedule ? "К сальдо" : "К условиям") : "Внести оплату"}
               </button>
             ) : (
               <button type="button" className="link-button" onClick={() => expand(details ? "" : row.id)}>
@@ -644,7 +668,7 @@ export function ContractPayments({
     );
   }
   const label = hidden ? p.number : contractLabel(p.number);
-  const paidKnown = c.paidPct !== null || !!c.flows.length || openingKnown;
+  const paidKnown = c.paidKnown;
   return (
     <section className="pc-detail-view" aria-label="Этапы и оплаты" data-workspace-viewer-allowed>
       <div className="pc-row">
@@ -665,13 +689,15 @@ export function ContractPayments({
         <div className="pc-row">
           {!c.currency && !privateView ? (
             <strong>По карточке {fmt(c.terms.amount || null)} · валюта не указана</strong>
+          ) : !c.terms.approved && c.terms.amount > 0 ? (
+            <strong>Цена в черновике {fmt(c.terms.amount)}</strong>
           ) : (
             <strong>База {fmt(c.base || null)}</strong>
           )}
           {p.performingLegalEntity && <span>{p.performingLegalEntity}</span>}
           {!privateView && p.responsible && <span>{p.responsible}</span>}
           {(c.base > 0 || c.billed > 0) && <span>Выставлено к оплате {fmt(c.billed)}</span>}
-          <span>Осталось по цене {fmt(c.base && paidKnown ? c.remaining : null)}</span>
+          <span>{c.paidPct === null ? "Остаток не подтверждён" : "Осталось по цене " + fmt(c.remaining)}</span>
           {!!c.excess && <strong className="pc-green">Переплата {fmt(c.excess)}</strong>}
         </div>
         <div className="pc-bars">
@@ -692,10 +718,11 @@ export function ContractPayments({
           <Bar
             label="Оплачено"
             value={c.paidPct}
+            fallback={paidKnown ? fmt(c.paid) : undefined}
             info={
-              !paidKnown && !privateView && c.plan.legacy?.paidAmount && !c.plan.legacy.asOf
+              !paidKnown && !privateView && c.plan.legacy?.paidAmount && !openingDate
                 ? "По карточке " + fmt(c.plan.legacy.paidAmount) + " · не сверено"
-                : "С учётом возвратов · " + fmt(paidKnown ? c.paid : null)
+                : "С начала договора с учётом возвратов" + (c.paidPct !== null ? " · " + fmt(c.paid) : "")
             }
             onClick={() => go("calculation")}
             tone="paid"
@@ -703,13 +730,17 @@ export function ContractPayments({
         </div>
         <div className="pc-row">
           <button className={"pc-late " + (c.overdue ? "late" : "")} type="button" onClick={() => go("lines")}>
-            {c.paidPct === null ? "На сверку" : "Просрочено " + fmt(c.overdue)}
+            {c.overdueKnown || c.overdue ? "Просрочено " + fmt(c.overdue) : "Просрочка не рассчитана"}
             {c.overdue ? " · " + overdue.length + " плат. с " + dateText(c.firstOverdue) : ""}
           </button>
-          {!meeting && <strong>{c.action}</strong>}
+          {!privateView && <strong>{c.reconciliationStatus}</strong>}
+          <span>{!c.terms.approved ? "График в черновике" : "График утверждён"}</span>
+          {hasSchedule && <span>{datesMissing ? "Без срока · " + datesMissing : "Все открытые сроки указаны"}</span>}
+          {!meeting && !pendingOpening && c.action !== c.reconciliationStatus && <strong>{c.action}</strong>}
           {!privateView && !c.currency && !editor && <span>Валюту можно указать в режиме редактора.</span>}
           {c.nextDue && <span>Ближайший срок {dateText(c.nextDue)}</span>}
         </div>
+        {c.calculationNote && <div className="pc-sub">{c.calculationNote}</div>}
       </div>
       {keepToolbar && (
         <fieldset className="pc-row pc-commands" disabled={!write} aria-label="Действия по договору">
@@ -733,13 +764,13 @@ export function ContractPayments({
           </button>
         </fieldset>
       )}
-      {!meeting && c.issues.length > 0 && (
+      {!meeting && issues.length > 0 && (
         <details className="pc-inline">
           <summary>
-            {c.issues.length} · {c.issues[0]}
+            {issues.length} · {issues[0]}
           </summary>
           <ul>
-            {c.issues.map((v, i) => (
+            {issues.map((v, i) => (
               <li key={i}>{v}</li>
             ))}
           </ul>
@@ -757,12 +788,27 @@ export function ContractPayments({
               (c.plan.groupBy === "parent" ? "по рамочному договору" : "по заказам")}
         </div>
       )}
-      {!meeting && !!c.unallocated && (
+      {!privateView && (pendingOpening || !!c.unallocated) && (
         <div className="pc-note">
-          Не распределено по этапам {fmt(c.unallocated)} · открытые строки {fmt(c.open)}.{" "}
-          <button type="button" className="link-button" onClick={() => go(meeting ? "stages" : "flows")}>
-            Перейти к распределению
-          </button>
+          Не распределено по этапам {fmt(c.unallocated)}.{" "}
+          {pendingOpening && (
+            <>
+              Входящее сальдо {fmt(c.openingUnallocated)} уже учтено. Повторно вносить оплату не нужно.{" "}
+              {!hasSchedule && "Сначала утвердите график. "}
+              {write ? (
+                <button type="button" className="link-button" onClick={openingAction}>
+                  {hasSchedule ? "Распределить входящее сальдо" : "Открыть условия"}
+                </button>
+              ) : (
+                <span>Изменения доступны редактору на сегодняшнюю дату.</span>
+              )}
+            </>
+          )}
+          {write && journalAllocation && c.unallocated > c.openingUnallocated && (
+            <button type="button" className="link-button" onClick={() => go("flows")}>
+              Распределить операции журнала
+            </button>
+          )}
         </div>
       )}
       <nav className="pc-tabs" aria-label="Детализация договора">
@@ -805,8 +851,8 @@ export function ContractPayments({
       )}
       {tab === "lines" && (
         <>
-          {c.paidPct == null ? (
-            <p>Остаток по графику не подтверждён. Проверьте условия и сверьте поступления.</p>
+          {c.paidPct == null || c.lines.some((l) => l.needsAllocation) ? (
+            <p>Остаток по графику не подтверждён. {c.calculationNote}</p>
           ) : (
           <div className="pc-row">
             <strong>Открыто по графику {fmt(c.open)}</strong>
@@ -840,8 +886,26 @@ export function ContractPayments({
             <strong>По журналу за период {fmt(c.turnover)}</strong>
             <span>С начала договора {fmt(paidKnown ? c.paid : null)}</span>
           </div>
-          {!paidKnown && !privateView && !!c.plan.legacy?.paidAmount && !c.plan.legacy.asOf && (
-            <p>В исходной карточке указано {fmt(c.plan.legacy.paidAmount)}. Сумма не включена в оборот без сверки.</p>
+          {!paidKnown && !privateView && !!c.plan.legacy?.paidAmount && !openingDate && (
+            <p>В исходной карточке указано {fmt(c.plan.legacy.paidAmount)}. Уточните дату сальдо для учёта в общей сумме. В оборот сальдо не входит.</p>
+          )}
+          {!privateView && openingKnown && !!c.plan.legacy?.paidAmount && (
+            <section className="pc-box pc-stack">
+              <strong>Входящее сальдо на {dateText(c.plan.legacy.asOf)} · {fmt(c.plan.legacy.paidAmount)}</strong>
+              <span>
+                Без детализации {fmt(c.opening)}. В оборот периода входит только движение по журналу.
+              </span>
+              {c.openingAllocations.map((a, i) => (
+                <span key={i}>
+                  {c.stages.find((s) => s.id === a.stageId)?.name} · {c.lines.find((l) => l.id === a.lineId)?.kind} · {fmt(a.amount)}
+                </span>
+              ))}
+              {write && hasSchedule && c.opening > 0 && !pendingOpening && (
+                <button className="link-button" type="button" onClick={openingAction}>
+                  Изменить распределение сальдо
+                </button>
+              )}
+            </section>
           )}
           {operations.map((o) => operation(o))}
           {!operations.length && <p>На выбранную дату нет детализированных операций.</p>}
@@ -854,7 +918,7 @@ export function ContractPayments({
               <strong>Исходная карточка · {c.plan.legacy.source}</strong>
               <span>
                 {c.plan.legacy.actsStatus} · {c.plan.legacy.paymentStatus} ·{" "}
-                {fmt(!c.plan.legacy.asOf || openingKnown ? c.plan.legacy.paidAmount : null)}
+                {fmt(!openingDate || openingKnown ? c.plan.legacy.paidAmount : null)}
               </span>
               <span>
                 План {dateText(c.plan.legacy.paymentPlannedDate)} · факт{" "}
@@ -930,6 +994,8 @@ export function ContractPayments({
           />
         ) : modal.type === "group" ? (
           <GroupDialog {...editorProps} />
+        ) : modal.type === "opening" ? (
+          <OpeningDialog {...editorProps} />
         ) : (
           <ReconcileDialog {...editorProps} />
         ))}

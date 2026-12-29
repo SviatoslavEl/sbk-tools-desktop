@@ -223,7 +223,7 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
   const loading = stores.some((store) => store.loading);
   const offline = networkAccessIsPaused();
   const partialPayments = (visible.includes("tasks") || alertVisible("overdue")) &&
-    receipts?.totals.some((total) => total.checked < total.count);
+    receipts?.totals.some((total) => total.overdueKnown < total.count);
   const showPayments = visible.includes("payments") && paymentPulseMeasures(layout.items.payments).length > 0;
   const clearCards = cards.filter((card) => !card.count && !(partialPayments && card.id === "overdue"));
   const errors = [
@@ -469,7 +469,9 @@ export function Dashboard({ onNavigate, onOpenBackups, layout = standardLayout, 
       )}
       {partialPayments && !showPayments && !loading && !errors.length && (
         <p className="help-text" role="status">
-          Есть несверенные договоры. Список задач и просрочек может быть неполным.
+          {receipts?.totals.some((total) => total.checked < total.count)
+            ? "Есть несверенные договоры."
+            : "Проверьте графики, распределение и сроки."} Список задач и просрочек может быть неполным.
         </p>
       )}
       {rows}

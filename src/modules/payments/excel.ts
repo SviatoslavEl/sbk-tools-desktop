@@ -2,6 +2,7 @@ import { cardAmounts } from "./cardAmounts";
 import { chooseSavePath } from "../../lib/files";
 import { invoke } from "../../lib/networkDiagnostics";
 import { isDate } from "./calendar";
+import { coverageNote, receiptCoverage, reportAmounts } from "./insights";
 import { restrictedSnapshot } from "./privacy";
 import { ageIndex, aging, series } from "./series";
 import type { ContractResult, Flow, Operation, Snapshot } from "./types";
@@ -77,7 +78,9 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
     byContract.set(c.id, c);
     const p = c.record.payload;
     const id = key("Д", c.id);
-    const unknown = c.paidPct === null && !c.plan.reconciled && !c.flows.length && !c.plan.legacy?.asOf;
+    const balanceDate = day(c.plan.legacy?.asOf);
+    const datedOpening = !hidden && c.plan.legacy?.paidAmount && balanceDate && balanceDate <= snapshot.date;
+    const allocated = c.paidPct !== null && !c.unallocated && !c.lines.some((l) => l.needsAllocation);
     contracts.push([
       id,
       p.number,
@@ -91,24 +94,31 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
       pct(c.paidPct),
       c.billed,
       c.acceptedPct === null ? null : c.accepted,
-      unknown ? null : c.paid,
+      c.paidKnown ? c.paid : null,
       c.paidPct === null ? null : c.remaining,
-      c.excess,
-      c.paidPct === null ? null : c.overdue,
-      c.paidPct === null ? null : c.upcoming,
+      c.paidPct === null ? null : c.excess,
+      c.overdueKnown || c.overdue ? c.overdue : null,
+      c.overdueKnown || c.upcoming ? c.upcoming : null,
       c.turnover,
-      c.unallocated,
-      c.open,
+      c.paidKnown ? c.unallocated : null,
+      allocated ? c.open : null,
       day(c.nextDue),
       day(c.lastPayment),
-      c.plan.reconciled ? "Сверено" : "Нужна сверка",
+      c.reconciliationStatus,
       c.terms.basis,
       day(c.terms.date),
       c.terms.vat,
       c.plan.limit,
       c.groupTotal,
+      day(c.checkedThrough),
+      c.terms.approved ? "Утверждён" : "Черновик",
+      c.calculationNote,
+      balanceDate,
+      c.plan.legacy?.paidAmount,
+      datedOpening ? c.opening : null,
+      datedOpening ? c.openingUnallocated : null,
     ]);
-    if (c.needsReview || c.issues.length || !c.plan.reconciled)
+    if (c.needsReview || c.issues.length || !c.receiptsChecked)
       review.push([
         id,
         label(c),
@@ -130,13 +140,13 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
         day(s.actualEnd),
         pct(s.percent),
         c.acceptedPct === null ? null : share(s.accepted, s.amount),
-        c.paidPct === null ? null : share(s.paid, s.amount),
+        allocated ? share(s.paid, s.amount) : null,
         s.billed,
         c.acceptedPct === null ? null : s.accepted,
-        unknown ? null : s.paid,
-        c.paidPct === null ? null : s.remaining,
+        c.paidKnown && (s.paid || allocated) ? s.paid : null,
+        allocated ? s.remaining : null,
         day(s.due),
-        s.overdue,
+        c.overdueKnown || s.overdue ? s.overdue : null,
         s.action,
       ]);
     }
@@ -144,6 +154,8 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
       values.map((a) => key("Э", a.stageId, c.id)).join(", ");
     for (const line of c.lines) {
       const lineKey = key("Г", line.id, c.id);
+      const lineKnown = c.paidPct !== null && !line.needsAllocation;
+      const dueKnown = lineKnown && (!line.remaining || !!line.due);
       lines.push([
         id,
         p.number,
@@ -157,10 +169,10 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
         day(line.forecast),
         line.billed,
         line.toBill,
-        line.paid,
-        line.remaining,
-        line.overdue,
-        line.daysLate,
+        c.paidKnown && (line.paid || lineKnown) ? line.paid : null,
+        lineKnown ? line.remaining : null,
+        dueKnown ? line.overdue : null,
+        dueKnown ? line.daysLate : null,
         line.status,
         hidden ? "" : line.manager,
         line.action,
@@ -181,7 +193,7 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
           line.action,
         ]);
       if (line.needsAllocation)
-        review.push([id, label(c), lineKey, "Требует распределения", day(line.due), line.remaining]);
+        review.push([id, label(c), lineKey, line.action || "Требует распределения", day(line.due), null]);
     }
     for (const d of c.documents) {
       docs.push([
@@ -202,6 +214,22 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
         d.billed ? "Да" : "",
       ]);
     }
+    // Opening allocations explain the stage amounts but are not bank operations.
+    if (!hidden)
+      for (const part of c.openingAllocations) {
+        allocationRows.push([
+          null,
+          null,
+          id,
+          p.number,
+          key("Г", part.lineId, c.id),
+          key("Э", part.stageId, c.id),
+          null,
+          day(c.plan.legacy?.asOf),
+          part.amount,
+          "Входящее сальдо",
+        ]);
+      }
     for (const flow of c.flows) {
       const op = flow.operation,
         a = flow.allocation;
@@ -290,7 +318,7 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
         rate("Оплачено"),
         money("Выставлено"),
         money("Принято в деньгах"),
-        money("Поступления"),
+        money("С начала договора"),
         money("Осталось получить"),
         money("Переплата"),
         overdue,
@@ -300,12 +328,19 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
         money("Открытые строки"),
         date("Ближайший срок"),
         date("Последнее поступление"),
-        text("Сверка"),
+        text("Сверка поступлений", 42),
         text("Основание условий", 38),
         date("Версия от"),
         text("НДС"),
         money("Лимит", false),
         money("Заказы", false),
+        date("Сверено по"),
+        text("График"),
+        text("Ограничения расчёта", 45),
+        date("Дата сальдо"),
+        money("Исходное сальдо", false),
+        money("Из сальдо в расчёте", false),
+        money("Осталось распределить из сальдо", false),
       ],
       contracts,
     ),
@@ -414,7 +449,7 @@ function detailSheets(snapshot: Snapshot, hidden: boolean, all: boolean, header:
         planId,
         stageId,
         date("Дата операции"),
-        date("Дата зачёта"),
+        date("Дата зачёта или сальдо"),
         money("Зачтено"),
         text("Вид зачёта", 30),
       ],
@@ -462,6 +497,7 @@ export function buildPaymentWorkbook(options: PaymentExportOptions) {
   if (snapshot.totals.length !== 1 || items.some((c) => c.currency !== snapshot.totals[0].currency))
     throw Error("Выберите одну валюту для отчёта.");
   const totals = snapshot.totals[0];
+  const amounts = reportAmounts(totals);
   const timeline = series(snapshot, currentPlan, options.monthly).map(({ label, plan, fact, forecast }) => ({
     label,
     plan,
@@ -481,7 +517,7 @@ export function buildPaymentWorkbook(options: PaymentExportOptions) {
   const actions = deviations.slice(0, 5).map((c) => ({
     label: label(c),
     action: c.action || c.issues[0] || "Уточнить статус",
-    amount: c.overdue || c.lines.find((l) => l.needsAllocation)?.remaining || null,
+    amount: c.overdue || c.openingUnallocated || c.unallocated || null,
   }));
   const sections: Section[] = [
     {
@@ -499,6 +535,10 @@ export function buildPaymentWorkbook(options: PaymentExportOptions) {
         count("Платежей с просрочкой"),
         text("Действие", 54),
         text("Причина", 46),
+        money("С начала договора"),
+        date("Сверено по"),
+        text("Сверка поступлений", 42),
+        text("График"),
       ],
       rows: deviations.map((c) => [
         c.record.payload.number,
@@ -506,12 +546,16 @@ export function buildPaymentWorkbook(options: PaymentExportOptions) {
         hidden ? "" : c.record.payload.responsible,
         ...(!totals.currency ? [cardAmounts(c, hidden).price, cardAmounts(c, hidden).paid] : []),
         c.paidPct === null ? null : c.remaining,
-        c.paidPct === null ? null : c.overdue,
+        c.overdueKnown || c.overdue ? c.overdue : null,
         day(c.firstOverdue),
         day(c.nextDue),
-        c.lines.filter((l) => l.overdue > 0).length,
+        c.overdueKnown || c.overdue ? c.lines.filter((l) => l.overdue > 0).length : null,
         c.action,
         c.issues.join(" · "),
+        c.paidKnown ? c.paid : null,
+        day(c.checkedThrough),
+        c.reconciliationStatus,
+        c.terms.approved ? "Утверждён" : "Черновик",
       ]),
     },
   ];
@@ -524,12 +568,14 @@ export function buildPaymentWorkbook(options: PaymentExportOptions) {
     from: snapshot.from,
     to: snapshot.to,
     filters: header,
-    coverage: "Сверено " + totals.checked + " из " + totals.count + " договоров",
+    coverage: receiptCoverage(totals),
+    coverageNote: coverageNote(snapshot),
+    received: amounts.paid,
     currentPlan,
     turnover: totals.turnover,
-    remaining: totals.remaining,
-    overdue: totals.overdue,
-    upcoming: totals.upcoming,
+    remaining: amounts.remaining,
+    overdue: amounts.overdue,
+    upcoming: amounts.upcoming,
     billed: totals.billed,
     progress: pct(totals.progressPct),
     accepted: pct(totals.acceptedPct),

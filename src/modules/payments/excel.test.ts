@@ -41,7 +41,8 @@ describe("Подготовка снимка Excel", () => {
       remaining: 70_000_000,
       turnover: 10_000_000,
       overdue: 22_000_000,
-      upcoming: 0,
+      upcoming: null,
+      coverageNote: expect.stringContaining("по известным срокам"),
     });
     expect(report.timeline.reduce((s, t) => s + t.fact, 0)).toEqual(report.turnover);
     expect(report.timeline.reduce((s, t) => s + t.plan, 0)).toBe(32_000_000);
@@ -110,7 +111,7 @@ describe("Подготовка снимка Excel", () => {
     snapshot.contracts[0].paidPct = null;
     snapshot.totals = summarize(snapshot.contracts);
     const report = buildPaymentWorkbook({ snapshot, mode: "full", hidden: false });
-    expect(report.remaining).toBe(0);
+    expect(report.remaining).toBeNull();
     expect(section(report, "Договоры")[0][13]).toBeNull();
     expect(section(report, "Отклонения")[0][3]).toBeNull();
     expect(() =>

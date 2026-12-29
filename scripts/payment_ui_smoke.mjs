@@ -163,6 +163,7 @@ async function run(editor) {
       await drill(control, label + " · охват расчёта", 1000000, new RegExp(rate + "%·база"));
     }
     const note = text => el(".pay-overline button").filter({ hasText: text });
+    await drill(note("С начала договоров"), "Поступления с начала договоров", 300000, /Поступлениясверены/);
     await drill(note("Выставлено"), "Выставлено к оплате", null);
     await drill(note("Без срока"), "Не установлен срок", 480000);
     await drill(note("На сверку"), "На сверку", 1000000);
@@ -274,16 +275,19 @@ async function run(editor) {
       assert.equal(await fields().count(), 3);
       assert.equal(await fields().first().inputValue(), "2026-12-25");
     });
-    const checkDebt = async zero => {
+    const checkDebt = async incomplete => {
+      // The final contractual payment has no acceptance date. Its absence
+      // cannot prove there is no debt as of the selected date.
+      assert.match(await el(charts ? ".payviz" : ".pay-overview").innerText(), /по известным срокам/i);
       if (charts) {
         const label = await el(".payviz-plot-hit").first().getAttribute("aria-label");
-        assert.match(compact(label), zero ? /Просрочено0,00/ : /Просрочено220000,00/);
+        assert.match(compact(label), incomplete ? /ПросроченоНетданных/ : /Просрочено220000,00/);
       } else {
         const amount = await el(".metric.overdue strong").innerText();
-        assert.match(compact(amount), zero ? /^0,00/ : /^220000,00/);
+        assert.match(compact(amount), incomplete ? /^Нетрасчёта$/ : /^220000,00/);
       }
     };
-    await check(fields().first(), "срез в день оплаты без просрочки", async () => {
+    await check(fields().first(), "срез в день платежа с частично известными сроками", async () => {
       await btn("На сегодня").waitFor();
       await checkDebt(true);
     }, c => c.fill("2026-12-15"));
