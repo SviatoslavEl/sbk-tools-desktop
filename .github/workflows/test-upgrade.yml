@@ -1,4 +1,4 @@
-name: Windows x64 test.239 to test.249
+name: Windows x64 test.239 to test.255
 on:
   push:
     branches: ["codex/installer-and-workspace-qa"]
@@ -15,8 +15,9 @@ jobs:
       PREVIOUS_RUN: "52143451334"
       PREVIOUS_COMMIT: "18b73415e8ac823cbebb74e8dc35218a9f0f15ec"
       PREVIOUS_SHA256: "160bfc974bacd7ca625a7a700dcdf9a0b783303987cc04de3a5cc2e4d137eff4"
-      CANDIDATE_RUN: "52490057069"
-      CANDIDATE_COMMIT: "ca05dbd962279c3baf4e148870d4f344938befc5"
+      CANDIDATE_RUN: "52513752329"
+      CANDIDATE_COMMIT: "f8208919ade6aaba6123511a7854d8f89cd60bfa"
+      QA_SEPARATE_SCHEDULES: "true"
       # Use the focused UI path. The full display matrix has a different baseline (v3.2.1).
       ONLY_NATIVE_DIALOGS: "true"
     steps:
@@ -71,7 +72,7 @@ jobs:
               return package
 
           previous = download("PREVIOUS", 239, "previous")
-          download("CANDIDATE", 249, "candidate")
+          download("CANDIDATE", 255, "candidate")
           previous.rename(temp / "original.exe")
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -86,7 +87,7 @@ jobs:
       - name: Install test.239 and verify the original records and attachment
         shell: pwsh
         run: ./scripts/tests/upgrade_probe.ps1 -Baseline -BaselineRevision $env:PREVIOUS_COMMIT
-      - name: Upgrade in place to test.249 and verify the data before launch and after two launches
+      - name: Upgrade in place to test.255 and verify the data before launch and after two launches
         id: installed_update
         shell: pwsh
         run: ./scripts/tests/upgrade_probe.ps1

@@ -62,7 +62,7 @@ print('PASS staff confirm',phase,stage,'one exact payload, matching history, pro
     if ($LASTEXITCODE -ne 0) { throw "Synthetic confirmation fixture failed: $Stage" }
 }
 
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','WindowsBase')
 if (!('StaffConfirmOwner' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -333,18 +333,26 @@ function Assert-StaffConfirmDocument {
 function Test-StaffConfirmRemoved {
     return ((Find-StaffConfirmNode $empty) -and !(Find-StaffConfirmNode $remove) -and !(Find-StaffConfirmNode 'Заменить файл'))
 }
-function Close-StaffConfirmCard {
+function Close-StaffConfirmCard([switch]$ExpectDiscard) {
     Invoke-StaffTestNode $close $button
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    # A modal hides its parent from UI Automation. The disappearing close
+    # button alone proves neither a clean close nor a missing confirmation.
+    if ($ExpectDiscard) {
+        $null = Get-StaffTestNode $discard $button
+    }
     do {
         if (Find-StaffConfirmNode $discard) {
             $null = Get-StaffTestNode 'Закрыть без сохранения?'
+            Write-Host "PASS staff confirm $Phase draft discard dialog and button present after $($timer.ElapsedMilliseconds) ms"
             Invoke-StaffTestNode $discard $button
             Get-StaffTestNode $discard $button -Gone
             Get-StaffTestNode $close $button -Gone
+            $null = Get-StaffTestNode $document $button
             return $true
         }
-        if (!(Find-StaffConfirmNode $close)) { return $false }
+        if (!$ExpectDiscard -and !(Find-StaffConfirmNode $close) -and (Find-StaffConfirmNode $document) -and
+            !(Find-StaffConfirmNode $discard)) { return $false }
         Start-Sleep -Milliseconds 120
     } while ($timer.ElapsedMilliseconds -lt 6000)
     throw 'Failed to close unsaved staff card'
@@ -556,7 +564,7 @@ function Test-StaffTestApp {
             Invoke-StaffConfirmDialog 'Close'
             Invoke-StaffConfirmDialog 'SystemClose'
             Invoke-StaffConfirmDialog 'OK'
-            if (!(Close-StaffConfirmCard)) { throw 'No unsaved changes prompt after confirmed removal' }
+            if (!(Close-StaffConfirmCard -ExpectDiscard)) { throw 'No unsaved changes prompt after confirmed removal' }
             $null = Get-StaffTestNode 'Есть файл · 1'
             Invoke-StaffTestNode $document $button
             Assert-StaffConfirmDocument

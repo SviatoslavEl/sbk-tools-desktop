@@ -6,7 +6,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:RUNNER_TEMP) {
     throw 'Only run in a disposable GitHub-hosted Windows job'
 }
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes')
 $root = [Windows.Automation.AutomationElement]::RootElement
 $t = [Windows.Automation.TreeScope]
 $c = [Windows.Automation.Condition]::TrueCondition
@@ -23,7 +23,7 @@ if (!$target -or [SbkUpgradeDisplay]::Change($base,$true) -or [SbkUpgradeDisplay
     throw 'The VM cannot apply and restore this display mode'
 }
 function Get-SettingsElements($Property, $Value) {
-    $owners = @(Get-Process SystemSettings,ApplicationFrameHost -ErrorAction SilentlyContinue | Where-Object {
+    $owners = @(Get-Process -Name @('SystemSettings','ApplicationFrameHost') -ErrorAction SilentlyContinue | Where-Object {
         $_.Path -eq $settings -or $_.Path -eq (Join-Path $env:SystemRoot 'System32\ApplicationFrameHost.exe')
     } | ForEach-Object { $_.Id })
     $condition = [Windows.Automation.PropertyCondition]::new($Property, $Value)
@@ -95,7 +95,7 @@ function Invoke-InstalledWindow([switch]$Seed) {
         . "$PSScriptRoot/upgrade_ui.ps1" -Child $ownerId -Revision $env:CANDIDATE_COMMIT -Phase initialize
         if ($Seed) {return}
         $errors = [Collections.Generic.List[string]]::new()
-        $passes = 0
+        $fullHd = @{ editor=$false; viewer=$false }
         foreach ($role in @('editor','viewer')) {
             if ($role -eq 'viewer') {
                 Use-Control 'Настройки'
@@ -109,7 +109,7 @@ function Invoke-InstalledWindow([switch]$Seed) {
                     $_.resolution -eq $size -and $_.bits -eq $base.bits -and $_.flags -eq $base.flags
                 } | Select-Object -First 1
                 if (!$next -or [SbkUpgradeDisplay]::Change($next,$true)) {
-                    Write-Host "BLOCKED $size unavailable"; continue
+                    Write-Host "BLOCKED $role $size at $Percent% unavailable"; continue
                 }
                 try {
                     if ($next.key -ne $target.key -and [SbkUpgradeDisplay]::Change($next,$false)) {
@@ -118,7 +118,7 @@ function Invoke-InstalledWindow([switch]$Seed) {
                     Start-Sleep -Milliseconds 1100
                     $dpi = [SbkUpgradeDisplay]::GetDpiForWindow($handle)
                     if ($dpi -ne $expectedDpi -or [SbkUpgradeDisplay]::Current().key -ne $next.key) {
-                        Write-Host "BLOCKED $size at $Percent% actual display $([SbkUpgradeDisplay]::Current().key) with DPI $dpi"
+                        Write-Host "BLOCKED $role $size at $Percent% actual display $([SbkUpgradeDisplay]::Current().key) with DPI $dpi"
                         continue
                     }
                     & "$PSScriptRoot/upgrade_layout.ps1" -Child $ownerId -Revision $env:CANDIDATE_COMMIT -Phase update -Mode $role
@@ -126,7 +126,7 @@ function Invoke-InstalledWindow([switch]$Seed) {
                         [SbkUpgradeDisplay]::GetDpiForWindow($handle) -ne $expectedDpi) {
                         throw 'Display changed during the test'
                     }
-                    $passes++
+                    if ($size -ceq '1920x1080') { $fullHd[$role] = $true }
                     Write-Host "PASS scaled $size at $Percent% $role DPI $dpi"
                 } catch {
                     Write-Warning $_
@@ -140,8 +140,10 @@ function Invoke-InstalledWindow([switch]$Seed) {
                 }
             }
         }
+        foreach ($role in @('editor','viewer')) {
+            if (!$fullHd[$role]) { $errors.Add("Missing verified 1920x1080 layout at $Percent% in $role") }
+        }
         if ($errors.Count) {throw ($errors -join ' | ')}
-        if ($passes -lt 2) {throw "Missing verified layouts"}
     } finally {
         $childApp.Refresh()
         if (!$childApp.HasExited -and (!$childApp.CloseMainWindow() -or !$childApp.WaitForExit(20000))) {

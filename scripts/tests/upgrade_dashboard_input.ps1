@@ -10,7 +10,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
 $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
 $binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
 $fixture = Join-Path $PSScriptRoot 'upgrade_dashboard_input.py'
-$separateSchedules = $env:CANDIDATE_COMMIT -ceq 'ca05dbd962279c3baf4e148870d4f344938befc5'
+$separateSchedules = $env:QA_SEPARATE_SCHEDULES -ceq 'true'
 Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','WindowsBase','System.Windows.Forms')
 Add-Type -TypeDefinition @'
 using System;
@@ -101,7 +101,6 @@ $dialogBody[$overdueTitle] = @("00042 · АО «Пример» 15.12.2026 · Р�
 $dialogBody[$upcomingTitle] = @('Нет операций по этому показателю.')
 $empty = if ($remaining -eq 0) { 'В ближайшие 7 дней 0' } else { 'Сегодня 0' }
 $all = if ($remaining -le 7) { 'Все 4' } else { 'Все 2' }
-$noItems = 'В этой группе нет задач.'
 $dash = [char]0x2014
 $tasks = @("Уточнить оплату 25 000,00 ₽, просрочка $lateDays дн. $dash 00042 · АО «Пример»",
            "Уточнить оплату 40 000,00 USD, просрочка $lateDays дн. $dash 00043 · АО «Пример»")
@@ -300,16 +299,31 @@ function Test-DashboardQueueInput {
     }
     Write-Host "PASS dashboard input $mode double click on $empty, empty state, Enter on $all, both individual tasks returned once"
 }
-function Test-DashboardArrows {
+function Test-DashboardArrows([ValidateSet('maximized','minimum')][string]$ProfileName) {
+    $frame = [DashboardInput]::Frame($handle,$app.Id)
+    $header = @($chip,$configure,$currency,$summary)
+    # Check that the selector is already visible. Never scroll to the cards
+    # or focus an individual metric to help it fit into the viewport.
+    $null = Get-InputBoxes $header
     Focus-DashboardInput $currency $combo
     Send-DashboardKey $currency Down
     Assert-DashboardCurrency $true
+    $usdBoxes = Get-InputBoxes ($header + $dollars)
+    $after = [DashboardInput]::Frame($handle,$app.Id)
+    if (($after -join ',') -ne ($frame -join ',') -or [DashboardInput]::GetDpiForWindow($handle) -ne $dpi) {
+        throw 'Dashboard bounds or DPI changed during the USD layout check'
+    }
+    $layout = [ordered]@{
+        revision=$env:CANDIDATE_COMMIT; mode=$mode; profile=$ProfileName; dpi=$dpi; schedule=$schedule
+        client=@($frame[2],$frame[3]); controls=$usdBoxes
+    }
+    Write-Host ('QA_DASHBOARD_INPUT_USD ' + (ConvertTo-Json -InputObject $layout -Depth 5 -Compress))
     Send-DashboardKey $currency Up
     Assert-DashboardCurrency $false
     Send-DashboardKey $currency Tab
     Send-DashboardKey $summary BackTab
     $null = Wait-DashboardInput $currency $combo -Focused
-    Write-Host "PASS dashboard input $mode schedule=$schedule Down USD [$($dollars -join '; ')], Up RUB [$($rubles -join '; ')], Tab and Shift-Tab returned focus"
+    Write-Host "PASS dashboard input $mode $ProfileName schedule=$schedule Down USD [$($dollars -join '; ')], Up RUB [$($rubles -join '; ')], Tab and Shift-Tab returned focus"
 }
 function Get-InputBoxes([string[]]$Labels) {
     $client = [DashboardInput]::Frame($handle,$app.Id)
@@ -461,13 +475,14 @@ function Test-DashboardInput {
         $chip = if ($mode -eq 'editor') { $editor } else { $viewer }
         $nextChip = if ($mode -eq 'editor') { $viewer } else { $editor }
         $null = Wait-DashboardInput $chip
-        Test-InputPart 'currency' { Test-DashboardArrows }
+        Test-InputPart 'currency-maximized' { Test-DashboardArrows 'maximized' }
         Test-InputPart 'queue' { Test-DashboardQueueInput }
         Test-InputPart 'storage' { Test-StorageInput }
         Reset-DashboardPage
         Test-InputPart 'maximized' { Test-DashboardPopups 'maximized' }
         Test-InputPart 'minimum' {
             Set-DashboardFrame 'minimum' $width $height
+            Test-InputPart 'currency-minimum' { Test-DashboardArrows 'minimum' }
             Test-DashboardPopups 'minimum'
         }
         Set-DashboardFrame 'maximized'
@@ -483,6 +498,7 @@ function Start-DashboardInput([switch]$Dated) {
         throw "A closed candidate and an unused $folder folder are required"
     }
     $partialSchedule = $separateSchedules -and !$Dated
+    $noItems = if ($partialSchedule) { 'По доступным данным задач на этот срок нет.' } else { 'В этой группе нет задач.' }
     $schedule = if ($Dated) { 'dated' } elseif ($partialSchedule) { 'partial' } else { 'legacy' }
     $fixtureArgs = @()
     if ($Dated) {

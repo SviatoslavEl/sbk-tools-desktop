@@ -45,9 +45,9 @@ if ($lateDays -lt 1 -or $today.AddDays(60) -ge [datetime]::new(2029,1,1)) {
     throw 'The date-sensitive dashboard upgrade fixture needs new deadlines'
 }
 $paidThisMonth = $today.Year -eq 2026 -and $today.Month -eq 12
-# test.249 distinguishes a checked receipt from a fully dated schedule.
+# From test.249 the home page distinguishes a checked receipt from a fully dated schedule.
 # Keep the previous labels and all three drill-downs for older candidates.
-$partialSchedule = $Revision -eq 'ca05dbd962279c3baf4e148870d4f344938befc5'
+$partialSchedule = $env:QA_SEPARATE_SCHEDULES -ceq 'true'
 $turnoverTitle = if ($paidThisMonth) { 'Поступило за месяц · 15 000,00 ₽' } else { 'Поступило за месяц · 0,00 ₽' }
 $overdueTitle = 'Просрочено · 25 000,00 ₽'
 $zeroUpcoming = 'К получению за 30 дней · 0,00 ₽'

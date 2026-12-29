@@ -32,7 +32,7 @@ $upcomingLabel = 'К получению за 30 дней · 0,00 ₽'
 $customize = 'Настроить главную'
 # The second instalment in upgrade_fixture has no known due date. Test the
 # button's exact accessible name separately from the shorter dialog title.
-$partialSchedule = $Revision -eq 'ca05dbd962279c3baf4e148870d4f344938befc5'
+$partialSchedule = $env:QA_SEPARATE_SCHEDULES -ceq 'true'
 $titles = @{}
 $titles[$customize] = $customize
 $turnoverTitle = $turnoverLabel

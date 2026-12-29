@@ -11,8 +11,9 @@ permissions:
   actions: read
   contents: read
 env:
-  CANDIDATE_RUN: "52490057069"
-  CANDIDATE_COMMIT: "ca05dbd962279c3baf4e148870d4f344938befc5"
+  CANDIDATE_RUN: "52513752329"
+  CANDIDATE_COMMIT: "f8208919ade6aaba6123511a7854d8f89cd60bfa"
+  QA_SEPARATE_SCHEDULES: "true"
 jobs:
   verify:
     env:
