@@ -140,14 +140,14 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                     {!c.base && price > 0 && <small>{p.payments ? "По условиям" : "Из карточки"}</small>}
                     {c.plan.limit != null && <small>Лимит {m(c.plan.limit)}</small>}
                     {c.groupTotal != null && <small>Заказы {m(c.groupTotal)}</small>}
-                  </td>
-                  <td className="pay-register-progress">
                     {!c.excluded && c.paidKnown && (
                       <div className="pay-register-source">
-                        <small>С начала договора</small>
+                        <small>Оплачено с начала договора</small>
                         <strong>{m(c.paid)}</strong>
                       </div>
                     )}
+                  </td>
+                  <td className="pay-register-progress">
                     {oldPaid !== null && (
                       <div className="pay-register-source">
                         <small>Оплачено по карточке</small>
@@ -165,15 +165,15 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                       </dl>
                     )}
                     <small>{c.excluded ? "Вне итога" : c.reconciliationStatus}</small>
-                    {!c.excluded && !c.terms.approved && <small>График в черновике</small>}
                   </td>
                   <td className="num pay-register-remaining" data-label="Осталось">
                     {c.paidPct === null ? "Нет данных" : m(c.remaining)}
                     {c.paidPct !== null && c.excess > 0 && <small>Переплата {m(c.excess)}</small>}
-                    {c.paidPct == null && !c.excluded && <small>{c.calculationNote}</small>}
+                    {c.paidPct == null && !c.excluded && <small title={c.calculationNote}>{c.calculationHint}</small>}
                   </td>
                   <td className="pay-register-due" data-label="Ближайший срок">
                     {dateText(c.nextDue)}
+                    {!c.excluded && !c.terms.approved && !c.currency && <small>График в черновике</small>}
                     {late > 0 ? (
                       <small>Просрочено · {late}</small>
                     ) : (
@@ -182,7 +182,7 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                   </td>
                   <td className={"num pay-register-overdue" + (c.overdue ? " pay-late" : "")} data-label="Просрочено">
                     {c.overdueKnown || c.overdue ? m(c.overdue) : c.receiptsChecked ? "Нет расчёта" : "На сверку"}
-                    {!c.overdueKnown && c.paidPct !== null && <small>{c.calculationNote}</small>}
+                    {!c.overdueKnown && c.paidPct !== null && <small title={c.calculationNote}>{c.calculationHint}</small>}
                     {c.firstOverdue && <small>срок {dateText(c.firstOverdue)}</small>}
                   </td>
                   <td className="pay-register-action">

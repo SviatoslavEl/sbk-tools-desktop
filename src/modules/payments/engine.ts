@@ -169,13 +169,19 @@ function calculateContract(record: ContractRecord, entries: Flow[], query: Payme
   if (missingDates) issues.push("Уточнить срок платежа");
   const pendingDistribution = openingUnallocated > 0 || lines.some((l) => l.needsAllocation);
   const overdueKnown = checked && !pendingDistribution && !missingDates && open === Math.max(0, base - paid);
-  const calculationNote = !currencyValid ? "Для расчёта укажите валюту договора"
-    : !terms.approved ? "Для расчёта процента оплаты, остатка и просрочки утвердите график"
-    : !base ? "Для расчёта укажите цену договора"
-    : !receiptsChecked ? "Для расчёта процента оплаты, остатка и просрочки сверьте поступления на дату отчёта"
-    : pendingDistribution ? "Для расчёта просрочки нужно распределение по графику"
-    : missingDates ? "Просрочка рассчитана только по известным срокам"
-    : !overdueKnown ? "Проверьте остаток по строкам графика" : "";
+  // Keep the register hint and the detailed explanation tied to the same reason.
+  function calculationReason(): [string, string] {
+    if (!currencyValid) return ["Нет валюты", "Для расчёта укажите валюту договора"];
+    if (!terms.approved) return ["График в черновике", "Для расчёта процента оплаты, остатка и просрочки утвердите график"];
+    if (!base) return ["Нет цены", "Для расчёта укажите цену договора"];
+    if (!receiptsChecked)
+      return ["Нужна сверка", "Для расчёта процента оплаты, остатка и просрочки сверьте поступления на дату отчёта"];
+    if (pendingDistribution) return ["Нужно распределение", "Для расчёта просрочки нужно распределение по графику"];
+    if (missingDates) return ["По известным срокам", "Просрочка рассчитана только по известным срокам"];
+    if (!overdueKnown) return ["Проверьте остаток", "Проверьте остаток по строкам графика"];
+    return ["", ""];
+  }
+  const [calculationHint, calculationNote] = calculationReason();
 
   distributeOverdue(stages, lines, flows, openingAllocations);
   for (const stage of stages) {
@@ -237,6 +243,7 @@ function calculateContract(record: ContractRecord, entries: Flow[], query: Payme
     receiptsChecked,
     reconciliationStatus,
     overdueKnown,
+    calculationHint,
     calculationNote,
     unallocated,
     open,

@@ -241,6 +241,7 @@ export interface ContractResult extends Indicators {
   checkedThrough?: string;
   overdueKnown: boolean;
   reconciliationStatus: string;
+  calculationHint: string;
   calculationNote: string;
   unallocated: number;
   open: number;

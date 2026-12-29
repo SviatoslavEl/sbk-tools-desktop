@@ -46,6 +46,7 @@ describe("Контроль оплат, договоры и этапы", () => {
     expect(html).toContain("Уточнить валюту договора");
     expect(html).toContain("1 000 000,00<small>Из карточки");
     expect(html).toContain("Оплачено по карточке");
+    expect(html).toContain('title="Для расчёта укажите валюту договора">Нет валюты</small>');
     expect(html).toContain("127 450,75");
     expect(html).toContain("отмечено 1");
     expect(html).not.toMatch(/Нет просроч|Без просрочек|₽|%|\+ Оплата/);
@@ -91,6 +92,9 @@ describe("Контроль оплат, договоры и этапы", () => {
     expect(html).toContain("Просрочено · 1");
     expect(html).toContain("220 000,00");
     expect(html).toContain("срок 15.12.2026");
+    expect(html).toContain("Оплачено с начала договора");
+    expect(html).toContain("300 000,00");
+    expect(html).toContain('title="Просрочка рассчитана только по известным срокам">По известным срокам</small>');
     expect(html).not.toContain("Оплачено по карточке");
   });
 
