@@ -1,4 +1,7 @@
-param([switch]$Baseline)
+param(
+    [switch]$Baseline,
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$BaselineRevision = 'def16fda08e106cb408a303143c24073f9540c98'
+)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'Only run on isolated Windows CI' }
 $root = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
@@ -9,7 +12,7 @@ $application = Join-Path $install 'SBK-Tools-Fast.exe'
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'BrowserProfile'
 if ($Baseline) {
     $package = Join-Path $env:RUNNER_TEMP 'original.exe'
-    $revision = 'def16fda08e106cb408a303143c24073f9540c98'
+    $revision = $BaselineRevision
     if (Test-Path $root) { throw 'New isolated folder expected' }
     New-Item -ItemType Directory -Path $env:SBK_TOOLS_WORKSPACE -Force | Out-Null
 } else {

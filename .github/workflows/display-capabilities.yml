@@ -10,8 +10,8 @@ permissions:
   actions: read
   contents: read
 env:
-  CANDIDATE_RUN: "52143451334"
-  CANDIDATE_COMMIT: "18b73415e8ac823cbebb74e8dc35218a9f0f15ec"
+  CANDIDATE_RUN: "52490057069"
+  CANDIDATE_COMMIT: "ca05dbd962279c3baf4e148870d4f344938befc5"
 jobs:
   available:
     runs-on: windows-latest

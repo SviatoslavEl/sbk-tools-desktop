@@ -1,0 +1,102 @@
+name: Windows x64 test.239 to test.249
+on:
+  push:
+    branches: ["codex/installer-and-workspace-qa"]
+    paths: [".github/workflows/test-upgrade.yml"]
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  test-upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PREVIOUS_RUN: "52143451334"
+      PREVIOUS_COMMIT: "18b73415e8ac823cbebb74e8dc35218a9f0f15ec"
+      PREVIOUS_SHA256: "160bfc974bacd7ca625a7a700dcdf9a0b783303987cc04de3a5cc2e4d137eff4"
+      CANDIDATE_RUN: "52490057069"
+      CANDIDATE_COMMIT: "ca05dbd962279c3baf4e148870d4f344938befc5"
+      # Use the focused UI path. The full display matrix has a different baseline (v3.2.1).
+      ONLY_NATIVE_DIALOGS: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Verify the two Windows installers from the pinned packaging runs
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          env = os.environ
+          if (os.name != "nt" or env["RUNNER_ENVIRONMENT"] != "github-hosted"
+                  or env["RUNNER_OS"] != "Windows" or env["RUNNER_ARCH"] != "X64"):
+              raise RuntimeError("Only a disposable hosted Windows x64 runner is supported")
+          temp = Path(env["RUNNER_TEMP"]).resolve(strict=True)
+          repo = env["GITHUB_REPOSITORY"]
+
+          def download(label, number, directory):
+              run_id = env[label + "_RUN"]
+              revision = env[label + "_COMMIT"]
+              run = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]))
+              if (str(run["id"]) != run_id or run["run_number"] != number
+                      or run["head_sha"] != revision or run["head_branch"] != env["GITHUB_REF_NAME"]
+                      or run["head_repository"]["full_name"] != repo or run["path"] != ".github/workflows/release.yml"
+                      or run["event"] != "push" or run["conclusion"] != "success"):
+                  raise RuntimeError(f"Unexpected packaging run {run_id}")
+              destination = temp / directory
+              destination.mkdir()
+              subprocess.run(["gh", "run", "download", run_id, "-R", repo, "-n", "SBK-Tools-Windows-x64-Installed",
+                              "-D", str(destination)], check=True)
+              package = destination / f"SBK-Tools-Fast-Setup-3.2.1-test.{number}-x64.exe"
+              summary = package.with_suffix(".exe.sha256")
+              if set(destination.iterdir()) != {package, summary} or any(
+                      not p.is_file() or p.resolve(strict=True) != p for p in (package, summary)):
+                  raise RuntimeError(f"Unexpected artifact contents for test.{number}")
+              with package.open("rb") as binary:
+                  digest = hashlib.file_digest(binary, "sha256").hexdigest()
+              if (summary.read_text(encoding="utf-8-sig").strip() != f"{digest}  {package.name}"
+                      or digest != env.get(label + "_SHA256", digest)):
+                  raise RuntimeError(f"Installer checksum mismatch for test.{number}")
+              print(f"Verified {package.name} run={run_id} commit={revision} SHA256={digest}")
+              return package
+
+          previous = download("PREVIOUS", 239, "previous")
+          download("CANDIDATE", 249, "candidate")
+          previous.rename(temp / "original.exe")
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Create the disposable contract, companies and payment ledger
+        shell: pwsh
+        run: |
+          $env:SBK_PAYMENT_FIXTURE = Join-Path $env:RUNNER_TEMP 'qa-contract.json'
+          node_modules/.bin/vite-node.cmd scripts/payment_demo.ts
+      - name: Install test.239 and verify the original records and attachment
+        shell: pwsh
+        run: ./scripts/tests/upgrade_probe.ps1 -Baseline -BaselineRevision $env:PREVIOUS_COMMIT
+      - name: Upgrade in place to test.249 and verify the data before launch and after two launches
+        id: installed_update
+        shell: pwsh
+        run: ./scripts/tests/upgrade_probe.ps1
+      - name: Check opening balances in both roles on a separate copy of the upgraded data
+        if: steps.installed_update.outcome == 'success'
+        shell: powershell
+        run: ./scripts/tests/upgrade_balance.ps1 -Revision $env:CANDIDATE_COMMIT
+      - name: Recheck the original workspace after the balance probe
+        if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $env:SBK_TOOLS_WORKSPACE = Join-Path $env:RUNNER_TEMP 'qa-upgrade\ProductData'
+          python -I scripts/tests/upgrade_fixture.py restart

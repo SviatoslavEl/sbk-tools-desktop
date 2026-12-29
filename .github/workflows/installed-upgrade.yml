@@ -11,8 +11,8 @@ permissions:
   actions: read
   contents: read
 env:
-  CANDIDATE_RUN: "52143451334"
-  CANDIDATE_COMMIT: "18b73415e8ac823cbebb74e8dc35218a9f0f15ec"
+  CANDIDATE_RUN: "52490057069"
+  CANDIDATE_COMMIT: "ca05dbd962279c3baf4e148870d4f344938befc5"
 jobs:
   verify:
     env:
@@ -106,10 +106,10 @@ jobs:
         shell: pwsh
         run: ./scripts/tests/upgrade_probe.ps1
 
-      - name: Reproduce the November discrepancy on test.239 as a negative control
+      - name: Verify the opening balance, monthly receipts and reconciliation in both roles
         if: ${{ !cancelled() && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
-        run: ./scripts/tests/upgrade_balance.ps1 -Revision $env:CANDIDATE_COMMIT -BeforeFix
+        run: ./scripts/tests/upgrade_balance.ps1 -Revision $env:CANDIDATE_COMMIT
 
       - name: Check selection and time three visits to the same archive after updating
         if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
