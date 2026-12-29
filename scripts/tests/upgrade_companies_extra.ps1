@@ -51,6 +51,49 @@ public static class CompanyTxtAssociation {
         return count.ToInt64() < value.Capacity - 1 ? value.ToString() : null;
     }
 }
+public static class CompanyPartyKeys {
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiState state);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint kind);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder text,int n);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count,Input[] events,int size);
+    [StructLayout(LayoutKind.Sequential)] struct GuiState {
+        public int size,flags;
+        public IntPtr active,focus,capture,menu,move,caret;
+        public int left,top,right,bottom;
+    }
+    // x64 INPUT, with KEYBDINPUT at offset 8.
+    [StructLayout(LayoutKind.Explicit,Size=40)] struct Input {
+        [FieldOffset(0)] public uint type;
+        [FieldOffset(8)] public ushort key;
+        [FieldOffset(12)] public uint flags;
+    }
+    public static IntPtr Owner(IntPtr window,int child) {
+        int pid;
+        var s=new GuiState { size=Marshal.SizeOf(typeof(GuiState)) };
+        if(IntPtr.Size!=8 || window==IntPtr.Zero || GetForegroundWindow()!=window ||
+            GetWindowThreadProcessId(window,out pid)==0 || pid!=child || !GetGUIThreadInfo(0,ref s) ||
+            s.active!=window || s.focus==IntPtr.Zero || GetAncestor(s.focus,2)!=window ||
+            s.capture!=IntPtr.Zero || s.menu!=IntPtr.Zero || s.move!=IntPtr.Zero || GetForegroundWindow()!=window)
+            throw new InvalidOperationException("BLOCKED contract party keyboard owner");
+        return s.focus;
+    }
+    public static string ClassName(IntPtr h) {
+        var text=new StringBuilder(128);
+        return GetClassName(h,text,text.Capacity)>0 ? text.ToString() : "";
+    }
+    public static uint SendOnce(IntPtr window,int child,IntPtr owner,ushort key) {
+        if(key!=0x23 && key!=0x24) throw new InvalidOperationException("Expected End or Home");
+        foreach(int k in new int[] {1,2,9,0x10,0x11,0x12,0x23,0x24,0x5B,0x5C})
+            if(GetAsyncKeyState(k)<0) throw new InvalidOperationException("BLOCKED key already down");
+        Input[] pair={new Input {type=1,key=key,flags=1},new Input {type=1,key=key,flags=3}};
+        if(Owner(window,child)!=owner || ClassName(owner)!="Chrome_WidgetWin_1")
+            throw new InvalidOperationException("BLOCKED contract party focus changed");
+        return SendInput(2,pair,Marshal.SizeOf(typeof(Input)));
+    }
+}
 '@
 
 function Get-CompanyNotepad {
@@ -230,6 +273,50 @@ function Get-CompanyPartySelection($Choice) {
     throw 'Cannot inspect the selected contract party'
 }
 
+function Send-CompanyPartyKey([string]$Label, [ValidateSet('End','Home')][string]$Key) {
+    if ($Label -cne $client -and $Label -cne $supplier) { throw 'Unexpected party selector' }
+    $item = Wait-CompanyNode $Label $combo -Enabled $true
+    $runtime = $item.GetRuntimeId() -join '.'
+    if (!$runtime) { throw 'Missing selector identity' }
+    if ($Key -eq 'End') {
+        $scroll = $null
+        if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+            $scroll.ScrollIntoView()
+        }
+        if (!$item.Current.HasKeyboardFocus) { $item.SetFocus() }
+    }
+    $vk = if ($Key -eq 'End') { 0x23 } else { 0x24 }
+    $stable = 0
+    $last = [IntPtr]::Zero
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-CompanyChild
+        $before = [CompanyPartyKeys]::Owner($handle,$app.Id)
+        $ready = $false
+        try {
+            $live = [Windows.Automation.AutomationElement]::FocusedElement
+            $ready = $live -and [Windows.Automation.Automation]::Compare($item,$live) -and
+                ($live.GetRuntimeId() -join '.') -ceq $runtime -and $live.Current.Name -ceq $Label -and
+                $live.Current.ControlType -eq $combo -and $live.Current.IsEnabled -and !$live.Current.IsOffscreen -and
+                $live.Current.IsKeyboardFocusable -and $live.Current.HasKeyboardFocus
+        } catch [Windows.Automation.ElementNotAvailableException] { $ready = $false }
+        $after = [CompanyPartyKeys]::Owner($handle,$app.Id)
+        $class = [CompanyPartyKeys]::ClassName($after)
+        if ($before -ne $last) { $stable = 0 }
+        $last = $after
+        if ($ready -and $before -eq $after -and $class -ceq 'Chrome_WidgetWin_1') { $stable++ } else { $stable = 0 }
+        if ($stable -eq 3) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.ElapsedMilliseconds -lt 1800)
+    if ($stable -ne 3) { throw "BLOCKED company $Key $Label native=$class focus=$ready stable=$stable" }
+    Assert-CompanyChild
+    $sent = [CompanyPartyKeys]::SendOnce($handle,$app.Id,$after,$vk)
+    Write-Host "Company $Key $Label native=$class stable=$stable sent=$sent"
+    if ($sent -ne 2) { throw 'Incomplete company navigation key' }
+    Start-Sleep -Milliseconds 190
+    if ([CompanyPartyKeys]::Owner($handle,$app.Id) -ne $after) { throw "Company focus changed after $Key" }
+}
+
 function Test-CompanyContract([bool]$Editor) {
     $combo = [Windows.Automation.ControlType]::ComboBox
     $client = 'Заказчик *: выбор из справочника'
@@ -261,13 +348,13 @@ function Test-CompanyContract([bool]$Editor) {
         $expected = "$party · ИНН не указан · ID $id"
         # A blank contract starts on the last option. The edit alone cannot
         # prove that the combo is ready. Keep focus through End -> Home.
-        Send-CompanyKey $label End $combo -Focus
+        Send-CompanyPartyKey $label End
         $null = Wait-CompanyNode $field $edit -Enabled $true
         $choice = Wait-CompanyNode $label $combo -Enabled $true
         if (!$choice.Current.HasKeyboardFocus -or (Get-CompanyPartySelection $choice) -cne '+ Ввести новую компанию') {
             throw "Expected the focused manual option before Home: $label"
         }
-        Send-CompanyKey $label Home $combo
+        Send-CompanyPartyKey $label Home
         try {
             Wait-CompanyNode $field $edit -Gone
             $choice = Wait-CompanyNode $label $combo -Enabled $true
@@ -283,7 +370,7 @@ function Test-CompanyContract([bool]$Editor) {
             throw
         }
     }
-    Send-CompanyKey $client End $combo -Focus
+    Send-CompanyPartyKey $client End
     $manual = 'Заказчик *: название'
     Set-CompanyValue $manual 'Черновой заказчик QA200'
     Send-CompanyKey $manual Esc $edit -Focus
