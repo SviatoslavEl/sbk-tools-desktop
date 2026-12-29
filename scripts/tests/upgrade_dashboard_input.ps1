@@ -18,6 +18,12 @@ using System.Runtime.InteropServices;
 public static class DashboardInput {
     [StructLayout(LayoutKind.Sequential)] struct Point { public int x,y; }
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int l,t,r,b; }
+    [StructLayout(LayoutKind.Sequential)] struct GuiState {
+        public int size,flags;
+        public IntPtr active,focus,capture,menu,move,caret;
+        public Rect caretRect;
+    }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiState state);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint id);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,int kind);
@@ -36,6 +42,15 @@ public static class DashboardInput {
         uint pid;
         if(GetForegroundWindow()!=h || GetWindowThreadProcessId(h,out pid)==0 || pid!=child)
             throw new InvalidOperationException("The application no longer owns the foreground");
+    }
+    public static IntPtr KeyboardOwner(IntPtr h,uint child) {
+        Check(h,child);
+        GuiState state=new GuiState { size=Marshal.SizeOf(typeof(GuiState)) };
+        if(!GetGUIThreadInfo(0,ref state) || state.active!=h || state.focus==IntPtr.Zero ||
+            (state.focus!=h && GetAncestor(state.focus,2)!=h) || state.menu!=IntPtr.Zero ||
+            state.move!=IntPtr.Zero || state.capture!=IntPtr.Zero)
+            throw new InvalidOperationException("BLOCKED dashboard keyboard outside the owned window");
+        return state.focus;
     }
     public static int[] Frame(IntPtr h,uint child) {
         Check(h,child);
@@ -163,8 +178,24 @@ function Focus-DashboardInput([string]$Name,$Kind=$null) {
     $item = Wait-DashboardInput $Name $Kind
     Assert-DashboardOwner
     if (!$item.Current.IsEnabled) { throw "Disabled keyboard target: $Name" }
-    $item.SetFocus()
-    $null = Wait-DashboardInput $Name $Kind -Focused
+    if (!$item.Current.HasKeyboardFocus) { $item.SetFocus() }
+    $runtime = $item.GetRuntimeId() -join '.'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $prior = [IntPtr]::Zero
+    $stable = 0
+    do {
+        Assert-DashboardOwner
+        $recipient = [DashboardInput]::KeyboardOwner($handle,$app.Id)
+        if ($recipient -ne $prior) { $stable = 0 }
+        $prior = $recipient
+        if ($item.Current.HasKeyboardFocus -and $item.Current.IsEnabled -and !$item.Current.IsOffscreen -and
+            ($item.GetRuntimeId() -join '.') -ceq $runtime) {
+            $stable++
+            if ($stable -eq 3) { return }
+        } else { $stable = 0 }
+        Start-Sleep -Milliseconds 120
+    } while ($timer.ElapsedMilliseconds -lt 4000)
+    throw "BLOCKED dashboard focus before command: $Name owner=$prior stable=$stable"
 }
 function Send-DashboardKey([string]$Name,[string]$Key) {
     $keys = @{ Enter='{ENTER}'; Space=' '; Tab='{TAB}'; BackTab='+{TAB}'; Down='{DOWN}'; Up='{UP}'; Esc='{ESC}' }
