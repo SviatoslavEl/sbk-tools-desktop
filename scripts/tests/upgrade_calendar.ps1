@@ -60,6 +60,7 @@ public static class SbkCalendarFocus {
     [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
     [DllImport("user32.dll")] static extern uint SendInput(uint count, KeyInput[] events, int size);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiState state);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder result, int capacity);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [StructLayout(LayoutKind.Sequential)] struct GuiState {
         public int size, flags;
@@ -83,11 +84,17 @@ public static class SbkCalendarFocus {
             throw new InvalidOperationException("BLOCKED calendar keyboard owner changed");
         return state.focus;
     }
+    public static string KeyboardClass(IntPtr owner) {
+        var text = new System.Text.StringBuilder(256);
+        return GetClassName(owner,text,text.Capacity)>0 ? text.ToString() : "";
+    }
     public static void CheckKeyboard(IntPtr window, uint expected, IntPtr owner) {
         foreach (int k in new int[] { 9,0x10,0x11,0x12,0x20,0x5B,0x5C })
             if (GetAsyncKeyState(k)<0) throw new InvalidOperationException("BLOCKED a key is already down");
-        if (KeyboardOwner(window,expected)!=owner)
-            throw new InvalidOperationException("BLOCKED calendar focus moved to another child");
+        IntPtr live = KeyboardOwner(window,expected);
+        if (live!=owner)
+            throw new InvalidOperationException("BLOCKED calendar focus moved to another child: "+
+                owner+"/"+KeyboardClass(owner)+" -> "+live+"/"+KeyboardClass(live));
     }
     public static uint SendPair(IntPtr window, uint expected, IntPtr owner, ushort key) {
         if (IntPtr.Size!=8 || (key!=9 && key!=0x20))
@@ -289,10 +296,56 @@ function Test-CalendarFocus([string]$Label, $Kind, $Item) {
     return ($stable -eq 3 -and $Item.Current.IsEnabled -and $Item.Current.HasKeyboardFocus -and
         [SbkCalendarFocus]::GetForegroundWindow() -eq $handle)
 }
+function Wait-CalendarDirectOwner($Node,[string]$ExpectedId,[IntPtr]$Initial,[string]$Route) {
+    # UIA can expose the new button before WebView2 transfers native keyboard focus.
+    # Bracket each UIA read with two HWND checks. Keep the existing 4-second budget.
+    if (!$ExpectedId) { throw 'BLOCKED missing Space target runtime ID' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $stable = 0
+    $changes = 0
+    $previous = $Initial
+    $previousClass = [SbkCalendarFocus]::KeyboardClass($Initial)
+    Write-Host "Calendar focus route=$Route afterSetFocus hwnd=$previous class=$previousClass runtime=$ExpectedId"
+    do {
+        $before = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+        $beforeClass = [SbkCalendarFocus]::KeyboardClass($before)
+        $ready = $false
+        try {
+            $live = Find-CalendarItem 'Распределение' $button
+            $ready = $live -and [Windows.Automation.Automation]::Compare($live,$Node) -and
+                ($live.GetRuntimeId() -join '.') -ceq $ExpectedId -and $live.Current.IsKeyboardFocusable -and
+                $live.Current.IsEnabled -and $live.Current.HasKeyboardFocus
+        } catch [Windows.Automation.ElementNotAvailableException] { $ready = $false }
+        $after = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+        $afterClass = [SbkCalendarFocus]::KeyboardClass($after)
+        $same = $before -eq $after -and $beforeClass -ceq $afterClass -and !!$afterClass
+        if (!$same -or $before -ne $previous -or $beforeClass -cne $previousClass) {
+            $changes++
+            $stable = 0
+            Write-Host "Calendar focus route=$Route change=$changes prior=$previous/$previousClass before=$before/$beforeClass after=$after/$afterClass uiaReady=$ready elapsedMs=$($timer.ElapsedMilliseconds)"
+        }
+        $previous = $after
+        $previousClass = $afterClass
+        if ($same -and $ready) { $stable++ } else { $stable = 0 }
+        if ($stable -eq 3) {
+            Assert-CalendarWindow
+            Write-Host "Calendar focus route=$Route stable=3 runtime=$ExpectedId hwnd=$after class=$afterClass changes=$changes elapsedMs=$($timer.ElapsedMilliseconds)"
+            if (($Node.GetRuntimeId() -join '.') -cne $ExpectedId -or !$Node.Current.IsEnabled -or
+                !$Node.Current.HasKeyboardFocus -or [SbkCalendarFocus]::KeyboardClass($after) -cne $afterClass) {
+                throw 'BLOCKED calendar Space target changed before dispatch'
+            }
+            [SbkCalendarFocus]::CheckKeyboard($handle,$app.Id,$after)
+            return $after
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.ElapsedMilliseconds -lt 4000)
+    throw "BLOCKED unstable calendar focus route=$Route runtime=$ExpectedId hwnd=$previous class=$previousClass stable=$stable"
+}
 function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End','Home','Tab','BackTab','Space','Up','PageUp')][string]$Key, [switch]$AlreadyFocused) {
     $keys = @{ Enter='{ENTER}'; Esc='{ESC}'; End='{END}'; Home='{HOME}'; Tab='{TAB}'; BackTab='+{TAB}'; Space=' '; Up='{UP}'; PageUp='{PGUP}' }
     $item = Wait-CalendarItem $Label $Kind -Enabled $true
     if (!$item.Current.IsKeyboardFocusable) { throw "Not keyboard focusable: $Label" }
+    if ($Key -eq 'Space') { $beforeId = $item.GetRuntimeId() -join '.' }
     if (!$AlreadyFocused) {
         $scroll = $null
         if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
@@ -300,8 +353,11 @@ function Send-CalendarKey([string]$Label, $Kind, [ValidateSet('Enter','Esc','End
         }
         $item.SetFocus()
     }
-    if ($Key -eq 'Space') { $beforeId = $item.GetRuntimeId() -join '.' }
-    if (!(Test-CalendarFocus $Label $Kind $item)) {
+    if ($Key -eq 'Space' -and !$AlreadyFocused) {
+        $initial = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+        $owner = Wait-CalendarDirectOwner $item $beforeId $initial 'Direct-SendWait'
+        [SbkCalendarFocus]::CheckKeyboard($handle,$app.Id,$owner)
+    } elseif (!(Test-CalendarFocus $Label $Kind $item)) {
         Write-CalendarState "blocked $Key"
         throw "BLOCKED calendar key $Key without stable focus on $Label"
     }
@@ -318,9 +374,14 @@ function Write-CalendarSpaceState([string]$Method,[string]$BeforeId) {
         $focused = $node -and $node.Current.HasKeyboardFocus
         $enabled = $node -and $node.Current.IsEnabled
         $front = [SbkCalendarFocus]::GetForegroundWindow() -eq $handle
+        $native = 'unavailable'
+        try {
+            $owner = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+            $native = "$owner/$([SbkCalendarFocus]::KeyboardClass($owner))"
+        } catch { $native = 'owner changed' }
         $archive = Find-CalendarItem $archivePlan $button
         $visibleDay = (Find-CalendarItem (Get-CalendarDay $chosen $true)) -or (Find-CalendarItem (Get-CalendarDay $chosen $false))
-        Write-Host "Calendar Space method=$Method pid=$($app.Id) runtimeBefore=$BeforeId runtimeAfter=$afterId foreground=$front focused=$focused enabled=$enabled day=$visibleDay archive=$([bool]$archive)"
+        Write-Host "Calendar Space method=$Method pid=$($app.Id) runtimeBefore=$BeforeId runtimeAfter=$afterId foreground=$front focused=$focused enabled=$enabled day=$visibleDay archive=$([bool]$archive) nativeAfter=$native"
     } catch { Write-Warning "Calendar Space method=$Method runtimeBefore=$BeforeId state unavailable ($($_.Exception.GetType().Name))" }
 }
 function Get-CalendarValue([string]$Label) {
@@ -569,7 +630,9 @@ function Assert-CalendarSaved {
 }
 function Send-CalendarProbeKey([string]$Label, $Node, [string]$ExpectedId, [IntPtr]$Owner, [string]$Route) {
     $vk = if ($Label -ceq 'Календарь') { 9 } elseif ($Label -ceq 'Распределение') { 0x20 } else { throw 'Unexpected probe target' }
-    if (!$ExpectedId -or !(Test-CalendarFocus $Label $button $Node)) { throw "BLOCKED unstable focus on $Label" }
+    if ($Route -ceq 'Direct-SendInput' -and $vk -eq 0x20) {
+        $Owner = Wait-CalendarDirectOwner $Node $ExpectedId $Owner $Route
+    } elseif (!$ExpectedId -or !(Test-CalendarFocus $Label $button $Node)) { throw "BLOCKED unstable focus on $Label" }
     $live = Find-CalendarItem $Label $button
     if (!$live -or ![Windows.Automation.Automation]::Compare($Node,$live) -or
         ($live.GetRuntimeId() -join '.') -cne $ExpectedId -or !$live.Current.IsKeyboardFocusable -or
@@ -585,6 +648,7 @@ function Send-CalendarProbeKey([string]$Label, $Node, [string]$ExpectedId, [IntP
         if ($sent -ne 2) { throw "Incomplete calendar keyboard input vk=$vk sent=$sent" }
     }
     if ([SbkCalendarFocus]::KeyboardOwner($handle,$app.Id) -ne $Owner) { throw 'Calendar native focus changed after input' }
+    if ($vk -eq 0x20) { return $Owner }
 }
 function Test-CalendarSpaceRoute([bool]$Editor, [string]$Route) {
     Write-Host "Calendar probe route=$Route editor=$Editor pid=$($app.Id) preparing"
@@ -633,7 +697,7 @@ function Test-CalendarSpaceRoute([bool]$Editor, [string]$Route) {
             Send-CalendarProbeKey 'Календарь' $start $startId $owner $Route
         }
         $phase = 'Space'
-        Send-CalendarProbeKey 'Распределение' $target $targetId $owner $Route
+        $owner = Send-CalendarProbeKey 'Распределение' $target $targetId $owner $Route
         $phase = 'content'
         $null = Wait-CalendarItem $archivePlan $button -Enabled $Editor
         $null = Wait-CalendarItem $title $button -Enabled $Editor
