@@ -115,7 +115,7 @@ jobs:
         run: ./scripts/tests/upgrade_balance.ps1 -Revision $env:CANDIDATE_COMMIT
 
       - name: Check selection and time three visits to the same archive after updating
-        if: ${{ !cancelled() && (env.ONLY_NATIVE_DIALOGS != 'true' || env.CHECK_INPUT == 'true') && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_archive_ui.ps1 -Measure Update
       - name: Compare totals and client content in twelve DOCX and PDF pairs
@@ -180,7 +180,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Attachments
       - name: Check repeat clicks, recovery and XLSX selection in the company registry
-        if: ${{ !cancelled() && (env.ONLY_NATIVE_DIALOGS != 'true' || env.CHECK_INPUT == 'true') && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies_files.ps1 -RegistryOnly
       - name: Reopen the original private offline history after the update
@@ -212,7 +212,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_scanner_ui.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify local support text during an application network pause
-        if: ${{ !cancelled() && (env.ONLY_NATIVE_DIALOGS != 'true' || env.CHECK_INPUT == 'true') && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_about.ps1
       - name: Verify file replacement, merge order and conversion in the installed scanner
@@ -253,7 +253,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_contracts_extra.ps1 -Phase Update
       - name: Exercise dashboard controls with pointer and keyboard in both roles
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && (env.ONLY_NATIVE_DIALOGS != 'true' || env.CHECK_INPUT == 'true') && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_dashboard_input.ps1
       - name: Verify currency labels and navigation during background update
@@ -265,7 +265,7 @@ jobs:
         shell: pwsh
         run: python -I scripts/tests/upgrade_ai_analysis.py
       - name: Check company documents on a separate fixture
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && (env.ONLY_NATIVE_DIALOGS != 'true' || env.CHECK_INPUT == 'true') && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_companies.ps1 -Extra
       - name: Verify status details, concurrent changes and restart
@@ -273,7 +273,7 @@ jobs:
         shell: powershell
         run: ./scripts/tests/upgrade_status.ps1
       - name: Check backup, restore, abort and read-only verification in a disposable copy
-        if: ${{ !cancelled() && env.ONLY_NATIVE_DIALOGS != 'true' && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
+        if: ${{ !cancelled() && (env.ONLY_NATIVE_DIALOGS != 'true' || env.CHECK_INPUT == 'true') && env.CANDIDATE_RUN != '' && steps.installed_update.outcome == 'success' }}
         shell: powershell
         run: ./scripts/tests/upgrade_access.ps1 -Revision $env:CANDIDATE_COMMIT
       - name: Verify encrypted backup, mirror copy and restoration in the installed app
