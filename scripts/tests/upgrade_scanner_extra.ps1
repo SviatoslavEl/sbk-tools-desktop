@@ -321,6 +321,7 @@ function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','Templat
         'LastFile' { $label = 'Сохранённый файл'; $key = '{END}' }
         'PreviousFile' { $label = 'Сохранённый файл'; $key = '{UP}' }
     }
+    $printPick = $Choice -in @('LastFile','PreviousFile')
     $node = Wait-ScanNode $label $combo -Enabled $true
     Assert-ScanOwner $node
     if (!$node.Current.IsKeyboardFocusable) { throw "BLOCKED scanner: $label is not focusable" }
@@ -328,14 +329,17 @@ function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','Templat
     if ($node.Current.IsOffscreen -and $node.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
         $scroll.ScrollIntoView()
     }
-    $node.SetFocus()
+    if (!$printPick -or !$node.Current.HasKeyboardFocus) { $node.SetFocus() }
     $stable = 0
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 100
         $live = Find-ScanNode $label $combo
+        $ready = !$printPick -or ($live -and !$live.Current.IsOffscreen -and
+            [ScannerFormatFocus]::NativeFocus($handle) -ceq 'Chrome_WidgetWin_1' -and
+            [Windows.Automation.Automation]::Compare($live,[Windows.Automation.AutomationElement]::FocusedElement))
         if ($live -and [Windows.Automation.Automation]::Compare($live,$node) -and
-            $live.Current.IsEnabled -and $live.Current.HasKeyboardFocus -and
+            $ready -and $live.Current.IsEnabled -and $live.Current.HasKeyboardFocus -and
             [ScannerFormatFocus]::GetForegroundWindow() -eq $handle) {
             $stable++
         } else { $stable = 0 }
@@ -346,6 +350,14 @@ function Set-ExtraOption([ValidateSet('PNG','JPEG','300 dpi','Template','Templat
         throw "BLOCKED scanner: lost focus on $label before selecting $Choice"
     }
     if ($Choice -eq 'Move') { return (Move-ScannerStampLeft $node) }
+    if ($printPick) {
+        # Send one extended navigation key, only to the focused WebView2 select.
+        # Keep the selected path assertion separate from keyboard delivery.
+        $sent = [ScannerFormatFocus]::PrintChoice($handle,$app.Id,($Choice -eq 'LastFile'))
+        Write-ScanEvent 'batch-choice-key' 'observed' @{ choice=$Choice; sent=$sent;
+            native=[ScannerFormatFocus]::NativeFocus($handle); focused=$node.Current.HasKeyboardFocus }
+        return
+    }
     [Windows.Forms.SendKeys]::SendWait($key)
     Start-Sleep -Milliseconds 250
 }
@@ -458,6 +470,18 @@ public static class ScannerFormatFocus {
         uint sent=SendInput(2,keys,size);
         if(sent==1) SendInput(1,new Input[]{keys[1]},size);
         if(sent!=2) throw new InvalidOperationException("Incomplete Tab event");
+    }
+    public static uint PrintChoice(IntPtr window,int child,bool last) {
+        Check(window,child);
+        ushort key=(ushort)(last ? 0x23 : 0x26); // End or Up
+        if (GetAsyncKeyState(key)<0 || NativeFocus(window)!="Chrome_WidgetWin_1")
+            throw new InvalidOperationException("BLOCKED print chooser keyboard unavailable");
+        int size=Marshal.SizeOf(typeof(Input));
+        Input[] keys={ new Input { type=1, key=key, flags=1 }, new Input { type=1, key=key, flags=3 } };
+        uint sent=SendInput(2,keys,size);
+        if(sent==1) SendInput(1,new Input[]{keys[1]},size);
+        if(sent!=2) throw new InvalidOperationException("Incomplete print chooser key");
+        return sent;
     }
     public static uint BackTab(IntPtr window,int child) {
         return ShiftKey(window,child,9,0);

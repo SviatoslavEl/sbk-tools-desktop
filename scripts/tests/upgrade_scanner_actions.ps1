@@ -208,7 +208,12 @@ function Test-ExtraBatch {
     } catch {
         $reason = $_.Exception.Message
         $status = if ($reason -like 'BLOCKED *') { 'blocked' } else { 'error' }
-        Write-ScanEvent 'batch-print-choice-cancelled' $status @{ reason=$reason }
+        $shown = @()
+        for ($i=0; $i -lt $expected.Count; $i++) {
+            if (Find-ScanNode $expected[$i] $textKind) { $shown += ($i+1) }
+        }
+        Write-ScanEvent 'batch-print-choice-cancelled' $status @{ reason=$reason; shown=$shown;
+            native=[ScannerFormatFocus]::NativeFocus($handle) }
         $actionFailures.Add("$mode batch chooser: $reason")
         if (Find-ScanNode 'Открыть окно печати' $button) {
             Invoke-Scan 'Отмена'
