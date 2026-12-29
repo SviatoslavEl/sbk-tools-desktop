@@ -505,7 +505,15 @@ function Test-ViewerPngFocus {
     $fixed = 'Изменить зафиксированное факсимиле Метка QA.png'
     $null = Wait-ScanNode $fixed
     Invoke-ScanDialog 'Добавить факсимиле' 'Выберите факсимиле' 'Open' $mark
-    $second = (Set-ExtraOption 'Move').adjusted
+    # Treat a second PNG exactly like the first. UIA SetFocus on this
+    # button can change the native owner between the picker and Shift+Left.
+    Test-StampAutoFocus 'png' 'viewer' 'before-cancel'
+    $currentStamp = Wait-ScanNode $activeMark -Enabled $true
+    $motion = Move-ScannerStampLeft $currentStamp 'png'
+    if (!$motion.afterFocus.stamp -or $motion.afterFocus.page -or $motion.afterFocus.target -ne 'stamp') {
+        throw 'Second PNG lost keyboard focus after Shift+Left'
+    }
+    $second = $motion.adjusted
     if ([math]::Abs($second.x - $first.x) * $first.pageWidth -lt 3) {
         throw 'The two test stamps must have distinguishable positions'
     }
