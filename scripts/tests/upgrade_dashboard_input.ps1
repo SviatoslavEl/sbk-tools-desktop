@@ -9,13 +9,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or
 }
 $base = Join-Path $env:RUNNER_TEMP 'qa-upgrade'
 $binary = Join-Path $base 'App\SBK-Tools-Fast.exe'
-$root = Join-Path $base 'DashboardInput'
 $fixture = Join-Path $PSScriptRoot 'upgrade_dashboard_input.py'
-if ((Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $binary -PathType Leaf) -or
-    (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) {
-    throw 'A closed candidate and an unused DashboardInput folder are required'
-}
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
+$separateSchedules = $env:CANDIDATE_COMMIT -ceq 'ca05dbd962279c3baf4e148870d4f344938befc5'
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','WindowsBase','System.Windows.Forms')
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -93,17 +89,16 @@ $lateDays = ($today - [datetime]::new(2026,12,15)).Days
 $remaining = ([datetime]::new(2027,1,16) - $today).Days
 if ($lateDays -lt 1) { throw 'Expected an overdue synthetic payment' }
 $monthPaid = $today.Year -eq 2026 -and $today.Month -eq 12
-$turnover = if ($monthPaid) { 'Поступило за месяц · 15 000,00 ₽' } else { 'Поступило за месяц · 0,00 ₽' }
-$overdue = 'Просрочено · 25 000,00 ₽'
-$upcoming = 'К получению за 30 дней · 0,00 ₽'
-$rubles = @($turnover,$overdue,$upcoming)
-$dollars = @('Поступило за месяц · 0,00 USD','Просрочено · 40 000,00 USD','К получению за 30 дней · 0,00 USD')
+$turnoverTitle = if ($monthPaid) { 'Поступило за месяц · 15 000,00 ₽' } else { 'Поступило за месяц · 0,00 ₽' }
+$overdueTitle = 'Просрочено · 25 000,00 ₽'
+$upcomingTitle = 'К получению за 30 дней · 0,00 ₽'
+$noEstimate = 'К получению за 30 дней · Нет расчёта'
 $dialogBody = [ordered]@{}
 $dialogBody[$configure] = @($group,'По умолчанию','Отмена','Сохранить')
-if ($monthPaid) { $dialogBody[$turnover] = @('00042 · АО «Пример» 10.12.2026 · Факт · поступление 15 000,00 ₽') }
-else { $dialogBody[$turnover] = @('За месяц нет подтверждённых операций.') }
-$dialogBody[$overdue] = @("00042 · АО «Пример» 15.12.2026 · Расчёт · $lateDays дн. 25 000,00 ₽")
-$dialogBody[$upcoming] = @('Нет операций по этому показателю.')
+if ($monthPaid) { $dialogBody[$turnoverTitle] = @('00042 · АО «Пример» 10.12.2026 · Факт · поступление 15 000,00 ₽') }
+else { $dialogBody[$turnoverTitle] = @('За месяц нет подтверждённых операций.') }
+$dialogBody[$overdueTitle] = @("00042 · АО «Пример» 15.12.2026 · Расчёт · $lateDays дн. 25 000,00 ₽")
+$dialogBody[$upcomingTitle] = @('Нет операций по этому показателю.')
 $empty = if ($remaining -eq 0) { 'В ближайшие 7 дней 0' } else { 'Сегодня 0' }
 $all = if ($remaining -le 7) { 'Все 4' } else { 'Все 2' }
 $noItems = 'В этой группе нет задач.'
@@ -144,12 +139,14 @@ function Wait-DashboardInput([string]$Name,$Kind=$null,[switch]$Gone,[switch]$Fo
         [Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,$true))
     throw "Dashboard mismatch: $Name (gone=$Gone focus=$Focused), current focus $($focus.Current.Name)"
 }
-function Assert-OneCommand([string]$Name) {
+function Assert-OneCommand([string]$Name,[bool]$Enabled=$true) {
     $buttons = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$button)
     $matchesFound = @($window.FindAll($scope,$buttons) | Where-Object {
         ($_.Current.Name -replace '\s+','') -ceq ($Name -replace '\s+','')
     })
-    if ($matchesFound.Count -ne 1 -or !$matchesFound[0].Current.IsEnabled) { throw "Expected one enabled command: $Name" }
+    if ($matchesFound.Count -ne 1 -or $matchesFound[0].Current.IsEnabled -ne $Enabled) {
+        throw "Expected one dashboard command: $Name enabled=$Enabled count=$($matchesFound.Count)"
+    }
 }
 function Invoke-DashboardNavigation([string]$Name) {
     if ($Name -notin @('О программе','Техническая справка о сборке','Главная')) { throw 'Invalid navigation' }
@@ -201,8 +198,37 @@ function Click-DashboardInput([string]$Name,[switch]$Twice) {
 function Assert-DashboardCurrency([bool]$Usd) {
     $expected = if ($Usd) { $dollars } else { $rubles }
     $other = if ($Usd) { $rubles } else { $dollars }
-    foreach ($label in $expected) { $null = Wait-DashboardInput $label $button }
-    foreach ($label in $other) { Wait-DashboardInput $label $button -Gone }
+    foreach ($label in $expected) {
+        $null = Wait-DashboardInput $label $button
+        Assert-OneCommand $label ($label -cne $noEstimate)
+    }
+    # The disabled forecast has one identical name for both currencies.
+    foreach ($label in $other) {
+        if ($label -cne $noEstimate) { Wait-DashboardInput $label $button -Gone }
+    }
+    if ($partialSchedule) {
+        Wait-DashboardInput $upcomingTitle $button -Gone
+        Wait-DashboardInput 'К получению за 30 дней · 0,00 USD' $button -Gone
+        $null = Wait-DashboardInput 'Проверьте график и сроки'
+        Assert-DashboardForecastHint
+    } else {
+        Wait-DashboardInput $noEstimate $button -Gone
+        Wait-DashboardInput 'Проверьте график и сроки' -Gone
+    }
+}
+function Assert-DashboardForecastHint {
+    # A button's aria-label can hide its caption as a separate UIA node.
+    # In that case require the same caption in the WebView document text.
+    $hint = 'Проверьте график, распределение и сроки'
+    if (Find-DashboardInput $hint) { return }
+    $documents = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Document)
+    foreach ($doc in $window.FindAll($scope,$documents)) {
+        $pattern = $null
+        if ($doc.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$pattern) -and
+            ($pattern.DocumentRange.GetText(-1) -replace '\s+',' ').Contains($hint)) { return }
+    }
+    throw "Missing disabled dashboard forecast explanation: $hint"
 }
 function Enter-DashboardInput([string]$Chip) {
     Invoke-DashboardNavigation 'Главная'
@@ -283,7 +309,7 @@ function Test-DashboardArrows {
     Send-DashboardKey $currency Tab
     Send-DashboardKey $summary BackTab
     $null = Wait-DashboardInput $currency $combo -Focused
-    Write-Host "PASS dashboard input $mode Down USD 0/40000/0, Up RUB $turnover, overdue 25000 and upcoming 0, Tab and Shift-Tab returned focus"
+    Write-Host "PASS dashboard input $mode schedule=$schedule Down USD [$($dollars -join '; ')], Up RUB [$($rubles -join '; ')], Tab and Shift-Tab returned focus"
 }
 function Get-InputBoxes([string[]]$Labels) {
     $client = [DashboardInput]::Frame($handle,$app.Id)
@@ -291,8 +317,9 @@ function Get-InputBoxes([string[]]$Labels) {
     foreach ($label in $Labels) {
         $item = Wait-DashboardInput $label
         $rect = $item.Current.BoundingRectangle
-        if (!$item.Current.IsEnabled -or $item.Current.IsOffscreen -or $rect.IsEmpty) {
-            throw "Hidden or disabled dashboard element: $label"
+        $enabled = $label -cne $noEstimate
+        if ($item.Current.IsEnabled -ne $enabled -or $item.Current.IsOffscreen -or $rect.IsEmpty) {
+            throw "Unexpected dashboard element visibility or availability: $label expectedEnabled=$enabled"
         }
         $x = [int]($rect.X-$client[0]); $y = [int]($rect.Y-$client[1])
         $w = [int]$rect.Width; $h = [int]$rect.Height
@@ -312,19 +339,25 @@ function Get-InputBoxes([string[]]$Labels) {
 function Test-DashboardPopups([string]$ProfileName) {
     $client = [DashboardInput]::Frame($handle,$app.Id)
     $result = [ordered]@{
-        revision=$env:CANDIDATE_COMMIT; mode=$mode; profile=$ProfileName; dpi=$dpi; status='error'
+        revision=$env:CANDIDATE_COMMIT; mode=$mode; profile=$ProfileName; dpi=$dpi; status='error'; schedule=$schedule
         screen=@($screen.Bounds.Width,$screen.Bounds.Height); work=@($work.Width,$work.Height)
         client=@($client[2],$client[3]); dialogs=[ordered]@{}
     }
     try {
         $result.controls = Get-InputBoxes @($chip,$configure,$currency,$summary,$turnover,$overdue,$upcoming)
-        foreach ($title in $dialogBody.Keys) {
+        if ($partialSchedule) {
+            Assert-OneCommand $noEstimate $false
+            Assert-DashboardForecastHint
+            $result.disabled = $noEstimate
+        }
+        foreach ($title in $triggers.Keys) {
+            $trigger = $triggers[$title]
             $close = "Закрыть окно «$title»"
             Wait-DashboardInput $close -Gone
-            if ($title -eq $configure) { Click-DashboardInput $title }
+            if ($trigger -eq $configure) { Click-DashboardInput $trigger }
             else {
-                Focus-DashboardInput $title $button
-                if ($title -eq $overdue) { Send-DashboardKey $title Space } else { Send-DashboardKey $title Enter }
+                Focus-DashboardInput $trigger $button
+                if ($title -eq $overdueTitle) { Send-DashboardKey $trigger Space } else { Send-DashboardKey $trigger Enter }
             }
             $null = Wait-DashboardInput $close $button
             Assert-OneCommand $close
@@ -349,10 +382,12 @@ function Test-DashboardPopups([string]$ProfileName) {
             }
             Send-DashboardKey $close Esc
             Wait-DashboardInput $close $button -Gone
-            $null = Wait-DashboardInput $title -Focused
+            $null = Wait-DashboardInput $trigger -Focused
             $null = Wait-DashboardInput $chip
             $result.dialogs[$title] = $positions
         }
+        $expectedCount = if ($partialSchedule) { 3 } else { 4 }
+        if ($result.dialogs.Count -ne $expectedCount) { throw "Expected $expectedCount dashboard dialogs for $schedule" }
         $after = [DashboardInput]::Frame($handle,$app.Id)
         if (($after -join ',') -ne ($client -join ',') -or [DashboardInput]::GetDpiForWindow($handle) -ne $dpi) {
             throw 'Unexpected change to dashboard bounds or DPI'
@@ -362,7 +397,7 @@ function Test-DashboardPopups([string]$ProfileName) {
         $result.reason = $_.Exception.Message
         throw
     } finally { Write-Host ('QA_DASHBOARD_INPUT_LAYOUT ' + (ConvertTo-Json -InputObject $result -Depth 6 -Compress)) }
-    Write-Host "PASS dashboard input $mode $ProfileName four dialogs, Tab wrap both ways, Enter, Space, no duplicates, Esc returned focus"
+    Write-Host "PASS dashboard input $mode $ProfileName schedule=$schedule dialogs=$expectedCount, Tab wrap both ways, Enter, Space, no duplicates, Esc returned focus"
 }
 function Set-DashboardFrame([string]$ProfileName,[int]$Width=0,[int]$Height=0) {
     Assert-DashboardOwner
@@ -401,7 +436,7 @@ function Reset-DashboardPage {
 function Test-InputPart([string]$Part,[scriptblock]$Run) {
     try { & $Run }
     catch {
-        $message = "dashboard input $mode $Part $($_.Exception.Message) $($_.ScriptStackTrace)"
+        $message = "dashboard input $mode $schedule $Part $($_.Exception.Message) $($_.ScriptStackTrace)"
         $failures.Add($message)
         Write-Warning $message
         Reset-DashboardPage
@@ -440,18 +475,43 @@ function Test-DashboardInput {
         Switch-DashboardRole $chip $nextChip
     }
 }
-$failures = [Collections.Generic.List[string]]::new()
-$old = @{}
-foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
-    $old[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
-}
-$oldDpi = [DashboardInput]::SetThreadDpiAwarenessContext([IntPtr](-4))
-if ($oldDpi -eq [IntPtr]::Zero) { throw 'Cannot establish physical pixel coordinates' }
-try {
+function Start-DashboardInput([switch]$Dated) {
+    $folder = if ($Dated) { 'DashboardInputDated' } else { 'DashboardInput' }
+    $root = Join-Path $base $folder
+    if ((Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $binary -PathType Leaf) -or
+        (Get-Process -Name 'SBK-Tools-Fast' -ErrorAction SilentlyContinue)) {
+        throw "A closed candidate and an unused $folder folder are required"
+    }
+    $partialSchedule = $separateSchedules -and !$Dated
+    $schedule = if ($Dated) { 'dated' } elseif ($partialSchedule) { 'partial' } else { 'legacy' }
+    $fixtureArgs = @()
+    if ($Dated) {
+        # Keep the second due date outside both the 30-day and 7-day windows.
+        $fixtureArgs = @($today.AddDays(45).ToString('yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture))
+    }
+    $turnover = $turnoverTitle
+    $overdue = $overdueTitle
+    $upcoming = $upcomingTitle
+    $dollars = @('Поступило за месяц · 0,00 USD','Просрочено · 40 000,00 USD','К получению за 30 дней · 0,00 USD')
+    if ($partialSchedule) {
+        $turnover += ' · по журналу'
+        $overdue += ' · по известным срокам'
+        $upcoming = $noEstimate
+        $dollars[0] += ' · по журналу'
+        $dollars[1] += ' · по известным срокам'
+        $dollars[2] = $noEstimate
+    }
+    $rubles = @($turnover,$overdue,$upcoming)
+    # Exact dialog titles omit the qualifiers used by the trigger buttons.
+    $triggers = [ordered]@{}
+    $triggers[$configure] = $configure
+    $triggers[$turnoverTitle] = $turnover
+    $triggers[$overdueTitle] = $overdue
+    if (!$partialSchedule) { $triggers[$upcomingTitle] = $upcoming }
     $env:SBK_TOOLS_WORKSPACE = Join-Path $root 'ProductData'
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'BrowserProfile'
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
-    python -I $fixture prepare
+    python -I $fixture prepare @fixtureArgs
     if ($LASTEXITCODE -ne 0) { throw 'Dashboard copy not ready' }
     $env:SBK_ONEFILE_GUI_READY_TOKEN = [guid]::NewGuid().ToString()
     $marker = Join-Path $env:TEMP "SBKTools-ready-$env:SBK_ONEFILE_GUI_READY_TOKEN.marker"
@@ -475,9 +535,20 @@ try {
             throw 'Test application did not close normally'
         }
         $app.Dispose()
-        python -I $fixture verify
+        python -I $fixture verify @fixtureArgs
         if ($LASTEXITCODE -ne 0) { throw 'Dashboard data mismatch' }
     }
+}
+$failures = [Collections.Generic.List[string]]::new()
+$old = @{}
+foreach ($key in @('SBK_TOOLS_WORKSPACE','WEBVIEW2_USER_DATA_FOLDER','WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS','SBK_ONEFILE_GUI_READY_TOKEN')) {
+    $old[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+}
+$oldDpi = [DashboardInput]::SetThreadDpiAwarenessContext([IntPtr](-4))
+if ($oldDpi -eq [IntPtr]::Zero) { throw 'Cannot establish physical pixel coordinates' }
+try {
+    Start-DashboardInput
+    if ($separateSchedules) { Start-DashboardInput -Dated }
 } finally {
     $null = [DashboardInput]::SetThreadDpiAwarenessContext($oldDpi)
     foreach ($key in $old.Keys) { [Environment]::SetEnvironmentVariable($key,$old[$key],'Process') }

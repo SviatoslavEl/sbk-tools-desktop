@@ -1,6 +1,7 @@
 """Prepare and verify a two-currency copy of the isolated Windows upgrade fixture."""
 from contextlib import closing
 from copy import deepcopy
+from datetime import date
 from hashlib import sha256
 import json
 import os
@@ -32,14 +33,27 @@ def inspect(path):
         return records, drafts
 
 
-def run(stage):
+def set_second_due(rub, second_due):
+    """Only on the deserialized training copy, never on the source record."""
+    assert 44 <= (date.fromisoformat(second_due) - date.today()).days <= 46
+    version, = rub["payments"]["versions"]
+    initial, pending = version["lines"]
+    assert initial["due"] == "2026-12-15" and initial["amount"] == 4_000_000
+    assert pending["id"] == "final-2" and pending["amount"] == 6_000_000
+    assert not pending.get("due") and not pending.get("original") and not pending["changes"]
+    assert pending["rule"]["events"] == ["acceptance"]
+    del pending["rule"]
+    pending.update(due=second_due, original=second_due)
+
+
+def run(stage, second_due=None):
     if (not __debug__ or sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
         raise RuntimeError("Only a disposable Windows Actions runner is supported")
     base = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "qa-upgrade"
     original = base / "ProductData"
     proof = original / "staff/attachments/qa-proof.txt"
-    root = base / "DashboardInput"
+    root = base / ("DashboardInputDated" if second_due else "DashboardInput")
     work = root / "ProductData"
     src, dst = original / DB, work / DB
     assert Path(os.environ["SBK_TOOLS_WORKSPACE"]).resolve() == work
@@ -54,6 +68,11 @@ def run(stage):
     payment, = next(json.loads(p)["operations"] for k, p, _ in drafts if k == LEDGER)
     assert payment["date"] == "2026-12-10" and payment["amount"] == 1_500_000
     assert payment["currency"] == "RUB" and payment["allocations"][0]["contractId"] == RUB
+    if second_due:
+        # A separate, dated copy exercises the enabled 30-day forecast. Keep
+        # both amounts and the overdue first instalment exactly as transferred.
+        set_second_due(rub, second_due)
+        first = (*first[:2], json.dumps(rub), *first[3:])
     usd = deepcopy(rub)
     usd.update(number="00043", currency="USD", paidAmount=0, paymentActualDate="", paymentStatus="Ожидается")
     terms, = usd["payments"]["versions"]
@@ -74,14 +93,19 @@ def run(stage):
         with closing(readonly(src)) as source, closing(sqlite3.connect(dst)) as copy:
             source.backup(copy)
             with copy:
+                if second_due:
+                    changed = copy.execute("UPDATE records SET payload=? WHERE id=? AND archived=0 AND payload=?",
+                                           (first[2], RUB, records[0][2]))
+                    assert changed.rowcount == 1
                 copy.execute("INSERT INTO records(id,title,payload,archived,created_at,updated_at) "
                              "VALUES(?,?,?,?,?,?)", second)
     else:
         assert stage == "verify" and digest == marker.read_text(encoding="ascii")
     assert inspect(dst) == ([first, second], drafts), "Unexpected contract, history or payment changes"
     assert inspect(src) == (records, drafts) and sha256(src.read_bytes()).hexdigest() == digest
-    print(f"PASS dashboard input {stage} original DB SHA256, two exact contracts, ledger and parties intact")
+    print(f"PASS dashboard input {stage} second_due={second_due or 'unknown'} "
+          "original DB SHA256, two exact contracts, ledger and parties intact")
 
 
 if __name__ == "__main__":
-    run(sys.argv[1])
+    run(*sys.argv[1:])

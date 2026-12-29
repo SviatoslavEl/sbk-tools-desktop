@@ -25,7 +25,7 @@ if ($handle -eq [IntPtr]::Zero -or $Revision -ne $expectedRevision -or
     throw 'Expected the isolated application, browser profile and synthetic upgrade fixture'
 }
 $proofHash = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','WindowsBase')
 $dashboardRoot = [Windows.Automation.AutomationElement]::FromHandle($handle)
 if ($dashboardRoot.Current.ProcessId -ne $Child) { throw 'Unexpected application window' }
 $scope = [Windows.Automation.TreeScope]::Descendants
@@ -45,9 +45,26 @@ if ($lateDays -lt 1 -or $today.AddDays(60) -ge [datetime]::new(2029,1,1)) {
     throw 'The date-sensitive dashboard upgrade fixture needs new deadlines'
 }
 $paidThisMonth = $today.Year -eq 2026 -and $today.Month -eq 12
-$turnover = if ($paidThisMonth) { 'Поступило за месяц · 15 000,00 ₽' } else { 'Поступило за месяц · 0,00 ₽' }
-$overdue = 'Просрочено · 25 000,00 ₽'
-$upcoming = 'К получению за 30 дней · 0,00 ₽'
+# test.249 distinguishes a checked receipt from a fully dated schedule.
+# Keep the previous labels and all three drill-downs for older candidates.
+$partialSchedule = $Revision -eq 'ca05dbd962279c3baf4e148870d4f344938befc5'
+$turnoverTitle = if ($paidThisMonth) { 'Поступило за месяц · 15 000,00 ₽' } else { 'Поступило за месяц · 0,00 ₽' }
+$overdueTitle = 'Просрочено · 25 000,00 ₽'
+$zeroUpcoming = 'К получению за 30 дней · 0,00 ₽'
+$turnover = $turnoverTitle
+$overdue = $overdueTitle
+$upcoming = $zeroUpcoming
+$emptyQueue = 'В этой группе нет задач.'
+if ($partialSchedule) {
+    $turnover += ' · по журналу'
+    $overdue += ' · по известным срокам'
+    $upcoming = 'К получению за 30 дней · Нет расчёта'
+    $emptyQueue = 'По доступным данным задач на этот срок нет.'
+}
+$details = [ordered]@{}
+$details[$turnover] = $turnoverTitle
+if (!$partialSchedule) { $details[$upcoming] = $upcoming }
+$details[$overdue] = $overdueTitle
 $payment = '00042 · АО «Пример» 10.12.2026 · Факт · поступление 15 000,00 ₽'
 $late = "00042 · АО «Пример» 15.12.2026 · Расчёт · $lateDays дн. 25 000,00 ₽"
 $task = "Уточнить оплату 25 000,00 ₽, просрочка $lateDays дн. " + [char]0x2014 + " 00042 · АО «Пример»"
@@ -60,8 +77,8 @@ $clearItems += @('Истёкшие / истекающие документы','�
 $clear = "Без событий: $($clearItems.Count) из 7"
 $overdueFilter = if ($remainingDays -lt 0) { 'Просрочено 2' } else { 'Просрочено 1' }
 $emptyFilter = if ($remainingDays -eq 0) { 'В ближайшие 7 дней 0' } else { 'Сегодня 0' }
-$allowed = @('Главная','Кадры','Открыть: Сотрудники',$emptyFilter,$overdueFilter,$task,$reminder,$late,
-    $turnover,$overdue,$upcoming,"Закрыть окно «$turnover»","Закрыть окно «$overdue»","Закрыть окно «$upcoming»")
+$allowed = @('Главная','Кадры','Открыть: Сотрудники',$emptyFilter,$overdueFilter,$task,$reminder,$late)
+foreach ($key in $details.Keys) { $allowed += @($key,"Закрыть окно «$($details[$key])»") }
 
 function Find-HomeNode([string]$Label) {
     $condition = [Windows.Automation.PropertyCondition]::new(
@@ -89,7 +106,7 @@ function Wait-HomeNode([string]$Label, [switch]$Gone) {
     } while ($timer.ElapsedMilliseconds -lt 7500)
     throw "Dashboard element mismatch (absent=$Gone): $Label"
 }
-function Assert-HomeText([string[]]$Labels, [switch]$Gone) {
+function Assert-HomeText([string[]]$Labels, [switch]$Gone, [string]$Heading) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         try {
@@ -97,6 +114,10 @@ function Assert-HomeText([string[]]$Labels, [switch]$Gone) {
                 ForEach-Object { $_.Current.Name }
             $joined = ($names -join '') -replace '\s+',''
             $mismatch = @($Labels | Where-Object { $joined.Contains(($_ -replace '\s+','')) -eq [bool]$Gone })
+            # A substring of a longer tile or its close button is not a dialog title.
+            if ($Heading -and ($names -replace '\s+','') -cnotcontains ($Heading -replace '\s+','')) {
+                $mismatch += $Heading
+            }
             if (!$mismatch.Count) { return }
         } catch [Windows.Automation.ElementNotAvailableException] {
             # Text nodes can be replaced while asynchronous data is arriving.
@@ -139,9 +160,16 @@ function Open-Dashboard {
     Invoke-HomeButton 'Главная'
     $null = Wait-HomeNode 'Открыть справку: Главная'
     $null = Wait-HomeNode $chip
-    $null = Wait-HomeNode $turnover
-    $null = Wait-HomeNode $overdue
-    $null = Wait-HomeNode $upcoming
+    foreach ($name in @($turnover,$overdue,$upcoming)) {
+        $node = Wait-HomeNode $name
+        $enabled = !$partialSchedule -or $name -cne $upcoming
+        if ($node.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
+            $node.Current.IsEnabled -ne $enabled) { throw "Dashboard button mismatch (enabled=$enabled): $name" }
+    }
+    if ($partialSchedule) {
+        Wait-HomeNode $zeroUpcoming -Gone
+        Assert-HomeText @('Поступления · Сверено 1 из 1','С начала договоров · 15 000,00 ₽','Проверьте график и сроки')
+    }
     $null = Wait-HomeNode $reminder
     $null = Wait-HomeNode $clear
 }
@@ -151,6 +179,9 @@ function Assert-HomeContract {
     $null = Wait-HomeNode $chip
     Assert-HomeText @('Договор № 00042 · АО «Пример»','Осталось по цене 85 000',
         'Выполнено Нет данных','Принято 40%','Оплачено 15%')
+    if ($partialSchedule) {
+        Assert-HomeText @('Поступления сверены · дата не указана','График утверждён','Без срока · 1')
+    }
 }
 function Assert-StaffReturn {
     $null = Wait-HomeNode 'Открыть справку: Кадры'
@@ -193,10 +224,18 @@ try {
     }
     Write-Host "PASS $Phase $Mode dashboard storage twice expanded and collapsed, both links available"
 
-    foreach ($tile in @($turnover,$upcoming,$overdue)) {
-        $activeClose = "Закрыть окно «$tile»"
+    foreach ($tile in $details.Keys) {
+        $title = $details[$tile]
+        $activeClose = "Закрыть окно «$title»"
         Invoke-HomeButton $tile
-        $null = Wait-HomeNode $activeClose
+        $close = Wait-HomeNode $activeClose
+        if ($partialSchedule) {
+            if (!$close.Current.IsEnabled -or $close.Current.ControlType -ne [Windows.Automation.ControlType]::Button) {
+                throw "Dashboard close button unavailable: $activeClose"
+            }
+            $count = if ($tile -eq $turnover -and !$paidThisMonth) { 0 } else { 1 }
+            Assert-HomeText @("На $($today.ToString('dd.MM.yyyy')) · договоров $count") -Heading $title
+        }
         if ($tile -eq $turnover -and $paidThisMonth) {
             $null = Wait-HomeNode $payment
         } elseif ($tile -eq $turnover -and $Revision -ne '7b8c091e35e9bb99a89747cb716db1156c6fcb54') {
@@ -217,11 +256,11 @@ try {
 
     $null = Wait-HomeNode $task
     Invoke-HomeButton $emptyFilter
-    $null = Wait-HomeNode 'В этой группе нет задач.'
+    $null = Wait-HomeNode $emptyQueue
     Wait-HomeNode $task -Gone
     Invoke-HomeButton $overdueFilter
     $null = Wait-HomeNode $task
-    Wait-HomeNode 'В этой группе нет задач.' -Gone
+    Wait-HomeNode $emptyQueue -Gone
     Write-Host "PASS $Phase $Mode dashboard queue $emptyFilter then $overdueFilter, $lateDays days late"
 
     foreach ($route in @($task,$reminder)) {

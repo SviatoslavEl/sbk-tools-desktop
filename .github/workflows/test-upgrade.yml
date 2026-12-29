@@ -94,6 +94,10 @@ jobs:
         if: steps.installed_update.outcome == 'success'
         shell: powershell
         run: ./scripts/tests/upgrade_balance.ps1 -Revision $env:CANDIDATE_COMMIT
+      - name: Check dashboard input with incomplete and fully dated schedules
+        if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
+        shell: powershell
+        run: ./scripts/tests/upgrade_dashboard_input.ps1
       - name: Recheck the original workspace after the balance probe
         if: ${{ !cancelled() && steps.installed_update.outcome == 'success' }}
         shell: pwsh
