@@ -549,7 +549,7 @@ print(json.dumps(runpy.run_path(sys.argv[1])["inspect_mark"](target)))
     Write-ScanEvent 'extra-switch-pdf' 'pass' $pdf
 }
 
-function Assert-PngMotionPdf($Movement,[string]$Reference,[string]$Target,[string]$ReferenceHash) {
+function Assert-StampMotionPdf($Movement,[string]$Reference,[string]$Target,[string]$ReferenceHash) {
     $checker = @'
 import json, runpy, sys
 from pathlib import Path
@@ -557,11 +557,11 @@ verify = runpy.run_path(sys.argv[1])["stamp_motion"]
 print(json.dumps(verify(Path(sys.argv[2]), Path(sys.argv[3]))))
 '@
     $result = $checker | python -I -B - (Join-Path $PSScriptRoot 'upgrade_scanner.py') $Reference $Target
-    if ($LASTEXITCODE -ne 0 -or !$result) { throw 'Independent PNG movement verification failed' }
+    if ($LASTEXITCODE -ne 0 -or !$result) { throw 'Independent stamp movement verification failed' }
     $pdf = $result | ConvertFrom-Json
     $point = $Movement.method
     $detail = @{ input=$Movement; file=$pdf }
-    Write-ScanEvent "extra-motion-pdf-$point" 'observed' $detail
+    Write-ScanEvent "extra-motion-raster-$point" 'observed' $detail
     if ($pdf.reference.sha256 -ne $ReferenceHash -or !$pdf.singleMove) {
         throw "Changed reference or wrong PDF displacement after $point (delta=$($pdf.deltaX))"
     }
@@ -612,7 +612,7 @@ function Test-PngMotion([switch]$Reference) {
     Invoke-ScanDialog 'Сохранить PDF' $saveTitle 'Save' $added
     $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
     $null = Wait-ScanNode $added $textKind
-    Assert-PngMotionPdf $first $baseline $added $priorHash
+    Assert-StampMotionPdf $first $baseline $added $priorHash
     Assert-ExtraInputs
 
     # A new, unmodified PNG starts one step to the right of the saved
@@ -635,7 +635,7 @@ function Test-PngMotion([switch]$Reference) {
     Invoke-ScanDialog 'Сохранить ещё одну версию' $saveTitle 'Save' $switched
     $null = Wait-ScanNode 'Настройки сохранены в PDF' -Seconds 90
     $null = Wait-ScanNode $switched $textKind
-    Assert-PngMotionPdf $next $added $switched $priorHash
+    Assert-StampMotionPdf $next $added $switched $priorHash
 }
 
 function New-ExtraTemplate {
@@ -691,6 +691,10 @@ function Move-StampFromPage([ValidateSet('tab','click')][string]$Method) {
 }
 
 function Test-ExtraMark([ValidateSet('direct','tab','click')][string]$Method = 'direct') {
+    if ($checkStampAutoFocus) {
+        $referencePdf = Join-Path $folder 'Образец.pdf'
+        $referenceDigest = (Get-FileHash -LiteralPath $referencePdf -Algorithm SHA256).Hash
+    }
     Open-ExtraDocument 'Выбрать файл' $inputs[0] @(1,2)
     Select-ExtraTemplate
     Invoke-Scan 'Зафиксировать'
@@ -746,6 +750,9 @@ function Test-ExtraMark([ValidateSet('direct','tab','click')][string]$Method = '
     if ($checkStampAutoFocus -and ($movement.focus.page -or !$movement.afterFocus.stamp -or
         $movement.afterFocus.page -or $movement.afterFocus.target -ne 'stamp')) {
         throw "Stamp lost focus after Shift+Left via $Method"
+    }
+    if ($checkStampAutoFocus) {
+        Assert-StampMotionPdf $movement $referencePdf $target $referenceDigest
     }
     if ($Method -ne 'direct') { return }
     $proof = Read-ExtraResult 'marked'
