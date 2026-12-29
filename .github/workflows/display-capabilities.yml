@@ -6,6 +6,7 @@ on:
       - ".github/workflows/display-capabilities.yml"
       - "scripts/tests/probe_windows_scaling.ps1"
       - "scripts/tests/upgrade_layout.ps1"
+      - "scripts/tests/upgrade_dashboard_layout.ps1"
 permissions:
   actions: read
   contents: read

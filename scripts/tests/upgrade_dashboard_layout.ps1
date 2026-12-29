@@ -30,6 +30,20 @@ $turnoverLabel = if ($monthPaid) { 'Поступило за месяц · 15 000
 $overdueLabel = 'Просрочено · 25 000,00 ₽'
 $upcomingLabel = 'К получению за 30 дней · 0,00 ₽'
 $customize = 'Настроить главную'
+# The second instalment in upgrade_fixture has no known due date. Test the
+# button's exact accessible name separately from the shorter dialog title.
+$partialSchedule = $Revision -eq 'ca05dbd962279c3baf4e148870d4f344938befc5'
+$titles = @{}
+$titles[$customize] = $customize
+$turnoverTitle = $turnoverLabel
+$overdueTitle = $overdueLabel
+if ($partialSchedule) {
+    $turnoverLabel += ' · по журналу'
+    $overdueLabel += ' · по известным срокам'
+    $upcomingLabel = 'К получению за 30 дней · Нет расчёта'
+}
+$titles[$turnoverLabel] = $turnoverTitle
+$titles[$overdueLabel] = $overdueTitle
 $popupBody = [ordered]@{}
 $popupBody[$customize] = @('Карточки блока «Контроль оплат»','По умолчанию','Отмена','Сохранить')
 if ($monthPaid) {
@@ -41,7 +55,10 @@ if ($monthPaid) {
     $popupBody[$turnoverLabel] = @($emptyTurnover)
 }
 $popupBody[$overdueLabel] = @("00042 · АО «Пример» 15.12.2026 · Расчёт · $lateDays дн. 25 000,00 ₽")
-$popupBody[$upcomingLabel] = @('Нет операций по этому показателю.')
+if (!$partialSchedule) {
+    $popupBody[$upcomingLabel] = @('Нет операций по этому показателю.')
+    $titles[$upcomingLabel] = $upcomingLabel
+}
 $homeChip = if ($Mode -eq 'viewer') { 'Режим просмотра. Открыть настройки доступа' } else { 'Режим редактора. Открыть настройки доступа' }
 
 function Find-DashboardItem([string]$Name) {
@@ -79,7 +96,11 @@ function Wait-DashboardItem([string]$Name, [switch]$Gone) {
 }
 function Get-DashboardBox([string]$Name) {
     $element = Wait-DashboardItem $Name
-    if (!$element.Current.IsEnabled) { throw "Disabled dashboard control: $Name" }
+    $expectedDisabled = $partialSchedule -and $Name -ceq $upcomingLabel
+    if ($element.Current.IsEnabled -eq $expectedDisabled) { throw "Unexpected availability of dashboard control: $Name" }
+    if ($expectedDisabled -and $element.Current.ControlType -ne [Windows.Automation.ControlType]::Button) {
+        throw "Expected a disabled forecast button: $Name"
+    }
     $bounds = Read-LayoutBox $element $homeFrame
     if (!$bounds.visible -or $bounds.x -lt 0 -or $bounds.y -lt 0 -or
         ($bounds.x + $bounds.w) -gt $homeFrame.Client[0] -or
@@ -104,7 +125,7 @@ function Test-DashboardGroup([string[]]$Names) {
     return $boxes
 }
 function Invoke-DashboardPopupCommand([string]$Name) {
-    if (!$popupBody.Contains($Name) -and $Name -notin @($popupBody.Keys | ForEach-Object { "Закрыть окно «$_»" })) {
+    if (!$popupBody.Contains($Name) -and $Name -notin @($titles.Values | ForEach-Object { "Закрыть окно «$_»" })) {
         throw "Unexpected popup command: $Name"
     }
     $item = Wait-DashboardItem $Name
@@ -132,8 +153,12 @@ $measurement = [ordered]@{
 try {
     $null = Wait-LayoutNode 'Открыть справку: Главная'
     $measurement.controls = Test-DashboardGroup @($homeChip,'Открыть сводку',$customize,$turnoverLabel,$overdueLabel,$upcomingLabel)
+    if ($partialSchedule) {
+        $null = Wait-DashboardItem 'Проверьте график и сроки'
+        $measurement.disabled = $upcomingLabel
+    }
     foreach ($title in $popupBody.Keys) {
-        $close = "Закрыть окно «$title»"
+        $close = "Закрыть окно «$($titles[$title])»"
         $null = Wait-DashboardItem $close -Gone
         try {
             Invoke-DashboardPopupCommand $title
