@@ -417,7 +417,9 @@ jobs:
             throw 'WebView2 Fixed Runtime executable is missing'
           }
       - name: Stage pinned LibreOffice runtime
-        run: python scripts/stage_libreoffice.py --target $env:TARGET
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/stage_libreoffice.py --target $env:TARGET --allow-verified-windows-backup
       - name: Exercise offline PDF, DOCX, OCR, LibreOffice and facsimile before packaging
         shell: bash
         run: |

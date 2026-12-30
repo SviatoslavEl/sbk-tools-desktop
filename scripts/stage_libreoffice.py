@@ -114,13 +114,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Stage pinned LibreOffice runtime")
     parser.add_argument("--target", required=True, choices=PACKAGES)
     parser.add_argument("--output", type=Path, default=Path("src-tauri/runtime-resources/resources"))
+    parser.add_argument("--allow-verified-windows-backup", action="store_true")
     args = parser.parse_args()
     url, expected = PACKAGES[args.target]
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="sbk-libreoffice-") as temporary_name:
         temporary = Path(temporary_name)
         package = temporary / Path(url).name
-        download_verified(url, package, expected)
+        try:
+            download_verified(url, package, expected)
+        except subprocess.CalledProcessError:
+            if not (args.allow_verified_windows_backup and args.target == "x86_64-pc-windows-msvc"
+                    and platform.system() == "Windows"):
+                raise
+            from restore_windows_office import restore
+
+            print("TDF download failed. Checking the pinned Windows office backup.", flush=True)
+            restore(args.output, expected)
+            return
         if args.target.endswith("apple-darwin"):
             mount = temporary / "mount"
             mount.mkdir()
