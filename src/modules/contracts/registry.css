@@ -87,4 +87,12 @@
 .contract-payments-compact .metric-grid { grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr)); margin-block:10px }
 .contract-payments-compact .metric-grid strong { font-size:14px; font-variant-numeric:tabular-nums }
 
-.registry-payment-dates { display:grid; gap:2px; margin-top:4px; white-space:normal; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.registry-module .registry-contracts-table[data-pin-identifier] .status + .registry-payment-dates {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  white-space: normal;
+  overflow-wrap: normal;
+  font-variant-numeric: tabular-nums;
+}
+.registry-payment-dates strong { overflow-wrap: anywhere; }

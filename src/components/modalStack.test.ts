@@ -45,6 +45,7 @@ class ElementStub {
 }
 
 class DocumentStub {
+  readonly defaultView = new EventTarget();
   activeElement: ElementStub | null = null;
   readonly body = new ElementStub(this, "body", false);
   readonly documentElement = new ElementStub(this, "document-element", false);
@@ -83,6 +84,30 @@ function fixture() {
 }
 
 describe("shared modal stack", () => {
+  it("restores only a lost focus in the top dialog on window activation", () => {
+    const { document, layer } = fixture();
+    const parent = layer("payments");
+    parent.last.focus();
+    const child = layer("payment-details");
+    child.last.focus();
+    const activate = () => document.defaultView.dispatchEvent(new Event("focus"));
+    document.activeElement = document.body;
+    activate();
+    expect(document.activeElement).toBe(child.last);
+    child.first.focus();
+    document.events = [];
+    activate();
+    expect(document.events).toEqual([]);
+    child.dispose();
+    document.activeElement = document.body;
+    activate();
+    expect(document.activeElement).toBe(parent.last);
+    parent.dispose();
+    document.activeElement = document.body;
+    activate();
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("keeps a new top visible when a focus callback synchronously opens a nested portal", () => {
     const { document, layer } = fixture();
     let nested: ReturnType<typeof layer> | undefined, opening = false;

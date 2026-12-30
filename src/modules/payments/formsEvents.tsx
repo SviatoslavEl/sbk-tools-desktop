@@ -1,11 +1,11 @@
 import { contractLabel } from "./contractLabel";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { isDate } from "./calendar";
-import { validatePlan } from "./engine";
+import { calculatePayments, validatePlan } from "./engine";
 import { checkOpeningAllocations, openingBudget } from "./invariants";
 import { formatMoney, weightedParts } from "./money";
 import { isAcceptance } from "./obligations";
-import { reconcilePlan } from "./terms";
+import { needsRecheck, reconcilePlan } from "./terms";
 import {
   AttachmentField,
   EditorModal,
@@ -786,10 +786,24 @@ export function OpeningDialog({ result, token, commit, onClose }: EditorProps) {
 
 export function ReconcileDialog({ token, result, snapshot, commit, onClose }: EditorProps) {
   const old = result.plan.legacy;
-  const [confirmed, confirm] = useState(result.plan.reconciled);
+  const repeat = needsRecheck(result.plan, snapshot.date, result.checkedThrough);
+  const pending = result.plan.pendingReconciliations ?? [];
+  const [confirmed, confirm] = useState(result.plan.reconciled && !repeat);
   const [asOf, setAsOf] = useState(old?.asOf || "");
-  const [date, setDate] = useState(result.plan.reconciledAt || (old?.paidAmount ? "" : snapshot.date));
+  const [date, setDate] = useState(repeat ? snapshot.date : result.plan.reconciledAt || (old?.paidAmount ? "" : snapshot.date));
+  const rechecking = repeat || pending.includes(date);
+  const selected = useMemo(() => {
+    if (!rechecking || !isDate(date) || date > snapshot.date || asOf !== (old?.asOf || "")) return;
+    if (date === snapshot.date) return result;
+    return calculatePayments([result.record], snapshot.operations, { date, from: date, to: date }).contracts[0];
+  }, [rechecking, date, snapshot, result, asOf, old?.asOf]);
+
+  function selectDate(day: string) {
+    if (day !== date && (repeat || pending.includes(day))) confirm(false);
+    setDate(day);
+  }
   async function save() {
+    invariant(!rechecking || confirmed, "Проверьте новую сумму и подтвердите сверку или закройте окно.");
     invariant(!confirmed || !old?.paidAmount || isDate(asOf), "Укажите дату входящего сальдо.");
     invariant(!confirmed || (isDate(date) && date <= snapshot.date), "Укажите дату сверки не позже даты отчёта.");
     invariant(!confirmed || !old?.paidAmount || date >= asOf, "Дата сверки не может быть раньше даты сальдо.");
@@ -809,6 +823,22 @@ export function ReconcileDialog({ token, result, snapshot, commit, onClose }: Ed
       onSave={save}
       onClose={onClose}
     >
+      {pending.length > 0 && (
+        <label>
+          Ждут повторной сверки
+          <select value={pending.includes(date) ? date : ""} onChange={(e) => selectDate(e.target.value)}>
+            <option disabled value="">Выберите дату ({pending.length})</option>
+            {pending.map((day) => <option key={day} value={day}>{dateText(day)}</option>)}
+          </select>
+        </label>
+      )}
+      {rechecking && (
+        <div className="pc-note" role="status">
+          Нужна повторная сверка. {selected?.paidKnown && (
+            <>На {dateText(date)} оплачено {formatMoney(selected.paid, selected.currency)}.</>
+          )}
+        </div>
+      )}
       {old && (
         <div className="pc-box pc-stack">
           <strong>
@@ -844,7 +874,7 @@ export function ReconcileDialog({ token, result, snapshot, commit, onClose }: Ed
           required={confirmed}
           type="date"
           value={date}
-          onChange={(e) => setDate(e.target.value)}
+          onChange={(e) => selectDate(e.target.value)}
           min={confirmed && old?.paidAmount ? asOf || undefined : undefined}
           max={snapshot.date}
         />

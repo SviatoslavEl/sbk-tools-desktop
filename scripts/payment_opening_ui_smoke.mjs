@@ -71,13 +71,45 @@ async function exercise(editor, data) {
     await page.locator(".pay-contract-register").getByRole("button", { name: /00042/ }).click();
     await overview.waitFor();
   };
-  const checkCutoff = async () => {
+  const checkDraftFilters = async checked => {
+    const before = await state();
+    const remarks = button("Есть замечания");
+    const unchecked = button("Без сверки поступлений");
+    const rows = page.locator(".pay-contract-register tbody tr");
+    const verify = async (withRemarks, withoutCheck) => {
+      assert.equal(await remarks.getAttribute("aria-pressed"), String(withRemarks));
+      assert.equal(await unchecked.getAttribute("aria-pressed"), String(withoutCheck));
+      if (checked && withoutCheck) {
+        assert.equal(await rows.count(), 0);
+        await page.getByText(/^Нет договоров\. Измените отбор/).waitFor();
+      } else {
+        assert.equal(await rows.count(), 1);
+        const row = await content(rows);
+        assert.match(row, /00042/);
+        assert.match(row, /Графиквчерновике/);
+        assert.match(row, checked ? /Поступлениясвереныпо30\.11\.2026/ : /Непроверенос01\.12\.2026по28\.12\.2026/);
+      }
+    };
+    await verify(false, false);
+    await remarks.click();
+    await verify(true, false);
+    await unchecked.click();
+    await verify(true, true);
+    await remarks.click();
+    await verify(false, true);
+    await unchecked.click();
+    await verify(false, false);
+    assert.deepEqual(await state(), before);
+    console.log("OK — фильтры замечаний и сверки на черновике", editor ? "редактор" : "просмотр", checked ? cutoff : today);
+  };
+  const checkCutoff = async ({ draft = false } = {}) => {
     await register();
     const dates = page.locator(".pay-filters input");
     await dates.first().fill(cutoff);
     await dates.nth(1).fill("2026-11-01");
     await dates.nth(2).fill(cutoff);
     await button("На сегодня").waitFor();
+    if (draft) await checkDraftFilters(true);
     await button("Сводка").click();
     const summary = await content(page.locator(".pay-root"));
     assert.match(summary, /Сверено1из1/);
@@ -99,6 +131,7 @@ async function exercise(editor, data) {
     await button("На сегодня").click();
     await dates.nth(2).fill(today);
     await dates.nth(1).fill("2026-12-01");
+    if (draft) await checkDraftFilters(false);
     await openRegisterCard();
   };
   try {
@@ -146,7 +179,7 @@ async function exercise(editor, data) {
       for (const name of ["Открыть условия", "Сверить поступления", "Внести оплату", "Распределить входящее сальдо"]) {
         assert.equal(await button(name, card).count(), 0);
       }
-      await checkCutoff();
+      await checkCutoff({ draft: true });
       assert.deepEqual(await state(), before);
       assert.deepEqual(errors, []);
       console.log("OK — режим просмотра, даты и суммы, отсутствие изменений");
@@ -186,7 +219,7 @@ async function exercise(editor, data) {
     assert.match(await content(card), /Входящеесальдона30\.11\.2026/);
     await button("Расчёт", card).click();
     assert.ok((await content(card.locator(".pc-calc"))).includes("Оплаченосначаладоговора" + openingAmount));
-    await checkCutoff();
+    await checkCutoff({ draft: true });
     const draft = { ...seed, ...await state() };
     assert.equal(draft.ledger.operations.length, 0);
     console.log("OK — перенос, валюта, черновик, сверка, повторный вход и срез на 30.11");
@@ -237,6 +270,9 @@ async function exercise(editor, data) {
     await button("На сегодня").click();
     await openRegisterCard();
     await button("Сверить поступления", card).click();
+    await dialog.getByLabel("Дата сверки").fill("2026-12-25");
+    await save("Сохранить");
+    await button("Сверить поступления", card).click();
     await dialog.getByLabel("Дата сверки").fill(today);
     await save("Сохранить");
     await page.reload();
@@ -283,6 +319,56 @@ async function exercise(editor, data) {
     assert.equal((await state()).ledger.operations.length, 3);
     assert.deepEqual(errors, []);
     console.log("OK — заполнение по выписке и возврат за октябрь без двойного учёта");
+
+    await register();
+    await button("Платежи").click();
+    await button("Импорт XLSX / CSV").click();
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button("Выбрать файл", dialog).click()]);
+    await chooser.setFiles({
+      name: "recheck.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from([
+        "Дата;Сумма;ID договора;№ документа",
+        "20.12.2026;13000;" + record.id + ";123",
+        "26.12.2026;5000;" + record.id + ";124",
+      ].join("\r\n")),
+    });
+    await button("Записать операции (2)", dialog).click();
+    await button("Записать", dialog).click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.reload();
+    await button("Договоры и этапы").click();
+    await openRegisterCard();
+    assert.match(await content(overview), /Нужнаповторнаясверка/);
+    await button("Сверить поступления", card).click();
+    assert.equal(await dialog.getByLabel("Дата сверки").inputValue(), today);
+    assert.match(await content(dialog), /оплачено78000,00₽/);
+    const consent = dialog.getByLabel(/Проверил все поступления/);
+    assert.equal(await consent.isChecked(), false);
+    await consent.check();
+    await save("Сохранить");
+    await page.reload();
+    await button("Договоры и этапы").click();
+    await openRegisterCard();
+    assert.match(await content(overview), /Поступлениясвереныпо28\.12\.2026/);
+    await button("Сверить поступления", card).click();
+    await dialog.getByLabel("Ждут повторной сверки").selectOption("2026-12-25");
+    assert.equal(await dialog.getByLabel("Дата сверки").inputValue(), "2026-12-25");
+    assert.equal(await consent.isChecked(), false);
+    assert.match(await content(dialog), /оплачено73000,00₽/);
+    await consent.check();
+    await save("Сохранить");
+    await page.reload();
+    await button("Договоры и этапы").click();
+    await openRegisterCard();
+    assert.match(await content(overview), /Поступлениясвереныпо28\.12\.2026/);
+    await register();
+    await page.locator(".pay-filters input").first().fill("2026-12-25");
+    await openRegisterCard();
+    assert.match(await content(overview), /Поступлениясвереныпо25\.12\.2026/);
+    await checkCutoff();
+    assert.deepEqual(errors, []);
+    console.log("OK — поздний импорт, независимые суммы на две даты, повторные сверки и сохранение ноябрьского среза");
     return draft;
   } catch (error) {
     console.error(errors, await (await dialog.isVisible() ? dialog : page.locator("body")).innerText());

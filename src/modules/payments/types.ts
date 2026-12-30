@@ -107,6 +107,7 @@ export interface Legacy {
 export interface PaymentPlan {
   reconciledAt?: string;
   priorReconciliations?: string[];
+  pendingReconciliations?: string[];
   versions: Terms[];
   documents: Basis[];
   reconciled: boolean;
@@ -154,6 +155,7 @@ export interface Audit {
   action: string;
   batchId?: string;
   ids?: string[];
+  prior?: Operation[];
 }
 export interface Ledger {
   timeZone?: string;

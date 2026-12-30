@@ -307,35 +307,36 @@ fn absent_pins_are_allowed_only_in_a_readable_existing_backup_directory() {
     fs::remove_dir_all(root).unwrap();
 }
 
+const NARROW_BUDGETS: [BackupLimits; 6] = [
+    BackupLimits {
+        entries: 1,
+        ..BACKUP_LIMITS
+    },
+    BackupLimits {
+        file_bytes: 1,
+        ..BACKUP_LIMITS
+    },
+    BackupLimits {
+        unpacked_bytes: 1,
+        ..BACKUP_LIMITS
+    },
+    BackupLimits {
+        manifest_bytes: 1,
+        ..BACKUP_LIMITS
+    },
+    BackupLimits {
+        archive_bytes: 1,
+        ..BACKUP_LIMITS
+    },
+    BackupLimits {
+        compression_ratio: 1,
+        ..BACKUP_LIMITS
+    },
+];
+
 #[test]
 fn every_backup_budget_rejects_creation_before_publication() {
-    let limits = [
-        BackupLimits {
-            entries: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            file_bytes: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            unpacked_bytes: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            manifest_bytes: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            archive_bytes: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            compression_ratio: 1,
-            ..BACKUP_LIMITS
-        },
-    ];
-    for (index, limit) in limits.into_iter().enumerate() {
+    for (index, limit) in NARROW_BUDGETS.into_iter().enumerate() {
         let (root, workspace) = fixture(&format!("budget-{index}"));
         assert!(
             create_backup_with_limits(&workspace, Some("staff".into()), limit).is_err(),
@@ -361,32 +362,7 @@ fn generated_backup_passes_the_same_gate_used_by_verify_and_restore() {
     let path = Path::new(&backup.path);
     validate_backup_container(path).unwrap();
     // The identical container is rejected consistently for each narrower budget.
-    for limit in [
-        BackupLimits {
-            entries: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            file_bytes: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            unpacked_bytes: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            manifest_bytes: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            archive_bytes: 1,
-            ..BACKUP_LIMITS
-        },
-        BackupLimits {
-            compression_ratio: 1,
-            ..BACKUP_LIMITS
-        },
-    ] {
+    for limit in NARROW_BUDGETS {
         assert!(validate_backup_container_with_limits(path, limit).is_err());
     }
     drop(workspace);

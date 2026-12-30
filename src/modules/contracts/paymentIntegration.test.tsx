@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { controlExample } from "../payments/fixture";
 import { currentContracts } from "../payments/current";
+import { defaultPlan, reconcilePlan } from "../payments/terms";
 import type { Ledger } from "../payments/types";
 import { ContractDocumentsEditor, ContractEditor, mergeContractImportUpdate } from "./Contracts";
 import { reconcileContract } from "./SourceReconciliation";
@@ -116,6 +117,51 @@ describe("Связь реестра опыта с журналом", () => {
     expect(contractChecks(c, "2026-12-26").map((x) => x.code)).toEqual(["payment-review"]);
     delete c.payments;
     expect(contractBalance(c)).toEqual({ outstanding: 700_000, overpayment: 0 });
+  });
+
+  it("прошлый остаток берёт входящее сальдо или срез той же даты, но не текущую сумму", () => {
+    const { r, c, records, ledger } = paymentExample();
+    const cutoff = "2026-11-30", intermediate = "2026-12-01", latest = "2026-12-25";
+    Object.assign(c, { amount: 100_000, paidAmount: 50_000, paymentActualDate: "2026-11-25" });
+    const plan = defaultPlan(r);
+    plan.versions[0].approved = true;
+    const opening = reconcilePlan(plan, cutoff, true, cutoff);
+    c.payments = reconcilePlan(reconcilePlan(opening, cutoff, true, intermediate), cutoff, true, latest);
+    c.paidAmount = 60_000;
+    c.paymentActualDate = "2026-12-05";
+    ledger.operations = [{ ...ledger.operations[0], date: c.paymentActualDate, amount: 1_000_000,
+      allocations: [{ id: "later", contractId: r.id, amount: 1_000_000 }] }];
+    const onDay = (day: string) => currentContracts(records, ledger, day)[0].payload;
+    expect(contractBalance(c, cutoff)).toEqual({ outstanding: 50_000, overpayment: 0 });
+    expect(contractBalance(c, intermediate)).toEqual({ outstanding: null, overpayment: null });
+    expect(contractBalance(onDay(intermediate), intermediate)).toEqual({ outstanding: 50_000, overpayment: 0 });
+    expect(contractBalance(onDay(latest), latest)).toEqual({ outstanding: 40_000, overpayment: 0 });
+    expect(contractBalance(onDay(latest), intermediate)).toEqual({ outstanding: null, overpayment: null });
+    expect(contractBalance(onDay(cutoff), latest)).toEqual({ outstanding: null, overpayment: null });
+    // A withdrawn checkpoint can leave only an older confirmation and a newer refund in the card.
+    c.payments.reconciledAt = intermediate;
+    c.payments.pendingReconciliations = [latest];
+    c.paymentActualDate = "2026-11-25";
+    expect(contractBalance(c, intermediate)).toEqual({ outstanding: null, overpayment: null });
+    c.payments.legacy!.replaced = 100_000;
+    expect(contractBalance(c, cutoff)).toEqual({ outstanding: null, overpayment: null });
+  });
+
+  it("погашенный график не подставляет прежнюю дату в ближайший открытый срок", () => {
+    const { r, c, records, ledger } = paymentExample();
+    const date = "2026-12-25";
+    Object.assign(c, { amount: 100_000, paidAmount: 100_000 });
+    const plan = defaultPlan(r);
+    const terms = plan.versions[0];
+    terms.approved = true;
+    const line = terms.lines[0];
+    plan.legacy!.allocations = [{ stageId: terms.stages[0].id, lineId: line.id, amount: line.amount }];
+    c.payments = reconcilePlan(plan, date, true, date);
+    ledger.operations = [];
+    const result = currentContracts(records, ledger, date)[0].payload;
+    expect(result).toMatchObject({ paymentStatus: "Полностью оплачено", paymentPlannedDate: "" });
+    expect(result.payments!.legacy!.paymentPlannedDate).toBe("2026-12-15");
+    expect(c.paymentPlannedDate).toBe("2026-12-15");
   });
 
   it("возврат до нуля не делает карточку непригодной для редактирования", () => {

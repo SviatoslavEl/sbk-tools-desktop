@@ -2,6 +2,7 @@ import { confirmAction } from "../../lib/confirmAction";
 import { refreshRestoredRegistry, useRegistryHistory } from "../contracts/useRegistryHistory";
 import { useDrawerError } from "../../hooks/useDrawerError";
 import { selectableCell } from "../../components/selectableCell";
+import { RegistryListInput } from "../contracts/RegistryListInput";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import { DateFilter } from "../../components/DateFilter";
 import { GroupedNumberInput } from "../../components/GroupedNumberInput";
@@ -2287,66 +2288,13 @@ export function StaffEditor({
                   }
                 />
               </label>
-              <label className="wide">
-                Дополнительные специализации, через запятую
-                <input
-                  value={item.additionalSpecializations.join(", ")}
-                  onChange={(event) =>
-                    update(
-                      "additionalSpecializations",
-                      event.target.value
-                        .split(",")
-                        .map((value) => value.trim())
-                        .filter(Boolean),
-                    )
-                  }
-                />
-              </label>
-              <label className="wide">
-                Ключевые компетенции, через запятую
-                <input
-                  value={item.competencies.join(", ")}
-                  onChange={(event) =>
-                    update(
-                      "competencies",
-                      event.target.value
-                        .split(",")
-                        .map((value) => value.trim())
-                        .filter(Boolean),
-                    )
-                  }
-                />
-              </label>
-              <label className="wide">
-                Отраслевой опыт, через запятую
-                <input
-                  value={item.industries.join(", ")}
-                  onChange={(event) =>
-                    update(
-                      "industries",
-                      event.target.value
-                        .split(",")
-                        .map((value) => value.trim())
-                        .filter(Boolean),
-                    )
-                  }
-                />
-              </label>
-              <label className="wide">
-                Навыки, через запятую
-                <input
-                  value={item.skills.join(", ")}
-                  onChange={(event) =>
-                    update(
-                      "skills",
-                      event.target.value
-                        .split(",")
-                        .map((value) => value.trim())
-                        .filter(Boolean),
-                    )
-                  }
-                />
-              </label>
+              <RegistryListInput label="Дополнительные специализации" values={item.additionalSpecializations}
+                onChange={items => update("additionalSpecializations", items)} />
+              <RegistryListInput label="Ключевые компетенции" values={item.competencies}
+                onChange={items => update("competencies", items)} />
+              <RegistryListInput label="Отраслевой опыт" values={item.industries}
+                onChange={items => update("industries", items)} />
+              <RegistryListInput label="Навыки" values={item.skills} onChange={items => update("skills", items)} />
               <label>
                 Город / страна
                 <input

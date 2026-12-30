@@ -187,7 +187,7 @@ export function Register({ snapshot: s, selected, select, open, pay }: RowProps)
                   </td>
                   <td className="pay-register-action">
                     <button className="pay-text" onClick={() => open(c.id)}>
-                      {c.action || "Открыть"}
+                      {c.action && c.action !== c.reconciliationStatus ? c.action : "Открыть"}
                     </button>
                     {pay && !c.excluded && (
                       <button className="secondary" onClick={() => pay(c.id)}>

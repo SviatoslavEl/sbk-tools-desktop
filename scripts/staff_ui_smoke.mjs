@@ -409,16 +409,34 @@ async function run(editor) {
       assert.equal(await email.getAttribute("aria-invalid"),"false");
       assert.equal(await email.inputValue(),"qa@example.test");
     },fill("qa@example.test"));
+    const lists = {
+      additionalSpecializations: "Дополнительные специализации", competencies: "Ключевые компетенции",
+      industries: "Отраслевой опыт", skills: "Навыки",
+    };
+    const listInput = name => card.getByLabel(name + ", через запятую", { exact:true });
+    for (const name of Object.values(lists)) {
+      const field = listInput(name);
+      await check(field, "набрать два значения и проверить разделитель", async () => {
+        assert.equal(await field.inputValue(), "React, SQL");
+      }, async input => {
+        await input.fill("");
+        await input.pressSequentially("React, ");
+        assert.equal(await input.inputValue(), "React, ");
+        await input.pressSequentially("SQL");
+      });
+    }
     await check(save,"сохранить и заново прочитать сотрудника", async () => {
       await hidden(card);
       const saved = await read();
       assert.equal(saved.length,2);
       assert.equal(saved[1].payload.email,"qa@example.test");
+      for (const key of Object.keys(lists)) assert.deepEqual(saved[1].payload[key], ["React", "SQL"]);
       assert.deepEqual(saved[0],data[0]);
     });
     await page.reload();
     await ready();
     await open("qa@example.test");
+    for (const name of Object.values(lists)) assert.equal(await listInput(name).inputValue(), "React, SQL");
     await check(close,"закрыть карточку без изменений",() => hidden(card));
     await check(btn(toolbar,"Добавить человека"),"пустая карточка",async () => {
       await card.waitFor();
@@ -481,6 +499,34 @@ async function run(editor) {
     });
     const before = await read();
     await open("2028-02-29");
+    const remove = btn(card, "Удалить документ CISSP");
+    const respond = accept => async control => {
+      const [message] = await Promise.all([
+        page.waitForEvent("dialog", { timeout: 5000 }).then(async prompt => {
+          const question = prompt.message();
+          if (accept) await prompt.accept();
+          else await prompt.dismiss();
+          assert.equal(prompt.type(), "confirm");
+          return question;
+        }),
+        control.click(),
+      ]);
+      assert.match(message, /Удалить запись «CISSP»/);
+    };
+    await check(remove, "отмена удаления сохраняет сертификат с вложением", async () => {
+      assert.equal(await expiry.inputValue(), "2028-02-29");
+      assert.match(await card.innerText(), /qa-proof\.pdf/);
+      assert.deepEqual(await read(), before);
+    }, respond(false));
+    await check(remove, "подтверждение меняет лишь несохранённую карточку", async () => {
+      await hidden(remove);
+      assert.deepEqual(await read(), before);
+    }, respond(true));
+    await page.reload();
+    await ready();
+    await showCerts();
+    await open("2028-02-29");
+    assert.match(await card.innerText(), /qa-proof\.pdf/);
     await check(expiry,"продлить сертификат, не подменяя прежний документ",async () => {
       assert.equal(await expiry.inputValue(),"2030-10-25");
       assert.match(await card.innerText(), /Продление сохранится как новая версия/);

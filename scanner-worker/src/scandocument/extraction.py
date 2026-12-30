@@ -39,14 +39,6 @@ NS_WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 CELL_REFERENCE = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})\Z")
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _validate_source(path: Path) -> tuple[int, bytes]:
     # Extraction uses the streaming snapshot below; retain this probe for callers.
     if not path.is_file():

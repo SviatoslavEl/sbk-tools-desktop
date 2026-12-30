@@ -3,7 +3,14 @@ import { originalLines, summarize } from "./engine";
 import { ageIndex } from "./series";
 import type { ContractResult, LineResult, Snapshot } from "./types";
 
-export const quickLabels = ["Просрочено", "Срок на неделе", "Ждём подпись", "Принято без счёта", "На сверку"] as const;
+export const quickLabels = [
+  "Просрочено",
+  "Срок на неделе",
+  "Ждём подпись",
+  "Принято без счёта",
+  "Без сверки поступлений",
+  "Есть замечания",
+] as const;
 export type Quick = (typeof quickLabels)[number];
 export type Filter = { performer: string; customer: string; manager: string; quick: Quick[]; currency: string };
 export const initialFilter: Filter = { performer: "", customer: "", manager: "", quick: [], currency: "" };
@@ -50,7 +57,9 @@ export function matches(c: ContractResult, filter: Filter, date: string) {
               l.parts.some((part) => c.stages.some((st) => st.id === part.stageId && st.accepted > 0)),
           )
         );
-      case "На сверку":
+      case "Без сверки поступлений":
+        return !c.excluded && !c.receiptsChecked;
+      case "Есть замечания":
         return c.needsReview || c.unallocated > 0;
     }
   });

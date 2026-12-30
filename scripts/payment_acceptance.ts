@@ -18,6 +18,7 @@ import {
   suggestAllocations,
 } from "../src/modules/payments/PaymentDialog";
 import { prepareChange } from "../src/modules/payments/store";
+import { reconcilePlan } from "../src/modules/payments/terms";
 import type { Change, ContractRecord, Ledger, Operation } from "../src/modules/payments/types";
 
 const dir = process.env.SBK_PAYMENT_CASE;
@@ -31,12 +32,14 @@ const checks = [
   ["04-corrected", 95_000, 0, 5_000, 4],
   ["05-reversed", 15_000, 25_000, 60_000, 5],
 ] as const;
+// The journal update and explicit approval are separate transactions.
+const revisionFor = (index: number) => index * 2 + 1;
 type Saved = { record: ContractRecord; ledger: Ledger };
 
 function verify(state: Saved, index: number) {
   const [name, paid, left1, left2, expectedCount] = checks[index];
   const { record, ledger } = state;
-  assert.equal(ledger.revision, index + 1);
+  assert.equal(ledger.revision, revisionFor(index));
   assert.equal(ledger.operations.length, expectedCount);
   assert.equal(record.payload.paidAmount, paid);
   assert.equal(record.payload.customerCompanyId, "demo-customer");
@@ -98,6 +101,18 @@ function verify(state: Saved, index: number) {
   return report;
 }
 
+function verifyPending({ record, ledger }: Saved, index: number) {
+  const [, paid, , , count] = checks[index];
+  assert.equal(ledger.revision, revisionFor(index) - 1);
+  assert.equal(ledger.operations.length, count);
+  const snapshot = calculatePayments([record], ledger.operations, query);
+  const c = snapshot.contracts[0];
+  assert.equal(c.paid, paid * 100);
+  assert.equal(c.paidPct, null);
+  assert.equal(c.receiptsChecked, false);
+  assert.match(buildPaymentWorkbook({ snapshot, mode: "full", hidden: false }).coverage, /Сверено 0 из 1/);
+}
+
 function prepare() {
   const record = controlExample().records[0];
   const data = record.payload;
@@ -149,7 +164,7 @@ function prepare() {
     companies,
     requests: [] as ReturnType<typeof prepareChange>[],
   };
-  function post(change: Change) {
+  function commit(change: Change) {
     const req = prepareChange("isolated", [state.record], state.ledger, change, query.date);
     seed.requests.push(req);
     state = {
@@ -160,7 +175,18 @@ function prepare() {
         operations: [...state.ledger.operations, ...req.operations],
       },
     };
-    verify(state, state.ledger.revision - 1);
+  }
+  function post(change: Change) {
+    commit(change);
+    if (change.operations?.length) {
+      verifyPending(state, state.ledger.revision / 2);
+      const currentPlan = state.record.payload.payments!;
+      commit({
+        action: "Сверены поступления",
+        plans: { [record.id]: reconcilePlan(currentPlan, currentPlan.legacy?.asOf ?? "", true, query.date) },
+      });
+    }
+    verify(state, (state.ledger.revision - 1) / 2);
   }
   post({ plans: { [record.id]: plan }, action: "Этапы и график" });
   const current = () => calculatePayments([state.record], state.ledger.operations, query).contracts[0];
@@ -217,12 +243,14 @@ if (!existsSync(reopened)) {
   writeFileSync(join(dir, "case.json"), JSON.stringify(seed), { flag: "wx", mode: 0o600 });
 } else {
   const states: Saved[] = JSON.parse(readFileSync(reopened, "utf8"));
-  assert.equal(states.length, checks.length);
+  assert.equal(states.length, revisionFor(checks.length - 1));
   const reports = join(dir, "reports");
   mkdirSync(reports);
-  states.forEach((state, i) => {
-    const report = verify(state, i);
-    writeFileSync(join(reports, checks[i][0] + ".json"), JSON.stringify(report), { flag: "wx", mode: 0o600 });
+  checks.forEach(([name], i) => {
+    const current = revisionFor(i) - 1;
+    if (i > 0) verifyPending(states[current - 1], i);
+    const report = verify(states[current], i);
+    writeFileSync(join(reports, name + ".json"), JSON.stringify(report), { flag: "wx", mode: 0o600 });
   });
   const saved = states.at(-1)!;
   for (const [day, expected] of [

@@ -160,6 +160,30 @@ function coreKey(op: Operation) {
 function fallback(op: Operation, contractId: string) {
   return JSON.stringify([coreKey(op), contractId]);
 }
+function assignedContracts(op: Operation) {
+  const ids = new Set(op.allocations.map((part) => part.contractId));
+  for (const revision of op.history ?? []) for (const part of revision.allocations) ids.add(part.contractId);
+  return ids;
+}
+
+// Only historical balances need the raw ledger. Include former assignments so
+// that operationsAt can reconstruct the correct split at the requested date.
+function historicalJournal(operations: Operation[]) {
+  const byContract = new Map<string, Operation[]>();
+  const seen = new Set<string>();
+  for (const op of operations) {
+    // Preserve the engine's first-confirmed-wins rule on legacy duplicate IDs.
+    if (seen.has(op.id)) return () => operations;
+    seen.add(op.id);
+    for (const id of assignedContracts(op)) {
+      const group = byContract.get(id);
+      if (group) group.push(op);
+      else byContract.set(id, [op]);
+    }
+  }
+  return (id: string) => byContract.get(id) ?? [];
+}
+
 function duplicateIndex(operations: Operation[]) {
   const ids = new Set<string>();
   const imported = new Map<string, Operation[]>();
@@ -179,9 +203,7 @@ function duplicateIndex(operations: Operation[]) {
     }
     // Older and manual receipts have no source fingerprint. Retain every
     // known contract of a split receipt, including previous assignments.
-    const contracts = new Set(op.allocations.map((a) => a.contractId));
-    for (const revision of op.history ?? []) for (const part of revision.allocations) contracts.add(part.contractId);
-    for (const id of contracts) remember(legacy, fallback(op, id), op);
+    for (const id of assignedContracts(op)) remember(legacy, fallback(op, id), op);
   };
   operations.filter((op) => !op.cancelled && !op.refundOf).forEach(add);
   return {
@@ -269,15 +291,15 @@ function allocationFor(c: ContractResult, p: Imported, amount: number) {
   };
 }
 
+type BalanceSummary = Pick<ContractResult, "paid" | "paidKnown" | "receiptsChecked" | "currency" | "reconciliationStatus">;
+
 export function previewStatement(options: ImportOptions): PreviewRow[] {
   const { rows, header, mapping, mode, source, account, ledger, snapshot, inns, choices, replace, skip } = options;
   const match = matchingContracts(snapshot.contracts, inns);
-  const duplicates = duplicateIndex(ledger.operations);
+  let duplicates: ReturnType<typeof duplicateIndex> | undefined;
+  let journal: ReturnType<typeof historicalJournal> | undefined;
   const balances = new Map<string, number>(),
-    summaries = new Map<
-      string,
-      Pick<ContractResult, "paid" | "paidKnown" | "receiptsChecked" | "currency" | "reconciliationStatus">
-    >();
+    summaries = new Map<string, BalanceSummary>();
   const results: PreviewRow[] = [];
   for (let index = header + 1; index < rows.length; index++) {
     const raw = rows[index];
@@ -347,16 +369,19 @@ export function previewStatement(options: ImportOptions): PreviewRow[] {
       continue;
     }
     if (mode === "balances") {
-      const key = JSON.stringify([c.id, date]);
-      if (!summaries.has(key)) {
-        const { paid, paidKnown, receiptsChecked, currency, reconciliationStatus } = calculatePayments(
-          [c.record],
-          ledger.operations,
-          { date, from: date, to: date },
-        ).contracts[0];
-        summaries.set(key, { paid, paidKnown, receiptsChecked, currency, reconciliationStatus });
+      let summary: BalanceSummary = c;
+      if (date !== snapshot.date) {
+        const key = JSON.stringify([c.id, date]);
+        if (!summaries.has(key)) {
+          journal ??= historicalJournal(ledger.operations);
+          const { paid, paidKnown, receiptsChecked, currency, reconciliationStatus } = calculatePayments(
+            [c.record], journal(c.id), { date, from: date, to: date },
+          ).contracts[0];
+          summaries.set(key, { paid, paidKnown, receiptsChecked, currency, reconciliationStatus });
+        }
+        summary = summaries.get(key)!;
       }
-      const { paid, paidKnown, receiptsChecked, currency, reconciliationStatus } = summaries.get(key)!;
+      const { paid, paidKnown, receiptsChecked, currency, reconciliationStatus } = summary;
       if (currency !== row.currency) {
         row.reason = "Проверьте валюту договора на " + dateText(date) + ".";
         continue;
@@ -402,6 +427,7 @@ export function previewStatement(options: ImportOptions): PreviewRow[] {
       continue;
     }
     op.fingerprint = JSON.stringify([fallback(op, c.id), ref(p.assignment), ref(p.invoice)]);
+    duplicates ??= duplicateIndex(ledger.operations);
     const reason = duplicates.check(op);
     if (reason) {
       row.status = "Возможный дубль";

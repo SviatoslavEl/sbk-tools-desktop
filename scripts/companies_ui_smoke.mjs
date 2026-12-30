@@ -713,7 +713,7 @@ async function run(editor) {
         getSelection().removeAllRanges();
         getSelection().addRange(range);
       }, companies[0].inn);
-      await page.keyboard.press("Control+c");
+      await page.keyboard.press("ControlOrMeta+c");
       const copy = await page.evaluate(() => navigator.clipboard.readText());
       assert.equal(copy, companies[0].inn);
       await check(search, "вставить скопированный ИНН, проверить единственную строку", async () => {
@@ -722,7 +722,7 @@ async function run(editor) {
         assert.deepEqual(await digest(), before);
       }, async input => {
         await input.focus();
-        await page.keyboard.press("Control+v");
+        await page.keyboard.press("ControlOrMeta+v");
       });
     } finally { await page.setViewportSize({ width: 1366, height: 768 }); }
   }

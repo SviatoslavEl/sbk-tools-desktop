@@ -20,6 +20,7 @@ pub(super) struct Patch {
     id: String,
     expected_updated_at: String,
     fields: Value,
+    rechecked_at: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -292,25 +293,99 @@ fn check_ops(ops: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
-// Previous checks come from the stored record, even when an older client
-// submits only the latest check. A new opening date invalidates the old list.
-fn preserve_reconciliations(previous: &Value, plan: &mut Value) -> Result<(), String> {
+// A reassignment changes the contract share only on its effective date.
+// A receipt replacing the opening balance does not increase the paid total.
+fn receipt_share(op: Option<&Value>, id: &str, day: &str, opening: Option<&str>) -> i128 {
+    let Some(op) = op else { return 0 };
+    let date = op["date"].as_str().unwrap_or_default();
+    if date > day || (op["replacesOpening"] == true && opening.is_some_and(|d| date <= d)) {
+        return 0;
+    }
+    let source = op["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|version| version["date"].as_str().is_some_and(|d| d > day))
+        .unwrap_or(op);
+    source["allocations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["contractId"] == id && part["date"].as_str().is_none_or(|d| d <= day))
+        .filter_map(|part| part["amount"].as_i64())
+        .map(i128::from)
+        .sum()
+}
+
+// Rebuild checkpoints from the stored record. An older client can omit a
+// previous check, but cannot preserve one after changing the money on that day.
+fn preserve_reconciliations(
+    previous: &Value,
+    plan: &mut Value,
+    id: &str,
+    entries: &[OpeningEntry<'_>],
+    changed: &HashSet<String>,
+    rechecked_at: Option<&str>,
+) -> Result<(), String> {
+    let mut edits = HashMap::new();
+    for entry in entries {
+        let key = key_of(entry.operation)?;
+        if changed.contains(key) {
+            edits.entry(key).or_insert([None, None])[usize::from(entry.latest)] =
+                Some(entry.operation);
+        }
+    }
+    let opening = &plan["legacy"];
+    let cutoff = if opening["paidAmount"].as_u64().unwrap_or_default() > 0 {
+        opening_day(&opening["asOf"])
+    } else {
+        None
+    };
+    let altered = |day: &str| {
+        edits.values().any(|[old, new]| {
+            receipt_share(*old, id, day, cutoff) != receipt_share(*new, id, day, cutoff)
+        })
+    };
+    let day = (plan["reconciled"] == true)
+        .then(|| opening_day(&plan["reconciledAt"]))
+        .flatten();
     let mut dates = std::collections::BTreeSet::new();
-    if previous["reconciled"] == true
-        && plan["reconciled"] == true
-        && previous["legacy"]["asOf"] == plan["legacy"]["asOf"]
-        && let Some(day) = plan["reconciledAt"].as_str()
-    {
+    let mut pending = previous["pendingReconciliations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(opening_day)
+        .filter(|d| Some(*d) != day)
+        .collect::<std::collections::BTreeSet<_>>();
+    if previous["reconciled"] == true && previous["legacy"]["asOf"] == opening["asOf"] {
+        if plan["reconciled"] == true && altered(day.unwrap_or("9999-12-31")) {
+            return Err("Сумма поступлений изменилась. Нужна повторная сверка.".into());
+        }
         for date in previous["priorReconciliations"]
             .as_array()
             .into_iter()
             .flatten()
             .chain([&previous["reconciledAt"]])
-            .filter_map(Value::as_str)
+            .filter_map(opening_day)
         {
-            if date < day && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok() {
+            if altered(date) {
+                pending.insert(date);
+            } else if day.is_some_and(|d| date < d) {
                 dates.insert(date);
             }
+        }
+        // A separate recheck can reinstate one pending day without changing
+        // the most recent check. Never do this in the payment transaction.
+        if let Some(date) = rechecked_at {
+            if !changed.is_empty()
+                || day != opening_day(&previous["reconciledAt"])
+                || day.is_none_or(|d| d <= date)
+                || cutoff.is_some_and(|d| date < d)
+                || !pending.remove(date)
+            {
+                return Err(CONFLICT.into());
+            }
+            dates.insert(date);
         }
     }
     if let Some(sent) = plan.get("priorReconciliations")
@@ -325,6 +400,11 @@ fn preserve_reconciliations(previous: &Value, plan: &mut Value) -> Result<(), St
     if !dates.is_empty() {
         plan["priorReconciliations"] = json!(dates);
     }
+    if !pending.is_empty() {
+        plan["pendingReconciliations"] = json!(pending);
+    } else if let Some(fields) = plan.as_object_mut() {
+        fields.remove("pendingReconciliations");
+    }
     Ok(())
 }
 
@@ -332,6 +412,7 @@ fn preserve_reconciliations(previous: &Value, plan: &mut Value) -> Result<(), St
 // still determines which side of the cutoff the receipt appeared on.
 struct OpeningEntry<'a> {
     operation: &'a Value,
+    latest: bool,
     current: Option<&'a Value>,
 }
 
@@ -466,8 +547,19 @@ fn apply(workspace: &Workspace, mut req: Request) -> Result<u64, String> {
             return Err("Повтор операции в пакете".into());
         }
         let old = positions.get(&id).map(|p| &ops[*p]);
+        let cancel_change =
+            old.is_some_and(|o| o["cancelled"] == true) != (op["cancelled"] == true);
         for item in old.into_iter().chain([&op]) {
-            for a in item["allocations"].as_array().into_iter().flatten() {
+            let history = item["history"]
+                .as_array()
+                .filter(|_| cancel_change)
+                .into_iter()
+                .flatten();
+            let allocations = [item]
+                .into_iter()
+                .chain(history)
+                .flat_map(|version| version["allocations"].as_array().into_iter().flatten());
+            for a in allocations {
                 if !updates.contains(a["contractId"].as_str().unwrap_or("")) {
                     return Err(
                         "Не все связанные договоры доступны. Проверьте архив и обновите список."
@@ -529,6 +621,7 @@ fn apply(workspace: &Workspace, mut req: Request) -> Result<u64, String> {
             {
                 entries.entry(id).or_default().push(OpeningEntry {
                     operation: op,
+                    latest: current,
                     current: effective.then_some(part),
                 });
             }
@@ -551,13 +644,23 @@ fn apply(workspace: &Workspace, mut req: Request) -> Result<u64, String> {
             if !patch.fields["payments"].is_object() || !payload.is_object() {
                 return Err("Условия договора не определены".into());
             }
+            let linked = entries
+                .get(patch.id.as_str())
+                .map_or(&[][..], Vec::as_slice);
             check_opening(
                 &payload["payments"]["legacy"],
                 &patch.fields["payments"]["legacy"],
-                entries.get(patch.id.as_str()).map_or(&[], Vec::as_slice),
+                linked,
                 &changed,
             )?;
-            preserve_reconciliations(&payload["payments"], &mut patch.fields["payments"])?;
+            preserve_reconciliations(
+                &payload["payments"],
+                &mut patch.fields["payments"],
+                &patch.id,
+                linked,
+                &changed,
+                patch.rechecked_at.as_deref(),
+            )?;
             for k in PROJECTION.into_iter().chain(["documents"]) {
                 if let Some(v) = patch.fields.get(k) {
                     payload[k] = v.clone();
@@ -673,6 +776,136 @@ mod tests {
         }
         drop(db);
         drop(viewer);
+        drop(workspace);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn backdated_payment_cannot_reconfirm_an_old_balance_and_history_survives() {
+        let (dir, workspace) = setup();
+        let db = open_database(&dir, MODULE).unwrap();
+        let old = json!({"payments":{"reconciled":true,"reconciledAt":"2026-12-28",
+            "priorReconciliations":["2026-11-30","2026-12-25"]},"paidAmount":60000});
+        db.execute(
+            "UPDATE records SET payload=?1 WHERE id='a'",
+            [old.to_string()],
+        )
+        .unwrap();
+        let mut req = request(&dir);
+        req.records[0].fields = old.clone();
+        let error = apply(&workspace, req).unwrap_err();
+        assert!(error.contains("повторная сверка"));
+        assert!(read(&db).unwrap().is_none());
+        let mut req = request(&dir);
+        req.records[0].fields["payments"]["reconciledAt"] = json!("2026-11-30");
+        apply(&workspace, req).unwrap();
+        let (current, history):(String,String) = db.query_row(
+            "SELECT records.payload,history.snapshot FROM records JOIN history ON history.record_id=records.id WHERE records.id='a'",
+            [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&history).unwrap(), old);
+        let current: Value = serde_json::from_str(&current).unwrap();
+        assert_eq!(current["payments"]["reconciledAt"], "2026-11-30");
+        assert_eq!(
+            current["payments"]["pendingReconciliations"],
+            json!(["2026-12-25", "2026-12-28"])
+        );
+        let mut latest = current["payments"].clone();
+        latest["reconciledAt"] = json!("2026-12-28");
+        preserve_reconciliations(
+            &current["payments"],
+            &mut latest,
+            "a",
+            &[],
+            &HashSet::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(latest["pendingReconciliations"], json!(["2026-12-25"]));
+        let mut earlier = latest.clone();
+        earlier["priorReconciliations"] = json!(["2026-11-30", "2026-12-25"]);
+        assert!(
+            preserve_reconciliations(&latest, &mut earlier, "a", &[], &HashSet::new(), None)
+                .is_err()
+        );
+        preserve_reconciliations(
+            &latest,
+            &mut earlier,
+            "a",
+            &[],
+            &HashSet::new(),
+            Some("2026-12-25"),
+        )
+        .unwrap();
+        assert!(earlier.get("pendingReconciliations").is_none());
+        assert_eq!(earlier["reconciledAt"], "2026-12-28");
+        assert_eq!(
+            earlier["priorReconciliations"],
+            json!(["2026-11-30", "2026-12-25"])
+        );
+        drop(db);
+        drop(workspace);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn transferred_receipt_keeps_original_share_until_the_day_of_the_move() {
+        let op = json!({"date":"2026-12-05","allocations":[{"contractId":"b","amount":800}],
+            "history":[{"date":"2026-12-15","allocations":[{"contractId":"a","amount":800}]}]});
+        assert_eq!(receipt_share(Some(&op), "a", "2026-12-14", None), 800);
+        assert_eq!(receipt_share(Some(&op), "b", "2026-12-14", None), 0);
+        assert_eq!(receipt_share(Some(&op), "a", "2026-12-15", None), 0);
+        assert_eq!(receipt_share(Some(&op), "b", "2026-12-15", None), 800);
+    }
+    #[test]
+    fn cancellation_also_requires_previous_contract_and_invalidates_only_its_changed_day() {
+        let (dir, workspace) = setup();
+        let db = open_database(&dir, MODULE).unwrap();
+        let op = json!({"id":"one","date":"2026-12-05","confirmation":"Банк","amount":1000,
+            "allocations":[{"contractId":"b","amount":1000}],
+            "history":[{"date":"2026-12-15","allocations":[{"contractId":"a","amount":1000}]}]});
+        let old = json!({"payments":{"reconciled":true,"reconciledAt":"2026-12-28",
+            "priorReconciliations":["2026-11-30","2026-12-14"]}});
+        db.execute(
+            "UPDATE records SET payload=?1 WHERE id='a'",
+            [old.to_string()],
+        )
+        .unwrap();
+        let seed = json!({"revision":0,"operations":[op],"audit":[]});
+        db.execute(
+            "INSERT INTO drafts(key,payload,updated_at) VALUES(?1,?2,'then')",
+            params![KEY, seed.to_string()],
+        )
+        .unwrap();
+        let cancel = || {
+            let mut req = request(&dir);
+            req.operations[0] = op.clone();
+            req.operations[0]["cancelled"] = json!(true);
+            req.records[0].fields = old.clone();
+            req
+        };
+        let mut missing = cancel();
+        missing.records.remove(0);
+        assert!(
+            apply(&workspace, missing)
+                .unwrap_err()
+                .contains("связанные договоры")
+        );
+        assert!(
+            apply(&workspace, cancel())
+                .unwrap_err()
+                .contains("историей")
+        );
+        let mut valid = cancel();
+        valid.records[0].fields["payments"]["priorReconciliations"] = json!(["2026-11-30"]);
+        apply(&workspace, valid).unwrap();
+        let current: String = db
+            .query_row("SELECT payload FROM records WHERE id='a'", [], |r| r.get(0))
+            .unwrap();
+        let current: Value = serde_json::from_str(&current).unwrap();
+        assert_eq!(
+            current["payments"]["pendingReconciliations"],
+            json!(["2026-12-14"])
+        );
+        assert_eq!(current["payments"]["reconciledAt"], "2026-12-28");
+        drop(db);
         drop(workspace);
         fs::remove_dir_all(dir).unwrap();
     }

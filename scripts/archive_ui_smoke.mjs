@@ -212,6 +212,59 @@ async function run(editor) {
     });
   }
 
+  async function transferredReceipt() {
+    const contracts = "sbk-tools:records:contract-experience";
+    const journal = "sbk-tools:draft:contract-experience:payments-ledger-v1";
+    const now = "2026-12-28T12:00:00Z";
+    const records = ["Свободный", "Исходный", "Новый"].map((title, index) => ({
+      id: String(index), title: title + " договор", createdAt:now, updatedAt:now, archived:true,
+      payload:{documents:index===1 ? [{id:"proof", relativePath:"attachments/contract-experience/1/payment.pdf"}] : []},
+    }));
+    // The first allocation is now historical. The active allocation points elsewhere.
+    const ledger = {savedAt:now, value:{revision:2, audit:[], operations:[{
+      id:"transfer", date:"2026-12-05", amount:13000, attachmentId:"proof",
+      allocations:[{contractId:"2",amount:13000}],
+      history:[{date:"2026-12-15",allocations:[{contractId:"1",amount:13000}]}],
+    }]}};
+    await page.evaluate(({key,contracts,journal,records,ledger})=>{
+      localStorage.setItem(key,"[]");
+      localStorage.setItem(contracts,JSON.stringify(records));
+      localStorage.setItem(journal,JSON.stringify(ledger));
+      window.dispatchEvent(new Event("sbk-workspace-refresh"));
+    },{key,contracts,journal,records,ledger});
+    const source = archive.locator(".archive-row").filter({hasText:"Исходный договор"});
+    const free = archive.locator(".archive-row").filter({hasText:"Свободный договор"});
+    const readPayments = () => page.evaluate(keys => keys.map(k=>JSON.parse(localStorage.getItem(k))),[contracts,journal]);
+    await page.setViewportSize(viewport);
+    for (const bulk of [false,true]) {
+      if (bulk) {
+        await free.locator("input").check();
+        await source.locator("input").check();
+      }
+      const control = bulk ? button(archive,"Удалить выбранные") : button(source,"Удалить навсегда");
+      await openConfirmation(control,removeTitle,bulk ? "Будет удалено записей: 2." : records[1].title,[]);
+      await check(button(dialog,"Удалить"),"защитить прежнее назначение платежа и весь выбор",async()=>{
+        const notice = dialog.getByRole("alert").filter({hasText:"связан с журналом оплат"});
+        await notice.waitFor();
+        assert.doesNotMatch(await notice.innerText(), /Проверьте доступ к рабочей папке/);
+        assert.equal(await page.locator('[role="alert"]').filter({hasText:"связан с журналом оплат"}).count(),1);
+        assert.deepEqual(await readPayments(),[records,ledger]);
+        await capture(bulk ? "transfer-bulk" : "transfer-single");
+      });
+      await button(dialog,"Отмена").click();
+      await hidden(dialog);
+    }
+    await check(button(source,"Восстановить"),"вернуть исходный договор с подтверждением оплаты",async()=>{
+      await hidden(source);
+      await page.reload();
+      await free.waitFor();
+      const [saved,after] = await readPayments();
+      assert.deepEqual(saved,[records[0],{...records[1],archived:false,updatedAt:saved[1].updatedAt},records[2]]);
+      assert.deepEqual(after,ledger);
+      await capture("transfer-restored");
+    });
+  }
+
   async function conflict() {
     const original = await seed(3);
     await openConfirmation(button(rows.nth(1),"Удалить навсегда"),removeTitle,original[1].title,original);
@@ -294,6 +347,7 @@ async function run(editor) {
     await rows.last().scrollIntoViewIfNeeded();
     assert.equal(await rows.last().locator("strong").innerText(),"Тест №749 «Проверка»");
     console.log("Archive",mode,"seeded 750 rows and reached last row in",Date.now()-start,"ms");
+    if (editor) await transferredReceipt();
     assert.deepEqual(errors,[]);
   } finally { await page.close(); }
 }

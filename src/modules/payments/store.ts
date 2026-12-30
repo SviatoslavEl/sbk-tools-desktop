@@ -9,8 +9,8 @@ import { parseMoney } from "./money";
 import { isDate, todayIso } from "./calendar";
 import { calculatePayments, compatible, defaultPlan, validateOperations, validatePlan } from "./engine";
 import { changedOpeningShares, checkOpeningAllocations, openingDateIssue } from "./invariants";
-import { reconcilePlan } from "./terms";
-import type { Allocation, Change, ContractRecord, Ledger, PaymentPlan, PaymentQuery, Commit } from "./types";
+import { invalidateReceipts, reconcilePlan } from "./terms";
+import type { Allocation, Change, ContractRecord, Ledger, Operation, PaymentPlan, PaymentQuery, Commit } from "./types";
 
 export const EMPTY_LEDGER: Ledger = { operations: [], audit: [], revision: 0 };
 const noRecords: ContractRecord[] = [];
@@ -46,11 +46,23 @@ function preserveReconciliations(previous: PaymentPlan, plan: PaymentPlan, today
   if ((date && date > today) || (plan.legacy?.asOf && plan.legacy.asOf > today))
     throw Error("Дата сверки и дата сальдо не могут быть позже сегодняшнего дня.");
   if (plan.reconciled && !date && previous.reconciledAt) throw Error("Укажите дату сверки поступлений.");
-  const { priorReconciliations } = reconcilePlan(previous, plan.legacy?.asOf ?? "", plan.reconciled, date ?? "");
+  const { priorReconciliations, pendingReconciliations } = reconcilePlan(
+    previous, plan.legacy?.asOf ?? "", plan.reconciled, date ?? "",
+  );
+  // A deliberately rechecked historical date must not withdraw a later valid check.
+  if (date && plan.reconciled && previous.reconciled && previous.reconciledAt && date < previous.reconciledAt &&
+      previous.legacy?.asOf === plan.legacy?.asOf && previous.pendingReconciliations?.includes(date)) {
+    return {
+      ...plan,
+      reconciledAt: previous.reconciledAt,
+      priorReconciliations: [...(previous.priorReconciliations ?? []), date].sort(),
+      pendingReconciliations,
+    };
+  }
   const approved = new Set(priorReconciliations);
   if (plan.priorReconciliations?.some((d) => !approved.has(d)))
     throw Error("Даты прежних сверок не совпадают с историей карточки.");
-  return { ...plan, priorReconciliations };
+  return { ...plan, priorReconciliations, pendingReconciliations };
 }
 
 /** Never project the current report filter or a historic balance into the live contract. */
@@ -65,12 +77,27 @@ export function prepareChange(
     affected = new Set([...Object.keys(change.plans ?? {}), ...Object.keys(change.documents ?? {})]);
   const all = new Map(ledger.operations.map((o) => [o.id, o]));
   const seen = new Set<string>();
+  const edits = new Map<string, [Operation | undefined, Operation][]>();
   const movedCutoffs = new Map<string, string | undefined>();
   const redistributed = new Set<string>();
   for (const op of operations) {
     if (!op.id || seen.has(op.id)) throw Error("Операция повторяется в одном пакете.");
     seen.add(op.id);
-    for (const a of [...(all.get(op.id)?.allocations ?? []), ...op.allocations]) affected.add(a.contractId);
+    const old = all.get(op.id);
+    const linked = new Set([...(old?.allocations ?? []), ...op.allocations].map((a) => a.contractId));
+    // Cancellation removes a receipt from every past report, including
+    // contracts that no longer hold a share today.
+    if (!!old?.cancelled !== !!op.cancelled) {
+      for (const h of [...(old?.history ?? []), ...(op.history ?? [])]) {
+        for (const a of h.allocations) linked.add(a.contractId);
+      }
+    }
+    for (const id of linked) {
+      affected.add(id);
+      const rows = edits.get(id) ?? [];
+      rows.push([old, op]);
+      edits.set(id, rows);
+    }
     all.set(op.id, op);
   }
   const next = records.map((record) => {
@@ -113,6 +140,8 @@ export function prepareChange(
       const dateIssue = openingDateIssue(plan);
       if (dateIssue) throw Error(dateIssue);
     }
+    const changes = edits.get(record.id);
+    if (changes) plan = invalidateReceipts(plan, record.id, changes, date);
     const documents = change.documents?.[record.id] ?? record.payload.documents;
     return { ...record, payload: { ...record.payload, payments: plan, documents } };
   });
@@ -192,7 +221,10 @@ export function prepareChange(
         payments: payload.payments,
         ...(change.documents?.[id] ? { documents: payload.documents } : {}),
       };
-      return { id, expectedUpdatedAt: updatedAt, fields };
+      const selected = change.plans?.[id]?.reconciledAt;
+      const active = payload.payments?.reconciledAt;
+      const recheckedAt = !operations.length && selected && active && selected < active ? selected : undefined;
+      return { id, expectedUpdatedAt: updatedAt, fields, recheckedAt };
     }),
   };
 }

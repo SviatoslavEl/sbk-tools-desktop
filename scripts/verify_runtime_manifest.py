@@ -7,11 +7,8 @@ from pathlib import Path, PurePosixPath
 
 
 def digest(path: Path) -> str:
-    result = hashlib.sha256()
     with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(block)
-    return result.hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def verify_file(path: Path, metadata: object) -> None:

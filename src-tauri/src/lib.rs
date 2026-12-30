@@ -73,6 +73,8 @@ mod scanner_parts;
 mod scanner_previews;
 mod scanner_print;
 mod scanner_warmup;
+#[cfg(any(windows, test))]
+mod window_visibility;
 mod workspace;
 #[cfg(test)]
 mod workspace_read_regression_tests;
@@ -2257,8 +2259,20 @@ fn restore_history_version(
         .maintenance
         .lock()
         .map_err(|_| "Хранилище временно недоступно".to_string())?;
-    state.workspace.require_editor()?;
-    let mut connection = open_database(&state.workspace.root, &module)?;
+    restore_snapshot(&state.workspace, &module, &id, history_id)?;
+    drop(_maintenance);
+    get_record(state, module, id)?
+        .ok_or_else(|| "Запись не найдена после восстановления".to_string())
+}
+
+fn restore_snapshot(
+    workspace: &Workspace,
+    module: &str,
+    id: &str,
+    history_id: i64,
+) -> Result<(), String> {
+    workspace.require_editor()?;
+    let mut connection = open_database(&workspace.root, module)?;
     let transaction = connection
         .transaction()
         .map_err(|error| error.to_string())?;
@@ -2268,15 +2282,15 @@ fn restore_history_version(
         |row| row.get(0),
     ).map_err(|_| "Выбранная версия не содержит снимка для восстановления".to_string())?;
     let current: String = transaction
-        .query_row("SELECT payload FROM records WHERE id = ?1", [&id], |row| {
+        .query_row("SELECT payload FROM records WHERE id = ?1", [id], |row| {
             row.get(0)
         })
         .map_err(|_| "Запись не найдена".to_string())?;
     let now = Utc::now().to_rfc3339();
     let restored_payload =
-        payment_store::restore_payload(&transaction, &module, &current, &snapshot)?;
+        payment_store::restore_payload(&transaction, module, &current, &snapshot)?;
     let snapshot = restored_payload.to_string();
-    let restored_title = match module.as_str() {
+    let restored_title = match module {
         "staff" => restored_payload
             .get("fullName")
             .and_then(Value::as_str)
@@ -2308,10 +2322,7 @@ fn restore_history_version(
         "INSERT INTO history(record_id, action, snapshot, created_at) VALUES (?1, 'version-restored', ?2, ?3)",
         params![id, current, now],
     ).map_err(|error| error.to_string())?;
-    transaction.commit().map_err(|error| error.to_string())?;
-    drop(_maintenance);
-    get_record(state, module, id)?
-        .ok_or_else(|| "Запись не найдена после восстановления".to_string())
+    archive_store::commit(workspace, transaction)
 }
 
 #[tauri::command]
@@ -6542,6 +6553,10 @@ pub fn run() {
         .manage(enotdesk::Help::default())
         .manage(bid_package::Intake::default())
         .on_window_event(|window, event| {
+            #[cfg(any(windows, test))]
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                let _ = window_visibility::restore(window);
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 device_access::destroyed(window.app_handle(), window.label());
                 mesh_portal::destroyed(window.app_handle(), window.label());

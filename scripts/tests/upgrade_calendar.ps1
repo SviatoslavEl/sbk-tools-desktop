@@ -74,17 +74,21 @@ public static class SbkCalendarFocus {
         [FieldOffset(12)] public uint flags;
     }
     public static IntPtr KeyboardOwner(IntPtr window, uint expected) {
+        return KeyboardOwner(window,expected,false);
+    }
+    public static IntPtr KeyboardOwner(IntPtr window, uint expected, bool settling) {
         uint pid;
         GuiState state = new GuiState { size=Marshal.SizeOf(typeof(GuiState)) };
         if (window==IntPtr.Zero || GetForegroundWindow()!=window ||
             GetWindowThreadProcessId(window,out pid)==0 || pid!=expected ||
-            !GetGUIThreadInfo(0,ref state) || state.active!=window || state.focus==IntPtr.Zero ||
-            (state.focus!=window && GetAncestor(state.focus,2)!=window) ||
-            state.menu!=IntPtr.Zero || state.move!=IntPtr.Zero || GetForegroundWindow()!=window)
+            !GetGUIThreadInfo(0,ref state) || state.active!=window ||
+            (state.focus==IntPtr.Zero ? !settling : state.focus!=window && GetAncestor(state.focus,2)!=window) ||
+            state.menu!=IntPtr.Zero || state.move!=IntPtr.Zero || state.capture!=IntPtr.Zero || GetForegroundWindow()!=window)
             throw new InvalidOperationException("BLOCKED calendar keyboard owner changed");
         return state.focus;
     }
     public static string KeyboardClass(IntPtr owner) {
+        if (owner==IntPtr.Zero) return "";
         var text = new System.Text.StringBuilder(256);
         return GetClassName(owner,text,text.Capacity)>0 ? text.ToString() : "";
     }
@@ -308,9 +312,12 @@ function Wait-CalendarDirectOwner($Node,[string]$ExpectedId,[IntPtr]$Initial,[st
     $changes = 0
     $previous = $Initial
     $previousClass = [SbkCalendarFocus]::KeyboardClass($Initial)
-    Write-Host "Calendar focus route=$Route afterSetFocus hwnd=$previous class=$previousClass runtime=$ExpectedId"
+    Write-Host "Calendar focus route=$Route initial hwnd=$previous class=$previousClass runtime=$ExpectedId"
     do {
-        $before = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+        # Only the read-only settling loop may observe a temporary null child.
+        # A foreign window, popup, menu or move is still a hard failure.
+        Assert-CalendarWindow
+        $before = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id,$true)
         $beforeClass = [SbkCalendarFocus]::KeyboardClass($before)
         $ready = $false
         try {
@@ -319,9 +326,9 @@ function Wait-CalendarDirectOwner($Node,[string]$ExpectedId,[IntPtr]$Initial,[st
                 ($live.GetRuntimeId() -join '.') -ceq $ExpectedId -and $live.Current.IsKeyboardFocusable -and
                 $live.Current.IsEnabled -and $live.Current.HasKeyboardFocus
         } catch [Windows.Automation.ElementNotAvailableException] { $ready = $false }
-        $after = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+        $after = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id,$true)
         $afterClass = [SbkCalendarFocus]::KeyboardClass($after)
-        $same = $before -eq $after -and $beforeClass -ceq $afterClass -and !!$afterClass
+        $same = $before -ne [IntPtr]::Zero -and $before -eq $after -and $beforeClass -ceq $afterClass -and !!$afterClass
         if (!$same -or $before -ne $previous -or $beforeClass -cne $previousClass) {
             $changes++
             $stable = 0
@@ -716,7 +723,7 @@ function Test-CalendarSpaceTransition([bool]$Editor,
     $phase = 'focus'
     $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $null = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
+        $owner = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
         if ($direct) {
             # Direct UIA focus is diagnostic only. Never use it to complete a Tab route.
             $scroll = $null
@@ -724,7 +731,6 @@ function Test-CalendarSpaceTransition([bool]$Editor,
                 $scroll.ScrollIntoView()
             }
             $target.SetFocus()
-            $owner = [SbkCalendarFocus]::KeyboardOwner($handle,$app.Id)
         } else {
             # Neither Tab route may focus, invoke or scroll the destination.
             $start.SetFocus()

@@ -1,6 +1,6 @@
 import type { FacsimilePageSelection } from "./facsimilePages";
 
-export interface FacsimilePlacementPayload {
+interface FacsimilePlacement {
   imagePath: string;
   imageUrl: string;
   fileName: string;
@@ -10,28 +10,19 @@ export interface FacsimilePlacementPayload {
   rotation: number;
   opacity: number;
   removeLightBackground: boolean;
-  application: FacsimilePageSelection["application"];
-  pages: number[];
   region?: [number, number, number, number];
-  randomizeInRegion?: boolean;
-  randomRotationDegrees?: number;
   randomSeed?: number;
+  randomRotationDegrees?: number;
 }
 
-export interface EditableFacsimile {
-  imagePath: string;
-  imageUrl: string;
-  fileName: string;
-  x: number;
-  y: number;
-  width: number;
-  rotation: number;
-  opacity: number;
-  removeLightBackground: boolean;
+export interface FacsimilePlacementPayload extends FacsimilePlacement {
+  application: FacsimilePageSelection["application"];
+  pages: number[];
+  randomizeInRegion?: boolean;
+}
+
+export interface EditableFacsimile extends FacsimilePlacement {
   placementMode?: "manual" | "region" | "random-region";
-  region?: [number, number, number, number];
-  randomSeed?: number;
-  randomRotationDegrees?: number;
 }
 
 export type FacsimileGeometry = Pick<EditableFacsimile, "x" | "y" | "width" | "rotation" | "opacity" | "removeLightBackground">;

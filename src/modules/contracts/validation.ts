@@ -2,7 +2,7 @@ import { paymentProjection } from "./paymentGuard";
 import type { ContractData } from "./types";
 
 import { todayIso } from "../payments/calendar";
-import { receiptsAt, termsAt } from "../payments/terms";
+import { openingDateFor, receiptsAt, termsAt } from "../payments/terms";
 import { currencyLabel } from "./contractAmount";
 
 export function cents(value?: number | null): number | null {
@@ -89,7 +89,7 @@ export function confirmedPaymentBase(item:ContractData, date?:string) {
   const plan=item.payments;
   if (!plan) return cents(effectiveAmount(item));
   const projection=paymentProjection(item);
-  if (projection && (!date || date===projection.day)) return projection.base;
+  if (projection) return !date || date === projection.day ? projection.base : null;
   const day=date||todayIso();
   const terms=termsAt(plan,day);
   if (!terms?.approved || terms.amount<=0 || !Number.isSafeInteger(terms.amount) || !terms.currency ||
@@ -99,8 +99,20 @@ export function confirmedPaymentBase(item:ContractData, date?:string) {
 }
 
 export function contractBalance(item: ContractData, date?:string) {
-  const total = confirmedPaymentBase(item,date),
-    paid = cents(item.paidAmount);
+  const total = confirmedPaymentBase(item, date);
+  const plan = item.payments;
+  let paid = cents(item.paidAmount);
+  if (date && plan && !paymentProjection(item)) {
+    // A stored card has only the latest total and the original dated opening balance.
+    // Other historical totals must come from currentContracts with the ledger for that day.
+    if (plan.legacy?.paidAmount && openingDateFor(plan) === date) {
+      const { paidAmount, replaced } = plan.legacy;
+      paid = !replaced && paidAmount > 0 && Number.isSafeInteger(paidAmount) ? paidAmount : null;
+    } else if (item.paymentActualDate > date || (plan.reconciledAt && plan.reconciledAt > date) ||
+        plan.pendingReconciliations?.some(day => day > date)) {
+      paid = null;
+    }
+  }
   if (total === null || paid === null) return { outstanding: null, overpayment: null };
   return { outstanding: Math.max(0, total - paid) / 100, overpayment: Math.max(0, paid - total) / 100 };
 }

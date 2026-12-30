@@ -93,10 +93,12 @@ export function reconcilePlan(plan: PaymentPlan, asOf: string, confirmed: boolea
     ? [...new Set([...(plan.priorReconciliations ?? []), plan.reconciledAt].filter(isDate))]
         .filter((d) => d < date).sort()
     : [];
+  const pending = plan.pendingReconciliations?.filter((day) => !confirmed || day !== date);
   return {
     ...plan,
     legacy,
     reconciled: confirmed,
+    pendingReconciliations: pending?.length ? pending : undefined,
     reconciledAt: confirmed ? date : undefined,
     priorReconciliations: prior.length ? prior : undefined,
   };
@@ -125,14 +127,52 @@ export function receiptsAt(plan: PaymentPlan, date: string) {
   };
 }
 
+export function needsRecheck(plan: PaymentPlan, date: string, checkedThrough?: string) {
+  return plan.pendingReconciliations?.some((day) => day <= date && (!checkedThrough || day > checkedThrough));
+}
+
+function allocationsAt(op: Operation, date: string) {
+  const next = op.history?.find((h) => h.date > date);
+  return (next?.allocations ?? op.allocations).filter((part) => !part.date || part.date <= date);
+}
+
 export function operationsAt(operations: Operation[], date: string): Operation[] {
   return operations
     .filter((op) => !op.cancelled && isDate(op.date) && op.date <= date)
-    .map((op) => {
-      const next = op.history?.find((h) => h.date > date);
-      const allocations = (next?.allocations ?? op.allocations).filter((part) => !part.date || part.date <= date);
-      return { ...op, history: op.history?.filter((h) => h.date <= date), allocations };
-    });
+    .map((op) => ({ ...op, history: op.history?.filter((h) => h.date <= date), allocations: allocationsAt(op, date) }));
+}
+
+/** Compare only changed receipts, at their allocation as of each actual checkpoint.
+ * Detail replacing an opening balance does not change the contract total. */
+export function invalidateReceipts(
+  plan: PaymentPlan,
+  id: string,
+  changes: [Operation | undefined, Operation][],
+  today: string,
+): PaymentPlan {
+  if (!plan.reconciled) return plan;
+  const opening = plan.legacy?.paidAmount && openingDateFor(plan);
+  function share(op: Operation | undefined, date: string) {
+    if (!op || op.cancelled || op.date > date || (opening && op.replacesOpening && op.date <= opening)) return 0;
+    return allocationsAt(op, date).reduce((sum, a) => sum + (a.contractId === id ? a.amount : 0), 0);
+  }
+  const changed = (day: string) => changes.some(([old, next]) => share(old, day) !== share(next, day));
+  // Older journals had no date. Never invent one to keep a stale approval.
+  if (!plan.reconciledAt) return changed(today) ? { ...plan, reconciled: false } : plan;
+  const kept: string[] = [];
+  const pending = new Set(plan.pendingReconciliations);
+  for (const day of [...(plan.priorReconciliations ?? []), plan.reconciledAt]) {
+    if (changed(day)) pending.add(day);
+    else kept.push(day);
+  }
+  const reconciledAt = kept.pop();
+  return {
+    ...plan,
+    reconciled: !!reconciledAt,
+    reconciledAt,
+    priorReconciliations: kept.length ? kept : undefined,
+    pendingReconciliations: pending.size ? [...pending].sort() : undefined,
+  };
 }
 
 /** Corrections replace rather than add to the accepted quantity. Preserve the

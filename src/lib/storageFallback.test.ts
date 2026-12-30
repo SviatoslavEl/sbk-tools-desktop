@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveContractWithCompanyDirectoryAtomic, updateContractsAndCompanyDirectoryAtomic, importContractsWithCompanyDirectoryAtomic, importRecordsAtomic, listRecords,
-  readContractWorkspace, saveDraft, saveRecord } from "./storage";
+  archiveRecords, deleteRecord, deleteRecords, readContractWorkspace, saveDraft, saveRecord } from "./storage";
 
 describe("Preview storage integrity", () => {
   const values = new Map<string,string>();
@@ -90,6 +90,38 @@ describe("Preview storage integrity", () => {
     await expect(importContractsWithCompanyDirectoryAtomic([row],{companies:null})).rejects.toThrow("справочник");
     await expect(saveDraft("contract-experience",{revision:0,operations:[{id:"one"}],audit:[]},"payments-ledger-v1")).rejects.toThrow("журнал");
     expect(values.size).toBe(0);
+  });
+  it("keeps all contracts and proofs linked by current and earlier allocations on single or bulk purge", async () => {
+    const module = "contract-experience";
+    const ids = ["free", "source", "target", "proof", "prior"];
+    for (const id of ids) {
+      await saveRecord(module, id, { documents: [{ id: "document-" + id }] }, id);
+    }
+    await archiveRecords(module, ids);
+    const allocation = (contractId: string) => [{ contractId, amount: 13000 }];
+    const operation = { id: "op", allocations: allocation("target"), attachmentId: "document-proof",
+      history: [{ allocations: allocation("source") }, { allocations: [] }] };
+    const audit = [{ prior: [{ id: "op", allocations: allocation("prior") }] }];
+    await saveDraft(module, { revision: 3, operations: [operation], audit }, "payments-ledger-v1");
+    const before = new Map(values);
+    for (const id of ids.slice(1)) {
+      await expect(deleteRecord(module, id)).rejects.toThrow("журналом оплат");
+      await expect(deleteRecords(module, ["free", id])).rejects.toThrow("журналом оплат");
+      expect(values).toEqual(before);
+    }
+    await expect(deleteRecords(module, ["free"])).resolves.toBe(1);
+    await expect(archiveRecords(module, ["source", "target"], false)).resolves.toBe(2);
+  });
+  it("refuses purge if the previous allocations cannot be verified", async () => {
+    const module = "contract-experience";
+    await saveRecord(module, "Договор", {}, "source");
+    await archiveRecords(module, ["source"]);
+    const operation = { id: "op", allocations: [], history: [{ allocations: [{}] }] };
+    values.set("sbk-tools:draft:contract-experience:payments-ledger-v1",
+      JSON.stringify({ value: { revision: 1, operations: [operation], audit: [] } }));
+    const before = new Map(values);
+    await expect(deleteRecord(module, "source")).rejects.toThrow("журнал");
+    expect(values).toEqual(before);
   });
   for (const draft of ["company-directory-v1","payments-ledger-v1"]) {
     it.each(["{","", "null", '{"value":{}}'])("preserves unreadable "+draft+" %s",async raw => {

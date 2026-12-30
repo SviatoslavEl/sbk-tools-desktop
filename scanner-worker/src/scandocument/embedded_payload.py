@@ -61,11 +61,8 @@ class _BoundedReader(io.RawIOBase):
 
 
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def append_payload(executable: Path, components: Mapping[str, Path]) -> None:

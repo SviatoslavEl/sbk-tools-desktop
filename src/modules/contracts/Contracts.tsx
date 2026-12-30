@@ -2,6 +2,7 @@ import { confirmAction } from "../../lib/confirmAction";
 import { refreshRestoredRegistry, useRegistryHistory } from "./useRegistryHistory";
 import { useDrawerError } from "../../hooks/useDrawerError";
 import { selectableCell } from "../../components/selectableCell";
+import { RegistryListInput } from "./RegistryListInput";
 import { RegistryIcon } from "../contracts/RegistryIcon";
 import {todayIso} from "../payments/calendar";
 import {formatMoney,parseMoney} from "../payments/money";
@@ -93,7 +94,7 @@ const registryColumns: (RegistryColumn & { key: ContractSortKey; width: number; 
   { key: "subject", label: "Предмет", compact: false, width: 220 },
   { key: "amount", label: "Сумма", compact: true, width: 103 },
   { key: "period", label: "Период", compact: false, width: 180 },
-  { key: "stage", label: "Стадия", compact: true, width: 101 },
+  { key: "stage", label: "Стадия", compact: true, width: 128 },
   { key: "payment", label: "Оплата", compact: false, width: 184 },
   { key: "acts", label: "Акты", compact: false, width: 120 },
   { key: "importantDate", label: "Важная дата", compact: false, width: 128 },
@@ -1019,6 +1020,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
               {filtered.map((record) => {
                 const item = record.payload;
                 const checks = contractChecks(item);
+                const balance = contractBalance(item);
                 return (
                   <tr
                     key={record.id}
@@ -1060,9 +1062,9 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                     </td>}
                     {tableColumns.visible("amount") && <td>
                       <AmountSummary item={item}/>
-                      {(contractBalance(item).overpayment??0) > 0 && (
+                      {(balance.overpayment ?? 0) > 0 && (
                         <small className="field-error">
-                          Переплата <span className="registry-money">{contractAmountText(contractBalance(item).overpayment, "column",item.currency)}</span>
+                          Переплата <span className="registry-money">{contractAmountText(balance.overpayment, "column",item.currency)}</span>
                         </small>
                       )}
                     </td>}
@@ -1079,7 +1081,7 @@ export function ContractsRegistry({ onPayments, openRecordId, onRecordOpened, in
                         {item.paymentStatus}
                       </span>
                       {item.payments && <small className="registry-payment-dates">
-                        <span>{!item.payments?"Оплачено по карточке":contractBalance(item).outstanding===null?"На сверку":"Чистые поступления"}</span>
+                        <span>{balance.outstanding === null ? "На сверку" : "Чистые поступления"}</span>
                         <strong>{formatMoney(parseMoney(item.paidAmount),item.currency||"")}</strong>
                         {item.paymentPlannedDate&&<span>Срок · {date(item.paymentPlannedDate)}</span>}
                         {item.paymentActualDate&&<span>Последнее · {date(item.paymentActualDate)}</span>}
@@ -2120,21 +2122,7 @@ export function ContractEditor({
               onChange={(event) => update("serviceType", event.target.value)}
             />
           </label>
-          <label className="wide">
-            Стандарты, через запятую
-            <input
-              value={item.standards.join(", ")}
-              onChange={(event) =>
-                update(
-                  "standards",
-                  event.target.value
-                    .split(",")
-                    .map((value) => value.trim())
-                    .filter(Boolean),
-                )
-              }
-            />
-          </label>
+          <RegistryListInput label="Стандарты" values={item.standards} onChange={items => update("standards", items)} />
           <label className="wide">
             Состав работ
             <textarea

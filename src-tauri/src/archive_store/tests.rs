@@ -1,6 +1,10 @@
 use super::*;
 use serde_json::json;
 
+thread_local! {
+    pub(super) static RELEASE_BEFORE_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn fixture() -> (PathBuf, Workspace) {
     let root = std::env::temp_dir().join(format!("sbk-archive-{}", Uuid::new_v4()));
     workspace::ensure_workspace(&root).unwrap();
@@ -242,6 +246,124 @@ fn contracts_referenced_by_ledger_can_be_restored_but_not_purged() {
     assert_eq!(payment_store::read(&db).unwrap(), Some(ledger));
     drop((db, editor));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn transferred_payment_preserves_earlier_contracts_and_receipt_documents_on_bulk_delete() {
+    let (root, editor) = fixture();
+    let module = "contract-experience";
+    let db = open_database(&root, module).unwrap();
+    let path = "attachments/contract-experience/proof/receipt.pdf";
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"payment").unwrap();
+    for id in ["free", "source", "target", "prior", "proof"] {
+        seed(&db, id, true, &json!({}));
+    }
+    db.execute(
+        "UPDATE history SET snapshot=?1 WHERE record_id='proof'",
+        [json!({"documents":[{"id":"receipt", "relativePath":path}]}).to_string()],
+    )
+    .unwrap();
+    let ledger = json!({
+        "revision":4,
+        "operations":[{"id":"op","attachmentId":"receipt","allocations":[{"contractId":"target"}],
+                       "history":[{"allocations":[{"contractId":"source"}]},{"allocations":[]}]}],
+        "audit":[{"prior":[{"allocations":[{"contractId":"prior"}]}]}]
+    });
+    db.execute(
+        "INSERT INTO drafts VALUES (?1,?2,'now')",
+        params![payment_store::KEY, ledger.to_string()],
+    )
+    .unwrap();
+    for id in ["source", "target", "prior", "proof"] {
+        for ids in [vec![id.into()], vec!["free".into(), id.into()]] {
+            assert_eq!(
+                delete(&editor, module, &ids, None).unwrap_err(),
+                PAYMENT_LINK
+            );
+            assert!(get(&db, "free").archived && get(&db, id).archived);
+            assert_eq!(history(&db).len(), 5);
+            assert_eq!(fs::read(&file).unwrap(), b"payment");
+        }
+    }
+    assert_eq!(delete(&editor, module, &["free".into()], None).unwrap(), 1);
+    assert_eq!(
+        set_archived(&editor, module, &["source".into(), "target".into()], false).unwrap(),
+        2
+    );
+    assert_eq!(payment_store::read(&db).unwrap(), Some(ledger));
+    drop((db, editor));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unreadable_allocations_cannot_authorize_purge() {
+    let (root, editor) = fixture();
+    let module = "contract-experience";
+    let db = open_database(&root, module).unwrap();
+    seed(&db, "a", true, &json!({}));
+    for history in [json!({}), json!([{}]), json!([{"allocations":[{}]}])] {
+        let ledger =
+            json!({"revision":3,"audit":[],"operations":[{"allocations":[],"history":history}]});
+        db.execute(
+            "INSERT OR REPLACE INTO drafts VALUES (?1,?2,'now')",
+            params![payment_store::KEY, ledger.to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            delete(&editor, module, &["a".into()], None).unwrap_err(),
+            DAMAGED_LEDGER
+        );
+        assert!(get(&db, "a").archived);
+    }
+    drop((db, editor));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn losing_the_editor_right_before_commit_rolls_back_archive_purge_and_snapshot_restore() {
+    for action in ["archive", "restore", "delete", "version"] {
+        let (root, editor) = fixture();
+        let db = open_database(&root, "staff").unwrap();
+        let archived = matches!(action, "restore" | "delete");
+        let path = "attachments/staff/a/keep.pdf";
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"proof").unwrap();
+        let payload = json!({"fullName":"Current","documents":[{"relativePath":path}]});
+        seed(&db, "a", archived, &payload);
+        seed(&db, "b", archived, &json!({}));
+        db.execute(
+            "UPDATE history SET snapshot=?1 WHERE record_id='a'",
+            [json!({"fullName":"Older"}).to_string()],
+        )
+        .unwrap();
+        let version: i64 = db
+            .query_row("SELECT id FROM history WHERE record_id='a'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let ids = ["a".into(), "b".into()];
+        RELEASE_BEFORE_COMMIT.set(true);
+        let result = match action {
+            "version" => restore_snapshot(&editor, "staff", "a", version),
+            "delete" => delete(&editor, "staff", &ids, None).map(|_| ()),
+            _ => set_archived(&editor, "staff", &ids, !archived).map(|_| ()),
+        };
+        assert!(result.unwrap_err().contains("только для просмотра"));
+        assert!(!editor.is_editor());
+        assert_eq!(history(&db), ["created", "created"]);
+        assert_eq!(get(&db, "a").payload, payload);
+        for id in ids {
+            let row = get(&db, &id);
+            assert_eq!(row.archived, archived);
+            assert_eq!(row.updated_at, "v1");
+        }
+        assert_eq!(fs::read(&file).unwrap(), b"proof");
+        drop((db, editor));
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]

@@ -78,6 +78,17 @@ describe("Поступления по перенесённой карточке"
       .toContain("Сначала уточните дату сальдо");
   });
 
+  it("предлагает заново сверить изменившуюся сумму и не ставит отметку за пользователя", () => {
+    const record = transferred(50_000, true);
+    record.payload.payments!.pendingReconciliations = ["2026-12-25", "2026-12-28"];
+    const props = card(record, "2026-12-28");
+    const html = renderToStaticMarkup(<ReconcileDialog {...props} />);
+    expect(html).toContain("Нужна повторная сверка");
+    expect(html).toMatch(/Дата сверки<input[^>]*value="2026-12-28"/);
+    expect(html).not.toContain('checked=""');
+    expect(html).toContain('value="2026-11-30"');
+  });
+
   it("не подставляет дату отчёта за отсутствующую дату проверки перенесённой суммы", () => {
     const record = transferred();
     delete record.payload.payments!.reconciledAt;

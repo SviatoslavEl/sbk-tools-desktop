@@ -485,6 +485,42 @@ async function checkContractActions({page, editor, check, rows, table, toolbar, 
   });
 }
 
+async function checkClosedSchedule(page, editor, check) {
+  const { rows: [record] } = registryFixture();
+  await page.setViewportSize({ width: 1440, height: 930 });
+  await page.evaluate(async ({ key, record }) => {
+    const { defaultPlan, reconcilePlan } = await import("/src/modules/payments/terms.ts");
+    Object.assign(record.payload, { stage:"Приостановлен", paymentPlannedDate:"2026-12-15", paymentActualDate:"2026-12-10" });
+    const plan = defaultPlan(record), terms = plan.versions[0];
+    terms.approved = true;
+    plan.legacy.allocations = [{ stageId:terms.stages[0].id, lineId:terms.lines[0].id, amount:terms.amount }];
+    record.payload.payments = reconcilePlan(plan, "2026-12-25", true, "2026-12-25");
+    localStorage.setItem("sbk-tools:last-tool", "contracts");
+    localStorage.setItem(key, JSON.stringify([record]));
+    localStorage.removeItem("sbk-registry-widths-contracts-v1");
+  }, {key, record});
+  await page.reload();
+  const table = page.locator(".registry-contracts-table");
+  await check(btn(page.locator(".registry-display-options"), "Подробно"), "проверить погашенный график и строки оплаты", async () => {
+    const dates = table.locator(".registry-payment-dates");
+    await dates.scrollIntoViewIfNeeded();
+    assert.deepEqual((await dates.innerText()).split("\n").map(line => line.replace(/\s/g,"")),
+      ["Чистыепоступления", "400000,00₽", "Последнее·10.12.2026"]);
+    const stage = table.getByText("Приостановлен", {exact:true});
+    assert.ok(await stage.evaluate(el => el.clientHeight < 2 * parseFloat(getComputedStyle(el).lineHeight)));
+  });
+  if (editor) {
+    await check(btn(table, "Открыть договор 00042"), "на погашенном графике открытого срока нет", async () => {
+      const card = dialog(page, "Карточка договора");
+      assert.equal(await card.getByText("Ближайший открытый срок", {exact:true}).locator("..").locator("strong").innerText(), "—");
+      const standards = card.getByLabel("Стандарты, через запятую", {exact:true});
+      await standards.fill("");
+      await standards.pressSequentially("ISO 9001, ISO 27001");
+      assert.equal(await standards.inputValue(), "ISO 9001, ISO 27001");
+    });
+  }
+}
+
 async function checkImportSafety(page, check) {
   const { rows, directory } = registryFixture();
   const first = directory.companies.find(c => c.id === "customer-2");
@@ -669,6 +705,7 @@ try {
     });
     await checkRegistry(page, editor, check);
     if(editor) await checkImportSafety(page, check);
+    await checkClosedSchedule(page, editor, check);
     assert.deepEqual(errors, []);
     await page.close();
   }

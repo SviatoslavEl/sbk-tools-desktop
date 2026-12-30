@@ -126,6 +126,12 @@ export class ModalStack {
     else this.focusInside(layer, true);
   };
 
+  private onWindowFocus = () => {
+    // On reactivation a webview may return focus to body without a focusin event.
+    const layer = this.top();
+    if (layer && !layerContainsFocus(layer, this.document.activeElement)) this.focusInside(layer, true);
+  };
+
   private onKeyDown = (event: KeyboardEvent) => {
     const layer = this.top();
     if (!layer || event.defaultPrevented || event.isComposing) return;
@@ -168,6 +174,7 @@ export class ModalStack {
     if (!this.layers.length) {
       this.document.addEventListener("keydown", this.onKeyDown, true);
       this.document.addEventListener("focusin", this.onFocus, true);
+      this.document.defaultView?.addEventListener("focus", this.onWindowFocus);
     }
     if (layer.original.tabIndex === null) content.setAttribute("tabindex", "-1");
     this.layers.push(layer);
@@ -203,6 +210,7 @@ export class ModalStack {
         if (!this.layers.length) {
           this.document.removeEventListener("keydown", this.onKeyDown, true);
           this.document.removeEventListener("focusin", this.onFocus, true);
+          this.document.defaultView?.removeEventListener("focus", this.onWindowFocus);
         }
         if (!wasTop) return;
         // React can remove several nested windows in one commit. Restore only

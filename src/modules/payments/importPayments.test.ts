@@ -126,6 +126,28 @@ describe("Импорт поступлений", () => {
     expect(after[0].operation?.allocations[0].contractId).toBe("second");
     expect(after[5].reason).toContain("Валюта");
   });
+  it("повторно использует готовый срез без чтения журнала и индекса дублей", () => {
+    const data = options([["Дата среза", "Оплачено на дату", "ID договора"], ["25.12.2026", "300000", id]]);
+    Object.defineProperty(data.ledger, "operations", { get() { throw Error("Повторное чтение журнала"); } });
+    expect(previewStatement(data)[0].difference).toBe(0);
+  });
+
+  it("сверяет срез до переноса платежа по прежнему договору, включая разбитый аванс", () => {
+    const data = options([
+      ["Дата среза", "Оплачено на дату", "ID договора"],
+      ["12.12.2026", "300000", id],
+      ["16.12.2026", "200000", id],
+      ["25.12.2026", "200000", id],
+      ["12.12.2026", "300001", id],
+    ]);
+    const moved = data.ledger.operations[1];
+    moved.history = [{ date: "2026-12-15", allocations: moved.allocations, reason: "Перенос" }];
+    moved.allocations = [{ ...moved.allocations[0], contractId: "other" }];
+    const { records, query } = controlExample();
+    data.snapshot = calculatePayments(records, data.ledger.operations, query);
+    expect(previewStatement(data).map(row => row.difference)).toEqual([0, 0, 0, 100]);
+  });
+
   it("сравнивает оплачено на дату по историческому срезу, не создавая поступления на разницу", () => {
     const data = options([
       ["На дату", "Оплачено на дату", "ID договора"],

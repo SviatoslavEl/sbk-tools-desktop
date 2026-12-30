@@ -24,7 +24,7 @@ public static class DashboardInput {
         public Rect caretRect;
     }
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiState state);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint id);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,int kind);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
@@ -119,10 +119,17 @@ $all = if ($remaining -le 7) { 'Все 4' } else { 'Все 2' }
 $dash = [char]0x2014
 $tasks = @("Уточнить оплату 25 000,00 ₽, просрочка $lateDays дн. $dash 00042 · АО «Пример»",
            "Уточнить оплату 40 000,00 USD, просрочка $lateDays дн. $dash 00043 · АО «Пример»")
-function Assert-DashboardOwner {
-    if ($app.HasExited -or $app.Path -ne $binary -or $app.MainWindowHandle -ne $handle -or
-        $window.Current.ProcessId -ne $app.Id -or $env:SBK_TOOLS_WORKSPACE -ne (Join-Path $root 'ProductData') -or
-        $env:WEBVIEW2_USER_DATA_FOLDER -ne (Join-Path $root 'BrowserProfile')) { throw 'Unexpected dashboard child or workspace' }
+function Assert-DashboardOwner([switch]$WaitForFocus) {
+    # Allow activation after resizing or opening a dialog to settle. Never bring a
+    # window to the front, repeat a key or retry the final check before dispatch.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($app.HasExited -or $app.Path -ne $binary -or $app.MainWindowHandle -ne $handle -or
+            $window.Current.ProcessId -ne $app.Id -or $env:SBK_TOOLS_WORKSPACE -ne (Join-Path $root 'ProductData') -or
+            $env:WEBVIEW2_USER_DATA_FOLDER -ne (Join-Path $root 'BrowserProfile')) { throw 'Unexpected dashboard child or workspace' }
+        if (!$WaitForFocus -or [DashboardInput]::GetForegroundWindow() -eq $handle -or $clock.ElapsedMilliseconds -ge 900) { break }
+        Start-Sleep -Milliseconds 60
+    } while ($true)
     [DashboardInput]::Check($handle,$app.Id)
 }
 function Find-DashboardInput([string]$Name,$Kind=$null) {
@@ -176,7 +183,7 @@ function Invoke-DashboardNavigation([string]$Name) {
 }
 function Focus-DashboardInput([string]$Name,$Kind=$null) {
     $item = Wait-DashboardInput $Name $Kind
-    Assert-DashboardOwner
+    Assert-DashboardOwner -WaitForFocus
     if (!$item.Current.IsEnabled) { throw "Disabled keyboard target: $Name" }
     if (!$item.Current.HasKeyboardFocus) { $item.SetFocus() }
     $runtime = $item.GetRuntimeId() -join '.'
@@ -184,7 +191,7 @@ function Focus-DashboardInput([string]$Name,$Kind=$null) {
     $prior = [IntPtr]::Zero
     $stable = 0
     do {
-        Assert-DashboardOwner
+        Assert-DashboardOwner -WaitForFocus
         $recipient = [DashboardInput]::KeyboardOwner($handle,$app.Id)
         if ($recipient -ne $prior) { $stable = 0 }
         $prior = $recipient
@@ -203,13 +210,14 @@ function Send-DashboardKey([string]$Name,[string]$Key) {
     $item = Wait-DashboardInput $Name -Focused
     Assert-DashboardOwner
     if (!$item.Current.HasKeyboardFocus -or !$item.Current.IsEnabled) { throw "Lost focus on $Name before $Key" }
+    $null = [DashboardInput]::KeyboardOwner($handle,$app.Id)
     [Windows.Forms.SendKeys]::SendWait($keys[$Key])
     Start-Sleep -Milliseconds 130
 }
 function Click-DashboardInput([string]$Name,[switch]$Twice) {
     if ($Name -notin @($storage,$empty,$configure,$viewer,$editor)) { throw "Unexpected pointer target: $Name" }
     $item = Wait-DashboardInput $Name
-    Assert-DashboardOwner
+    Assert-DashboardOwner -WaitForFocus
     $scroll = $null
     if ($item.Current.IsOffscreen -and $item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
         $scroll.ScrollIntoView()
@@ -454,7 +462,7 @@ function Test-DashboardPopups([string]$ProfileName) {
     Write-Host "PASS dashboard input $mode $ProfileName schedule=$schedule dialogs=$expectedCount, Tab wrap both ways, Enter, Space, no duplicates, Esc returned focus"
 }
 function Set-DashboardFrame([string]$ProfileName,[int]$Width=0,[int]$Height=0) {
-    Assert-DashboardOwner
+    Assert-DashboardOwner -WaitForFocus
     $pattern = $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
     if ($ProfileName -eq 'maximized') {
         $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Maximized)
@@ -462,10 +470,12 @@ function Set-DashboardFrame([string]$ProfileName,[int]$Width=0,[int]$Height=0) {
         if ($pattern.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Normal) {
             $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Normal)
             Start-Sleep -Milliseconds 320
+            Assert-DashboardOwner -WaitForFocus
         }
         [DashboardInput]::Size($handle,$app.Id,$Width,$Height,$work.Left,$work.Top,$work.Width,$work.Height)
     }
     Start-Sleep -Milliseconds 340
+    Assert-DashboardOwner -WaitForFocus
     $current = [DashboardInput]::Frame($handle,$app.Id)
     if ($ProfileName -eq 'maximized') {
         if ($pattern.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Maximized) {
@@ -583,7 +593,7 @@ function Start-DashboardInput([switch]$Dated) {
         $handle = $app.MainWindowHandle
         if (!(Test-Path -LiteralPath $marker) -or $handle -eq [IntPtr]::Zero) { throw 'Dashboard startup timeout' }
         $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
-        Assert-DashboardOwner
+        Assert-DashboardOwner -WaitForFocus
         Test-DashboardInput
     } finally {
         $app.Refresh()

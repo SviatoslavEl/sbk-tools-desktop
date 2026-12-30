@@ -75,14 +75,7 @@ function Assert-PaymentOwner($Node = $null) {
     }
     if ($webProcesses[$id].HasExited -or $Node.Current.ProcessId -ne $id) { throw 'BLOCKED payment: renderer changed' }
 }
-function Get-PaymentNodes([string]$Label, $Kind = $null) {
-    $filter = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Label)
-    if ($Kind) {
-        $filter = [Windows.Automation.AndCondition]::new($filter,
-            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$Kind))
-    }
-    $window.FindAll($scope,$filter)
-}
+. (Join-Path $PSScriptRoot 'upgrade_payment_controls.ps1')
 function Wait-PaymentNode([string]$Label, $Kind = $null, [switch]$Gone, [switch]$Enabled, [int]$Index = 0) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -111,23 +104,6 @@ function Invoke-PaymentNode([string]$Label,$Kind = $null) {
     elseif ($node.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)) { $pattern.Select() }
     elseif ($node.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) { $pattern.Expand() }
     else { throw "No payment UIA action for $Label" }
-}
-function Get-PaymentText {
-    $items = $window.FindAll($scope,[Windows.Automation.Condition]::TrueCondition)
-    return (($items | ForEach-Object { $_.Current.Name }) -join '') -replace '\s',''
-}
-function Assert-PaymentText([string[]]$Expected) {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        Assert-PaymentOwner
-        try {
-            $text = Get-PaymentText
-            $missing = @($Expected | Where-Object { !$text.Contains(($_ -replace '\s','')) })
-            if (!$missing.Count) { return }
-        } catch [Windows.Automation.ElementNotAvailableException] { }
-        Start-Sleep -Milliseconds 130
-    } while ($clock.ElapsedMilliseconds -lt 5500)
-    throw "Missing payment text: $($missing -join ', ')"
 }
 function Test-PaymentField([string]$Label,[string]$Expected,[int]$Index = 0,[switch]$Write) {
     $inputNode = Wait-PaymentNode $Label $edit -Enabled -Index $Index

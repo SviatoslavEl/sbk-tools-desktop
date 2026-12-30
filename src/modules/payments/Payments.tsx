@@ -74,6 +74,8 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
     [today, invalid, date, period.from, period.to],
   );
   const { store, snapshot, ledger, commit, editable, busy } = usePaymentData(root, query, source);
+  const companies = store.data?.directory?.companies;
+  const inns = useMemo(() => Object.fromEntries((companies ?? []).map(c => [c.id, c.inn])), [companies]);
   const live = useMemo(() => snapshot.contracts.filter((c) => !c.record.archived), [snapshot]);
   const currencies = [...new Set(live.map((c) => c.currency))].sort();
   const currency =
@@ -627,7 +629,7 @@ export function Payments({ root, openId, onOpened, onContract }: Props) {
           commit={commit}
           readOnly={!editable && !busy}
           onClose={() => importing(false)}
-          inns={Object.fromEntries((store.data?.directory?.companies ?? []).map((c) => [c.id, c.inn]))}
+          inns={inns}
         />
       )}
       {migration && (

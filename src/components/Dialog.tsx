@@ -68,7 +68,7 @@ export function ConfirmDialog({
       // The caller closes only after its operation has completed successfully.
       await onConfirm();
     } catch (reason) {
-      setError(`Действие не завершено. ${reason instanceof Error ? reason.message : String(reason)} Проверьте доступ к рабочей папке и повторите попытку.`);
+      setError(`Действие не завершено. ${reason instanceof Error ? reason.message : String(reason)}`);
     } finally {
       inFlight.current = false;
       setPending(false);

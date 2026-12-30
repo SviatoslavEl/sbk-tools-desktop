@@ -29,10 +29,17 @@ export function series(
     if (end >= to || end < start) break;
     start = addDays(end, 1);
   }
+  const byDay = new Map<string, (typeof buckets)[number]>();
   const add = (when: string | undefined, field: "plan" | "fact" | "forecast", amount: number) => {
-    if (!when || when < from || when > to || !isDate(when)) return;
-    const bucket = map.get(key(when));
-    if (bucket) bucket[field] += amount;
+    if (!when || when < from || when > to) return;
+    let bucket = byDay.get(when);
+    if (!bucket) {
+      if (!isDate(when)) return;
+      bucket = map.get(key(when));
+      if (!bucket) return;
+      byDay.set(when, bucket);
+    }
+    bucket[field] += amount;
   };
   for (const c of snapshot.contracts) {
     if (c.excluded) continue;

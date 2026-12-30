@@ -166,7 +166,7 @@ async function run(editor) {
     await drill(note("С начала договоров"), "Поступления с начала договоров", 300000, /Поступлениясверены/);
     await drill(note("Выставлено"), "Выставлено к оплате", null);
     await drill(note("Без срока"), "Не установлен срок", 480000);
-    await drill(note("На сверку"), "На сверку", 1000000);
+    await drill(note("Договоры с замечаниями"), "Договоры с замечаниями", 1000000);
     await drill(el(".pay-leaders button"), "АО «Пример»", 220000, /Просрочено/);
     const bands = el(".pay-ages .pay-bands button");
     for (const [i, age] of ["1–7", "8–30", "31–60", "61–90", "91+"].entries()) {

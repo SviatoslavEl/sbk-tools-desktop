@@ -4,6 +4,7 @@ import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { paymentBenchmarkFixture } from "../src/modules/payments/benchmark";
 import { calculatePayments, validateOperations, validatePlan } from "../src/modules/payments/engine";
+import { headerMapping, previewStatement } from "../src/modules/payments/importPayments";
 import { matches, initialFilter, subset, type Filter } from "../src/modules/payments/selection";
 import { aging, series } from "../src/modules/payments/series";
 import type { Snapshot } from "../src/modules/payments/types";
@@ -59,6 +60,24 @@ for (let i = 0; i < 11; i++) {
     3_000_000_000,
   );
 }
+// Time the import preview separately. Summary timing alone misses per-row journal scans.
+const snapshot = calculatePayments(records, operations, query);
+function compareBalances(date: string, paid: string) {
+  const rows = [
+    ["ID договора", "Дата среза", "Оплачено на дату"],
+    ...records.map(r => [r.id, date, paid]),
+  ];
+  const options = {
+    rows, header: 0, ...headerMapping(rows[0]), source: "Банк", account: "", inns: {},
+    snapshot, ledger: { operations, audit: [], revision: 1 },
+  };
+  return stats(Array.from({ length: 11 }, () => {
+    const { ms, result } = run(() => previewStatement(options));
+    assert.equal(result.length, records.length);
+    assert.ok(result.every(row => row.status === "Сопоставлено" && row.difference === 0));
+    return ms;
+  }));
+}
 console.log(
   JSON.stringify(
     {
@@ -76,6 +95,8 @@ console.log(
       planAndAging: stats(charts),
       fullSummary: stats(scans.map((ms, i) => ms + charts[i])),
       selectEntityAndOverdueThenRebuildChartsAndTotals: stats(filters),
+      importAtReportDate: compareBalances(query.date, "700000"),
+      importAtPreviousDate: compareBalances("2026-12-10", "350000"),
       note: "Данные загружены в память. Время подготовки набора, чтения с диска и отрисовки окна не включено.",
     },
     null,

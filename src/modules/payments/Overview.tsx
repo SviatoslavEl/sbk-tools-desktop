@@ -561,7 +561,9 @@ export function Overview(props: OverviewProps) {
           </button>
         )}
         {!!review && (
-          <button onClick={() => setDrill({ kind: "review", title: "На сверку" })}>На сверку · {review}</button>
+          <button onClick={() => setDrill({ kind: "review", title: "Договоры с замечаниями" })}>
+            Договоры с замечаниями · {review}
+          </button>
         )}
       </div>
       <div className="pay-graphs pay-action-grid">

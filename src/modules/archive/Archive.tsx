@@ -22,6 +22,8 @@ const sections: Array<{ module: ModuleId; title: string; icon: ToolIconName }> =
 type ArchiveData = Partial<Record<ModuleId, StoredRecord[]>>;
 type PendingArchiveAction = { module: ModuleId; action: "restore" | "delete"; records: StoredRecord[] } | null;
 
+const errorText = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
+
 export function Archive() {
   const workspaceAccess = useWorkspaceAccess();
   const [data, setData] = useState<ArchiveData>({});
@@ -60,7 +62,7 @@ export function Archive() {
     } catch (reason) {
       if (generation === readGeneration.current) {
         setStale(true);
-        setError(String(reason));
+        setError(errorText(reason));
       }
     } finally {
       if (generation === readGeneration.current) {
@@ -101,7 +103,7 @@ export function Archive() {
     try {
       await archiveRecord(module, record.id, false);
       await committed(module, [record.id]);
-    } catch (reason) { setError(String(reason)); }
+    } catch (reason) { setError(errorText(reason)); }
     finally { operation.current = false; setBusy(false); }
   };
 
@@ -130,11 +132,12 @@ export function Archive() {
       await committed(module, ids);
     } catch (reason) {
       // SQLite committed before file cleanup. Retrying deletion is unsafe.
-      if (action === "delete" && String(reason).startsWith("Записи удалены.")) {
-        setWarning(String(reason));
+      const message = errorText(reason);
+      if (action === "delete" && message.startsWith("Записи удалены.")) {
+        setWarning(message);
         await committed(module, ids);
       } else {
-        setError(String(reason));
+        setError(message);
         throw reason;
       }
     } finally { operation.current = false; setBusy(false); }
@@ -151,7 +154,7 @@ export function Archive() {
     {!workspaceAccess.editor && <div className="notice warning"><strong>Режим просмотра</strong><span>{workspaceAccess.message}</span></div>}
     {loading && <p role="status">Загружаем архив…</p>}
     {warning && <div className="notice warning" role="alert">{warning}</div>}
-    {error && <div className="notice error" role="alert">{stale ? "Не удалось обновить архив. До обновления изменения недоступны." : "Не удалось выполнить действие."} {error}<button type="button" disabled={busy || loading} onClick={() => void reload()}>Повторить загрузку</button></div>}
+    {error && !pending && <div className="notice error" role="alert">{stale ? "Не удалось обновить архив. До обновления изменения недоступны." : "Не удалось выполнить действие."} {error}<button type="button" disabled={busy || loading} onClick={() => void reload()}>Повторить загрузку</button></div>}
     {!loading && !error && total === 0 && <section className="surface archive-empty"><ToolIcon name="archive" /><h2>В архиве нет записей</h2><p>Перенесённые в архив записи появятся здесь. Их можно будет выбрать и восстановить.</p></section>}
     {total > 0 && <p className="archive-summary">Записей в архиве: <strong>{total}</strong></p>}
     {total > 0 && sections.map(({ module, title, icon }) => <details className="surface archive-section" key={module} open={Boolean(data[module]?.length)}>

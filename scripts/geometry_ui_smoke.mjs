@@ -136,8 +136,8 @@ async function copy({page, result, record, shot, kind}) {
   await sink.setContent('<textarea aria-label="Проверка вставки"></textarea>');
   const out = sink.locator("textarea");
   await out.fill("QA-sentinel");
-  await sink.keyboard.press("Control+a");
-  await sink.keyboard.press("Control+c");
+  await sink.keyboard.press("ControlOrMeta+a");
+  await sink.keyboard.press("ControlOrMeta+c");
   await sink.keyboard.press("Backspace");
   assert.equal(await out.inputValue(), "");
   await sink.evaluate(() => document.addEventListener("paste", e => { window.qaPasted = e.isTrusted; }));
@@ -146,11 +146,11 @@ async function copy({page, result, record, shot, kind}) {
   result.characters = expected.length;
   assert.ok(result.lines > 1, "The fixture must exercise wrapped text");
   result.cardOpened = await page.locator(".pc-detail-view").isVisible();
-  await page.keyboard.press("Control+c");
+  await page.keyboard.press("ControlOrMeta+c");
   await shot("selection");
   await sink.bringToFront();
   await out.click();
-  await sink.keyboard.press("Control+v");
+  await sink.keyboard.press("ControlOrMeta+v");
   result.trustedPaste = await sink.evaluate(() => !!window.qaPasted);
   result.pastedExactly = await out.inputValue() === expected;
   assert.ok(!result.cardOpened && await button.isVisible(), "Dragging the text opened a contract");
@@ -240,7 +240,7 @@ async function drawer({page, result, record, shot}) {
   await card.waitFor();
   const names = await Promise.all([owner,save,cancel].map(el => el.evaluate(v => window.qaTarget(v))));
   result.tabsToField = await tabTo(page, owner);
-  await page.keyboard.press("Control+a");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("QA-geometry");
   assert.equal(await owner.inputValue(), "QA-geometry");
   result.tabsToSave = await tabTo(page, save);

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { calculatePayments, defaultPlan, validateOperations, validatePlan } from "./engine";
 import { controlExample } from "./fixture";
-import { headerMapping, importChange, previewStatement } from "./importPayments";
+import { buildPaymentWorkbook } from "./excel";
+import { cancelBatch, headerMapping, importChange, previewStatement } from "./importPayments";
 import { openingBudget, openingFits } from "./invariants";
 import { arrangeChange } from "./PaymentDialog";
 import { atDay, prepareChange } from "./store";
+import { reconcilePlan } from "./terms";
 import type { Change, Ledger, Operation, PaymentPlan } from "./types";
 
 const cutoff = "2026-11-30";
@@ -333,6 +335,100 @@ describe("Сохранность входящего сальдо", () => {
     op.account = "01";
     op.cancelled = true;
     expect(preview().operation).toBeDefined();
+  });
+
+  it("снимает только изменившиеся проверки после импорта, отмены и возврата, включая отчёт", () => {
+    const { row, request, reconcile, statement, save, summary, ledger, payment } = transferred(50_000, true);
+    const check = (day: string) => save(reconcile({ ...row.payload.payments!, reconciled: true, reconciledAt: day }));
+    save(request({ action: "Поступление", operations: [payment("dec", "2026-12-05", 1_000_000)] }));
+    check("2026-12-15");
+    check("2026-12-25");
+    check(today);
+    const before = structuredClone(row.payload.payments);
+    const batch = importChange(statement("13000", "receipts", "2026-12-20"));
+    const req = request(batch);
+    expect(row.payload.payments).toEqual(before);
+    save(req);
+    ledger.audit.push({ source: "import", at: today, action: batch.action, author: "Тест", batchId: batch.batchId,
+      ids: batch.operations!.map((op) => op.id) });
+    expect(summary(cutoff).contracts[0]).toMatchObject({ paid: 5_000_000, receiptsChecked: true });
+    expect(summary("2026-12-15").contracts[0]).toMatchObject({ paid: 6_000_000, receiptsChecked: true });
+    for (const date of ["2026-12-25", today]) {
+      const snapshot = summary(date);
+      expect(snapshot.contracts[0]).toMatchObject({ paid: 7_300_000, receiptsChecked: false, checkedThrough: "2026-12-15" });
+      expect(snapshot.contracts[0].reconciliationStatus).toMatch(/повторн.*сверк/i);
+      expect(buildPaymentWorkbook({ snapshot, mode: "full", hidden: false }).coverage).toContain("Сверено 0 из 1");
+    }
+    check(today);
+    expect(summary(today).contracts[0].receiptsChecked).toBe(true);
+    expect(summary("2026-12-25").contracts[0].receiptsChecked).toBe(false);
+    const historical = reconcile(reconcilePlan(row.payload.payments!, cutoff, true, "2026-12-25"));
+    expect(historical.records[0].recheckedAt).toBe("2026-12-25");
+    save(historical);
+    expect(summary("2026-12-25").contracts[0].receiptsChecked).toBe(true);
+    expect(summary(today).contracts[0].receiptsChecked).toBe(true);
+    expect(row.payload.payments!.pendingReconciliations).toBeUndefined();
+    save(request(cancelBatch(ledger, batch.batchId!, "Не тот счёт")));
+    expect(summary(today).contracts[0]).toMatchObject({ paid: 6_000_000, receiptsChecked: false });
+    check(today);
+    save(request({ action: "Возврат", operations: [
+      { ...payment("back", today, 200_000), refundOf: "dec", reason: "Частичный возврат" },
+    ] }));
+    expect(summary(today).contracts[0]).toMatchObject({ paid: 5_800_000, receiptsChecked: false });
+    expect(summary("2026-12-15").contracts[0].receiptsChecked).toBe(true);
+  });
+
+  it("отзывает сверку у обоих договоров с даты переноса, не меняет срез до него", () => {
+    const { row, plan, payment, records, ledger, save, request, summary } = transferred(50_000, true);
+    plan.reconciledAt = today;
+    plan.priorReconciliations = [cutoff, "2026-12-14", "2026-12-15"];
+    const other = structuredClone(row);
+    other.id = "other";
+    records.push(other);
+    const op = payment("shared", "2026-12-05", 1_000_000);
+    ledger.operations.push(op);
+    const input = { ...op, reason: "Новый получатель", allocations: [{ ...op.allocations[0], contractId: other.id }] };
+    save(request({ action: "Перенос", operations: arrangeChange("allocate", input, op, "2026-12-15") }));
+    expect(summary("2026-12-14").contracts.map((c) => [c.paid, c.receiptsChecked])).toEqual([[6_000_000, true], [5_000_000, true]]);
+    for (const day of ["2026-12-15", today]) {
+      expect(summary(day).contracts.map((c) => [c.paid, c.receiptsChecked])).toEqual([[5_000_000, false], [6_000_000, false]]);
+    }
+  });
+
+  it("снимает старую проверку исходного договора при отмене уже перенесённого платежа", () => {
+    const { row, plan, payment, records, ledger, request, summary, save } = transferred(50_000, true);
+    plan.reconciledAt = today;
+    plan.priorReconciliations = [cutoff, "2026-12-14"];
+    const other = structuredClone(row);
+    other.id = "other";
+    records.push(other);
+    const old = payment("transfer", "2026-12-05", 1_000_000);
+    const input = { ...old, reason: "Перенос", allocations: [{ ...old.allocations[0], contractId: other.id }] };
+    const [moved] = arrangeChange("allocate", input, old, "2026-12-15");
+    ledger.operations.push(moved);
+    const cancel = { action: "Отмена", operations: [{ ...moved, cancelled: true }] };
+    expect(summary("2026-12-14").contracts[0]).toMatchObject({ paid: 6_000_000, receiptsChecked: true });
+    row.archived = true;
+    expect(() => request(cancel)).toThrow(/архив/);
+    row.archived = false;
+    save(request(cancel));
+    expect(summary("2026-12-14").contracts.map((c) => [c.paid, c.receiptsChecked])).toEqual([[5_000_000, false], [5_000_000, true]]);
+    expect(summary(today).contracts.map((c) => [c.paid, c.receiptsChecked])).toEqual([[5_000_000, true], [5_000_000, false]]);
+    expect(summary(cutoff).contracts.map((c) => c.receiptsChecked)).toEqual([true, true]);
+  });
+
+  it("не отменяет подтверждение при детализации сальдо и перераспределении без изменения суммы договора", () => {
+    const { row, ledger, request, save, summary, payment } = transferred(50_000, true);
+    save(request({ action: "Детализация", operations: [{ ...payment("old", cutoff, 350_000), replacesOpening: true }] }));
+    expect(summary(cutoff).contracts[0]).toMatchObject({ receiptsChecked: true, paid: 5_000_000 });
+    const op = payment("dec", "2026-12-15", 1_000_000);
+    ledger.operations.push(op);
+    const plan = row.payload.payments!;
+    plan.reconciledAt = today;
+    const line = plan.versions[0].lines[0];
+    const parts = [{ ...op.allocations[0], stageId: line.parts[0].stageId, lineId: line.id }];
+    save(request({ action: "Этап", operations: arrangeChange("allocate", { ...op, allocations: parts, reason: "Этап" }, op, today) }));
+    expect(summary(today).contracts[0].receiptsChecked).toBe(true);
   });
 
   it("сверяет выписку с последующим возвратом и отдельно считает оборот месяца", () => {

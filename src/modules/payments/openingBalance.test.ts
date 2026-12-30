@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { calculatePayments, compatible, defaultPlan } from "./engine";
 import { controlExample } from "./fixture";
+import { initialFilter, matches, type Quick } from "./selection";
 import { atDay } from "./store";
 import { reconcilePlan } from "./terms";
 import type { Operation } from "./types";
@@ -33,6 +34,23 @@ function transferred(paid = 50_000, approved = false) {
 }
 
 describe("Сверка поступлений независимо от графика", () => {
+  it("отделяет непроверенные поступления от замечаний к черновому графику на дату отчёта", () => {
+    const { read, old } = transferred();
+    const count = (date: string, ...quick: Quick[]) => {
+      const { contracts } = read(date);
+      return contracts.filter((c) => matches(c, { ...initialFilter, quick }, date)).length;
+    };
+    expect(count(november, "Есть замечания")).toBe(1);
+    expect(count(november, "Без сверки поступлений")).toBe(0);
+    expect(count(december, "Без сверки поступлений", "Есть замечания")).toBe(1);
+    const [c] = read(december).contracts;
+    const filter = { ...initialFilter, quick: ["Без сверки поступлений"] as Quick[] };
+    expect(matches({ ...c, excluded: true }, filter, december)).toBe(false);
+    expect(matches(c, { ...filter, currency: "BYN" }, december)).toBe(false);
+    old.asOf = "";
+    expect(count(november, "Без сверки поступлений")).toBe(1);
+  });
+
   it.each([50_000, 100_000])("показывает %i без платежа, процента и фиктивной просрочки", (paid) => {
     const { read, row } = transferred(paid);
     const before = structuredClone(row);

@@ -681,17 +681,46 @@ export async function deleteRecord(
   await deleteRecords(module, [id], expectedUpdatedAt === undefined ? undefined : [expectedUpdatedAt]);
 }
 
+function checkPaymentLinks(
+  ledger: import("../modules/payments/types").Ledger,
+  selected: StoredRecord[],
+  ids: ReadonlyMap<string, unknown>,
+) {
+  const damaged = "Не удалось проверить журнал оплат. Удаление отменено.";
+  const linked = "Договор связан с журналом оплат. Его можно восстановить или оставить в архиве.";
+  const proofs = new Set<string>();
+  const check = (op: import("../modules/payments/types").Operation) => {
+    if (!op || (op.history !== undefined && !Array.isArray(op.history))) throw new Error(damaged);
+    for (const version of [op, ...(op.history || [])]) {
+      if (!Array.isArray(version?.allocations)) throw new Error(damaged);
+      for (const part of version.allocations) {
+        if (typeof part?.contractId !== "string" || !part.contractId.trim()) throw new Error(damaged);
+        if (ids.has(part.contractId)) throw new Error(linked);
+      }
+    }
+    if (op.attachmentId) proofs.add(op.attachmentId);
+  };
+  ledger.operations.forEach(check);
+  for (const entry of ledger.audit) {
+    if (!entry || (entry.prior !== undefined && !Array.isArray(entry.prior))) throw new Error(damaged);
+    entry.prior?.forEach(check);
+  }
+  if (!proofs.size) return;
+  for (const row of selected) {
+    const docs = (row.payload as import("../modules/contracts/types").ContractData)?.documents;
+    if (docs?.some(doc => proofs.has(doc.id))) throw new Error(linked);
+  }
+}
+
 export async function deleteRecords(module: ModuleId, ids: string[], expectedUpdatedAt?: string[]): Promise<number> {
   if (isTauri()) return invokeMutation<number>("delete_records", { module, ids, expectedUpdatedAt });
   if (!ids.length) return 0;
-  const { records, versions } = checkedArchiveSelection(module, ids, true, expectedUpdatedAt);
+  const { records, selected, versions } = checkedArchiveSelection(module, ids, true, expectedUpdatedAt);
   if (module === "contract-experience") {
     const raw = localStorage.getItem("sbk-tools:draft:contract-experience:payments-ledger-v1");
     if (raw !== null) {
       const ledger = draftValue<import("../modules/payments/types").Ledger>(raw, paymentDraft)!;
-      if (ledger.operations.some((op) => op.allocations.some(({ contractId }) => versions.has(contractId)))) {
-        throw new Error("Договор связан с журналом оплат. Его можно восстановить или оставить в архиве.");
-      }
+      checkPaymentLinks(ledger, selected, versions);
     }
   }
   writeFallback(module, records.filter((row) => !versions.has(row.id)));
@@ -908,7 +937,7 @@ export interface ReceiptRequest {
   timeZone?:string;
   root:string;
   revision:number;
-  records:{id:string;expectedUpdatedAt:string;fields:Partial<import("../modules/contracts/types").ContractData>}[];
+  records:{id:string;expectedUpdatedAt:string;recheckedAt?:string;fields:Partial<import("../modules/contracts/types").ContractData>}[];
   operations:import("../modules/payments/types").Operation[];
   action:string; source:string; batchId?:string;
 }

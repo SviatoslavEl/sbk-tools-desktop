@@ -3,7 +3,7 @@ import { dateText } from "../../lib/calendarDate";
 import { addDays, isDate } from "./calendar";
 import { openingFits } from "./invariants";
 import { buildLines, distributeOverdue, documentGroups, isAcceptance, progressAt, sum } from "./obligations";
-import { defaultPlan, documentsAt, openingDateFor, operationsAt, receiptsAt, termsAt } from "./terms";
+import { defaultPlan, documentsAt, needsRecheck, openingDateFor, operationsAt, receiptsAt, termsAt } from "./terms";
 import type {
   Basis,
   ContractRecord,
@@ -115,6 +115,8 @@ function calculateContract(record: ContractRecord, entries: Flow[], query: Payme
   const checked = usable && receiptsChecked;
   const reconciliationStatus = receiptsChecked
     ? checkedThrough ? "Поступления сверены по " + dateText(checkedThrough) : "Поступления сверены · дата не указана"
+    : needsRecheck(plan, date, checkedThrough)
+      ? "Сумма поступлений изменилась. Нужна повторная сверка"
     : checkedThrough && checkedThrough < date && !collision && !unreconciled && !currencyMismatch &&
         (!hasOpening || openingDate! <= checkedThrough) && currencyValid
       ? "Сверено по " + dateText(checkedThrough) + ". Не проверено с " + dateText(addDays(checkedThrough, 1)) + " по " + dateText(date)
@@ -413,7 +415,7 @@ export function compatible(result: ContractResult): Partial<ContractData> {
         .filter((l) => l.remaining > 0)
         .map((l) => l.due)
         .filter(isDate)
-        .sort()[0] || legacy?.paymentPlannedDate || "",
+        .sort()[0] || (result.terms.approved ? "" : legacy?.paymentPlannedDate ?? ""),
     paymentActualDate: [result.lastPayment, legacy?.paymentActualDate].filter(isDate).sort().pop() || "",
     actsStatus,
   };
